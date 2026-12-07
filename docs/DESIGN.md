@@ -1,0 +1,106 @@
+# moth — design
+
+## 1. Nouns
+
+| Noun | Is |
+|---|---|
+| **program** | RFC 9669 instructions, as `moth_insn` |
+| **env** | what a program may reach: helpers, maps, and the size of the context |
+| **load** | `moth_load`: every check a run relies on, and the program's own copy |
+| **run** | `moth_run`: one execution, from the first instruction to `EXIT` or a fault |
+| **context** | what `r1` points at on entry. Read-only |
+| **map** | memory a program shares with its embedder and with other runs |
+| **helper** | a function of the embedder's, called by id |
+| **cost** | the steps on the longest path, a helper counted at its declared cost |
+| **fault** | how a run ends when it does not reach `EXIT` |
+
+## 2. What a run may assume, and who made it true
+
+| A run assumes | Because the load |
+|---|---|
+| every opcode is one it implements | refuses any other, and any field the instruction does not use that is not 0 |
+| no register past `r10`, and `r10` is never written | refuses it |
+| every jump lands on an instruction | refuses a target outside the program or on the second slot of a 64-bit immediate |
+| it ends | refuses a jump that does not go forward, and an instruction after which control would leave the program |
+| every `CALL` names a helper | resolves the id into an index in its own copy, or refuses |
+| every map index is in the env | refuses it otherwise |
+
+So a run checks one thing: where a load or a store lands.
+
+## 3. Memory
+
+A run reaches three kinds of memory, and nothing else:
+
+| Region | Size | Writes |
+|---|---|---|
+| stack | `MOTH_STACK`, 512 bytes below `r10` | yes |
+| context | `env->ctx_size` bytes at `r1` | no |
+| a map | its whole array, or this CPU's copy | yes |
+
+An access is checked against each, in that order. One that fits none ends the
+run with `MOTH_FAULT_ADDR`, at the instruction and with the address. An atomic
+also needs its address aligned to its size, or the run ends with
+`MOTH_FAULT_ALIGN`.
+
+The stack is zeroed when the program names `r10` at all. Registers start at 0,
+but for `r1` and `r10`.
+
+## 4. Maps
+
+| Type | Copies | A run on `cpu` sees |
+|---|---|---|
+| `MOTH_MAP_ARRAY` | one | all of it; every CPU writes the same bytes |
+| `MOTH_MAP_PERCPU_ARRAY` | one per CPU, 64-byte aligned apart | its own copy only |
+
+A per-CPU copy is exact only if the run is not moved to another CPU while it
+holds a pointer into it. That is the embedder's to guarantee. moth reads `cpu`
+once, at entry.
+
+`LD_IMM64` with `src_reg` 6 is `map_val(map_by_idx(imm)) + next_imm`, on this
+CPU's copy. No other way to name a map exists.
+
+## 5. Arithmetic
+
+RFC 9669 §4.1, as written:
+
+| | |
+|---|---|
+| overflow | wraps |
+| `x / 0` | 0 |
+| `x % 0` | `x`; for ALU, its upper 32 bits zeroed |
+| `INT_MIN s/ -1` | `INT_MIN` |
+| `INT_MIN s% -1` | 0 |
+| shifts | by the operand masked to 63, or to 31 for ALU |
+
+A language that wants a division by zero to fault emits the test itself.
+
+## 6. Faults
+
+| Fault | When |
+|---|---|
+| `MOTH_FAULT_ADDR` | an access outside every region |
+| `MOTH_FAULT_ALIGN` | an atomic on an address its size does not divide |
+| `MOTH_FAULT_CPU` | a per-CPU map with no copy for this `cpu` |
+| `MOTH_FAULT_HELPER` | a helper set `x->fault` |
+| `MOTH_FAULT_INSN` | an instruction the load should have refused. A bug in moth |
+
+`moth_run` returns 0 and `r0`, or minus the fault with `fault_pc` and
+`fault_addr` set. Whatever the run stored before the fault stays stored.
+
+## 7. Cost
+
+The load walks the program from the end back. Each instruction's cost is 1,
+plus a helper's declared cost for a `CALL`, plus the larger of its successors'.
+`prog->cost` is that of the first instruction. With no backward jump it is a
+bound on the steps of any run, and a run executes no more.
+
+## 8. Invariants
+
+| # | Invariant | Exercised by |
+|---|---|---|
+| 1 | A program the load accepts runs to `EXIT` or to a fault | `make fuzz` |
+| 2 | No access outside the stack, the context or a map | `make fuzz`, under ASan |
+| 3 | A run allocates nothing | the code: `moth_run` calls only helpers |
+| 4 | A run on one CPU does not reach another's copy of a per-CPU map | `make test` |
+| 5 | The object needs nothing from its embedder but `memset` and `memcpy` | `make cross` |
+| 6 | No FPSIMD register and no `x18` in the aarch64 object | the build flags; and `llvm-objdump` of `make cross`, by hand |

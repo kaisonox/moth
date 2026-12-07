@@ -1,0 +1,61 @@
+/* libFuzzer: any bytes as a program. What the load accepts must run to EXIT or
+   to a fault, inside its regions, under ASan and UBSan. */
+#include <stdlib.h>
+#include <string.h>
+
+#include "moth.h"
+
+static void *fz_alloc(void *ud, size_t n) { (void)ud; return malloc(n); }
+static void fz_free(void *ud, void *p) { (void)ud; free(p); }
+static const moth_alloc A = { fz_alloc, fz_free, 0 };
+
+static uint64_t fz_helper(moth_exec *x, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
+{
+    if (a == 0xdead)
+        x->fault = MOTH_FAULT_HELPER;
+    return a ^ b ^ c ^ d ^ e;
+}
+
+static const moth_helper helpers[] = { { 1, 3, fz_helper, "h" } };
+
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+{
+    static moth_map arr, pcpu;
+    static moth_map *maps[] = { &arr, &pcpu };
+    static const moth_env env = { helpers, 1, maps, 2, 24 };
+    static int ready;
+    uint8_t ctx[24] = { 0 };
+    moth_insn *code;
+    moth_prog p;
+    moth_error e;
+    moth_exec x;
+    uint64_t r0;
+    uint32_t n;
+
+    if (!ready) {
+        if (moth_map_init(&arr, MOTH_MAP_ARRAY, 8, 4, 0, &A) != 0 ||
+            moth_map_init(&pcpu, MOTH_MAP_PERCPU_ARRAY, 16, 2, 4, &A) != 0)
+            abort();
+        ready = 1;
+    }
+    if (size < 1)
+        return 0;
+    n = (uint32_t)((size - 1) / sizeof(moth_insn));
+    if (n == 0)
+        return 0;
+    /* a copy of its own size, so ASan sees a read past the program */
+    code = malloc(n * sizeof(*code));
+    memcpy(code, data + 1, n * sizeof(*code));
+    if (moth_load(&p, code, n, &env, &A, &e) == MOTH_OK) {
+        if (p.cost > n + 3 * n)
+            abort();
+        memset(&x, 0, sizeof(x));
+        x.prog = &p;
+        x.ctx = ctx;
+        x.cpu = data[0] % 5;    /* 4 is past the per-CPU map's copies */
+        (void)moth_run(&x, &r0);
+        moth_unload(&p, &A);
+    }
+    free(code);
+    return 0;
+}

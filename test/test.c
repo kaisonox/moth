@@ -1,0 +1,390 @@
+/* The host tests: every instruction class, every load refusal, every fault. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "asm.h"
+
+static int checks, fails;
+
+#define CHECK(c) do {                                                   \
+        checks++;                                                       \
+        if (!(c)) {                                                     \
+            fails++;                                                    \
+            printf("%s:%d: %s\n", __FILE__, __LINE__, #c);              \
+        }                                                               \
+    } while (0)
+
+#define CHECK_EQ(a, b) do {                                             \
+        uint64_t a_ = (uint64_t)(a), b_ = (uint64_t)(b);                \
+        checks++;                                                       \
+        if (a_ != b_) {                                                 \
+            fails++;                                                    \
+            printf("%s:%d: %s == %s: 0x%llx != 0x%llx\n", __FILE__,     \
+                   __LINE__, #a, #b, (unsigned long long)a_,            \
+                   (unsigned long long)b_);                             \
+        }                                                               \
+    } while (0)
+
+static void *host_alloc(void *ud, size_t n) { (void)ud; return malloc(n); }
+static void host_free(void *ud, void *p) { (void)ud; free(p); }
+static const moth_alloc A = { host_alloc, host_free, 0 };
+
+static uint64_t h_add3(moth_exec *x, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
+{
+    (void)x; (void)d; (void)e;
+    return a + b + c;
+}
+
+static uint64_t h_fail(moth_exec *x, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
+{
+    (void)a; (void)b; (void)c; (void)d; (void)e;
+    x->fault = MOTH_FAULT_HELPER;
+    x->fault_addr = 77;
+    return 0;
+}
+
+static const moth_helper helpers[] = {
+    { 1, 5, h_add3, "add3" },
+    { 2, 1, h_fail, "fail" },
+};
+
+static moth_map arr, pcpu;
+static moth_map *maps[] = { &arr, &pcpu };
+static const moth_env env = { helpers, 2, maps, 2, 16 };
+static uint8_t ctx[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+
+#define PROG(...) ((const moth_insn[]){ __VA_ARGS__ }), \
+    (uint32_t)(sizeof((const moth_insn[]){ __VA_ARGS__ }) / sizeof(moth_insn))
+
+/* load and run on `cpu`; the load must pass */
+static int run_(const moth_insn *c, uint32_t n, uint32_t cpu, uint64_t *r0, moth_exec *out, int line)
+{
+    moth_prog p;
+    moth_error e;
+    moth_exec x;
+    int rc;
+
+    if (moth_load(&p, c, n, &env, &A, &e) != MOTH_OK) {
+        printf("%s:%d: load refused at %u: %s\n", __FILE__, line, e.pc, e.what);
+        fails++;
+        return -1000;
+    }
+    memset(&x, 0, sizeof(x));
+    x.prog = &p;
+    x.ctx = ctx;
+    x.cpu = cpu;
+    *r0 = 0;
+    rc = moth_run(&x, r0);
+    if (out)
+        *out = x;
+    moth_unload(&p, &A);
+    return rc;
+}
+
+static uint64_t ev_(const moth_insn *c, uint32_t n, int line)
+{
+    uint64_t r0;
+    int rc = run_(c, n, 0, &r0, 0, line);
+
+    if (rc != 0) {
+        printf("%s:%d: run faulted: %d\n", __FILE__, line, rc);
+        fails++;
+    }
+    return r0;
+}
+
+/* r0 of a program that ends in EXIT */
+#define EV(...)       ev_(PROG(__VA_ARGS__, EXIT()), __LINE__)
+/* the fault a program ends in, and the exec it left */
+#define FAULT(x, ...) ({ uint64_t r0_; run_(PROG(__VA_ARGS__, EXIT()), 0, &r0_, &(x), __LINE__); })
+/* what a load says */
+#define LOADS(...)    load_(PROG(__VA_ARGS__))
+
+static moth_load_err load_(const moth_insn *c, uint32_t n)
+{
+    moth_prog p;
+    moth_error e;
+    moth_load_err r = moth_load(&p, c, n, &env, &A, &e);
+
+    if (r == MOTH_OK)
+        moth_unload(&p, &A);
+    return r;
+}
+
+/* r0 = 1 if the jump is taken */
+#define TAKEN(j) EV(MOV64_K(0, 0), j, EXIT(), MOV64_K(0, 1))
+
+static void test_alu64(void)
+{
+    CHECK_EQ(EV(MOV64_K(0, -1)), 0xffffffffffffffffULL);
+    CHECK_EQ(EV(LD64(0, 0xffffffffffffffffULL), ALU64_K(ISA_ADD, 0, 1)), 0);
+    CHECK_EQ(EV(MOV64_K(0, 5), ALU64_K(ISA_SUB, 0, 7)), (uint64_t)-2);
+    CHECK_EQ(EV(MOV64_K(0, 6), ALU64_K(ISA_MUL, 0, 7)), 42);
+    CHECK_EQ(EV(MOV64_K(0, 42), ALU64_K(ISA_DIV, 0, 5)), 8);
+    CHECK_EQ(EV(MOV64_K(0, 42), MOV64_K(2, 0), ALU64_X(ISA_DIV, 0, 2)), 0);
+    CHECK_EQ(EV(MOV64_K(0, 10), ALU64_K(ISA_DIV, 0, -1)), 0);   /* imm is u64 max */
+    CHECK_EQ(EV(MOV64_K(0, -42), MOV64_K(2, 5), SALU64_X(ISA_DIV, 0, 2)), (uint64_t)-8);
+    CHECK_EQ(EV(LD64(0, 0x8000000000000000ULL), MOV64_K(2, -1), SALU64_X(ISA_DIV, 0, 2)),
+             0x8000000000000000ULL);
+    CHECK_EQ(EV(MOV64_K(0, 42), MOV64_K(2, 0), ALU64_X(ISA_MOD, 0, 2)), 42);
+    CHECK_EQ(EV(MOV64_K(0, 43), ALU64_K(ISA_MOD, 0, 5)), 3);
+    CHECK_EQ(EV(MOV64_K(0, -13), MOV64_K(2, 3), SALU64_X(ISA_MOD, 0, 2)), (uint64_t)-1);
+    CHECK_EQ(EV(LD64(0, 0x8000000000000000ULL), MOV64_K(2, -1), SALU64_X(ISA_MOD, 0, 2)), 0);
+    CHECK_EQ(EV(MOV64_K(0, 0x0f), ALU64_K(ISA_OR, 0, 0xf0)), 0xff);
+    CHECK_EQ(EV(MOV64_K(0, 0x3c), ALU64_K(ISA_AND, 0, 0x0f)), 0x0c);
+    CHECK_EQ(EV(MOV64_K(0, 0xff), ALU64_K(ISA_XOR, 0, 0x0f)), 0xf0);
+    CHECK_EQ(EV(MOV64_K(0, 1), MOV64_K(2, 65), ALU64_X(ISA_LSH, 0, 2)), 2);
+    CHECK_EQ(EV(MOV64_K(0, -1), ALU64_K(ISA_RSH, 0, 60)), 0xf);
+    CHECK_EQ(EV(MOV64_K(0, -16), ALU64_K(ISA_ARSH, 0, 2)), (uint64_t)-4);
+    CHECK_EQ(EV(MOV64_K(0, 5), ALU64_K(ISA_NEG, 0, 0)), (uint64_t)-5);
+    CHECK_EQ(EV(MOV64_K(2, 0x80), MOVSX64(0, 2, 8)), 0xffffffffffffff80ULL);
+    CHECK_EQ(EV(MOV64_K(2, 0x8000), MOVSX64(0, 2, 16)), 0xffffffffffff8000ULL);
+    CHECK_EQ(EV(MOV32_K(2, 0x80000000), MOVSX64(0, 2, 32)), 0xffffffff80000000ULL);
+    CHECK_EQ(EV(LD64(0, 0x0102030405060708ULL), BSWAP(0, 16)), 0x0807);
+    CHECK_EQ(EV(LD64(0, 0x0102030405060708ULL), BSWAP(0, 32)), 0x08070605);
+    CHECK_EQ(EV(LD64(0, 0x0102030405060708ULL), BSWAP(0, 64)), 0x0807060504030201ULL);
+    CHECK_EQ(EV(LD64(0, 0x123456789abcdef0ULL)), 0x123456789abcdef0ULL);
+}
+
+static void test_alu32(void)
+{
+    CHECK_EQ(EV(MOV32_K(0, -1)), 0xffffffff);
+    CHECK_EQ(EV(LD64(0, 0xffffffff00000005ULL), ALU32_K(ISA_ADD, 0, 1)), 6);
+    CHECK_EQ(EV(MOV32_K(0, -1), ALU32_K(ISA_ADD, 0, 1)), 0);
+    CHECK_EQ(EV(LD64(0, 0x10000002aULL), MOV64_K(2, 0), ALU32_X(ISA_MOD, 0, 2)), 0x2a);
+    CHECK_EQ(EV(MOV64_K(0, 42), MOV64_K(2, 0), ALU32_X(ISA_DIV, 0, 2)), 0);
+    CHECK_EQ(EV(MOV32_K(0, -42), MOV32_K(2, 5), SALU32_X(ISA_DIV, 0, 2)), 0xfffffff8);
+    CHECK_EQ(EV(MOV32_K(0, 0x80000000), MOV32_K(2, -1), SALU32_X(ISA_DIV, 0, 2)), 0x80000000);
+    CHECK_EQ(EV(MOV32_K(0, 0x80000000), MOV32_K(2, -1), SALU32_X(ISA_MOD, 0, 2)), 0);
+    CHECK_EQ(EV(MOV32_K(0, -13), MOV32_K(2, 3), SALU32_X(ISA_MOD, 0, 2)), 0xffffffff);
+    CHECK_EQ(EV(MOV64_K(0, 1), MOV64_K(2, 33), ALU32_X(ISA_LSH, 0, 2)), 2);
+    CHECK_EQ(EV(MOV32_K(0, -16), ALU32_K(ISA_ARSH, 0, 2)), 0xfffffffc);
+    CHECK_EQ(EV(MOV64_K(0, -1), ALU32_K(ISA_RSH, 0, 28)), 0xf);
+    CHECK_EQ(EV(MOV64_K(0, 5), ALU32_K(ISA_NEG, 0, 0)), 0xfffffffb);
+    CHECK_EQ(EV(MOV64_K(2, 0x80), MOVSX32(0, 2, 8)), 0xffffff80);
+    CHECK_EQ(EV(MOV64_K(2, 0x8000), MOVSX32(0, 2, 16)), 0xffff8000);
+    CHECK_EQ(EV(LD64(0, 0x0102030405060708ULL), END_LE(0, 16)), 0x0708);
+    CHECK_EQ(EV(LD64(0, 0x0102030405060708ULL), END_LE(0, 32)), 0x05060708);
+    CHECK_EQ(EV(LD64(0, 0x0102030405060708ULL), END_LE(0, 64)), 0x0102030405060708ULL);
+    CHECK_EQ(EV(LD64(0, 0x0102030405060708ULL), END_BE(0, 16)), 0x0807);
+    CHECK_EQ(EV(LD64(0, 0x0102030405060708ULL), END_BE(0, 64)), 0x0807060504030201ULL);
+}
+
+static void test_jmp(void)
+{
+    CHECK_EQ(TAKEN(JMP_K(ISA_JEQ, 0, 0, 1)), 1);
+    CHECK_EQ(TAKEN(JMP_K(ISA_JEQ, 0, 1, 1)), 0);
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(2, -1), JMP_K(ISA_JEQ, 2, -1, 1), EXIT(), MOV64_K(0, 1)), 1);
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(2, -1), JMP_K(ISA_JGT, 2, 1, 1), EXIT(), MOV64_K(0, 1)), 1);
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(2, -1), JMP_K(ISA_JSGT, 2, 1, 1), EXIT(), MOV64_K(0, 1)), 0);
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(2, -1), JMP_K(ISA_JSLT, 2, 1, 1), EXIT(), MOV64_K(0, 1)), 1);
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(2, 3), JMP_K(ISA_JGE, 2, 3, 1), EXIT(), MOV64_K(0, 1)), 1);
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(2, 3), JMP_K(ISA_JLE, 2, 3, 1), EXIT(), MOV64_K(0, 1)), 1);
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(2, 3), JMP_K(ISA_JLT, 2, 3, 1), EXIT(), MOV64_K(0, 1)), 0);
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(2, -3), JMP_K(ISA_JSGE, 2, -3, 1), EXIT(), MOV64_K(0, 1)), 1);
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(2, -3), JMP_K(ISA_JSLE, 2, -4, 1), EXIT(), MOV64_K(0, 1)), 0);
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(2, 6), JMP_K(ISA_JSET, 2, 2, 1), EXIT(), MOV64_K(0, 1)), 1);
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(2, 6), JMP_K(ISA_JNE, 2, 6, 1), EXIT(), MOV64_K(0, 1)), 0);
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(2, 6), MOV64_K(3, 7), JMP_X(ISA_JLT, 2, 3, 1), EXIT(), MOV64_K(0, 1)), 1);
+    /* JMP32 compares the low halves */
+    CHECK_EQ(EV(MOV64_K(0, 0), LD64(2, 0x100000005ULL), JMP32_K(ISA_JEQ, 2, 5, 1), EXIT(), MOV64_K(0, 1)), 1);
+    CHECK_EQ(EV(MOV64_K(0, 0), LD64(2, 0x100000005ULL), JMP_K(ISA_JEQ, 2, 5, 1), EXIT(), MOV64_K(0, 1)), 0);
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV32_K(2, -1), JMP32_K(ISA_JSLT, 2, 0, 1), EXIT(), MOV64_K(0, 1)), 1);
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV32_K(2, -1), MOV64_K(3, 1), JMP32_X(ISA_JGT, 2, 3, 1), EXIT(), MOV64_K(0, 1)), 1);
+    CHECK_EQ(EV(MOV64_K(0, 0), JA(1), EXIT(), MOV64_K(0, 1)), 1);
+    CHECK_EQ(EV(MOV64_K(0, 0), JA32(1), EXIT(), MOV64_K(0, 1)), 1);
+    CHECK_EQ(EV(MOV64_K(0, 0), JA(0), MOV64_K(0, 1)), 1);
+}
+
+static void test_mem(void)
+{
+    moth_exec x;
+
+    CHECK_EQ(EV(ST(ISA_DW, 10, -8, -2), LDX(ISA_DW, 0, 10, -8)), (uint64_t)-2);
+    CHECK_EQ(EV(MOV32_K(2, 0x11223344), STX(ISA_W, 10, 2, -4), LDX(ISA_B, 0, 10, -4)), 0x44);
+    CHECK_EQ(EV(MOV32_K(2, 0x11223344), STX(ISA_W, 10, 2, -4), LDX(ISA_H, 0, 10, -2)), 0x1122);
+    CHECK_EQ(EV(ST(ISA_B, 10, -1, 0x80), LDXSX(ISA_B, 0, 10, -1)), 0xffffffffffffff80ULL);
+    CHECK_EQ(EV(ST(ISA_H, 10, -2, 0x8000), LDXSX(ISA_H, 0, 10, -2)), 0xffffffffffff8000ULL);
+    CHECK_EQ(EV(ST(ISA_W, 10, -4, 0x80000000), LDXSX(ISA_W, 0, 10, -4)), 0xffffffff80000000ULL);
+    CHECK_EQ(EV(LDX(ISA_DW, 0, 10, -512)), 0);          /* the stack is zeroed */
+    CHECK_EQ(EV(LDX(ISA_W, 0, 1, 4)), 0x08070605);      /* the context */
+    CHECK_EQ(EV(LDX(ISA_DW, 0, 1, 8)), 0x100f0e0d0c0b0a09ULL);
+
+    CHECK_EQ(FAULT(x, LDX(ISA_DW, 0, 10, 0)), -MOTH_FAULT_ADDR);
+    CHECK_EQ(FAULT(x, LDX(ISA_DW, 0, 10, -513)), -MOTH_FAULT_ADDR);
+    CHECK_EQ(FAULT(x, LDX(ISA_B, 0, 10, -513)), -MOTH_FAULT_ADDR);
+    CHECK_EQ(FAULT(x, LDX(ISA_DW, 0, 1, 12)), -MOTH_FAULT_ADDR);
+    CHECK_EQ(FAULT(x, STX(ISA_W, 1, 0, 0)), -MOTH_FAULT_ADDR);   /* ctx is read only */
+    CHECK_EQ(FAULT(x, MOV64_K(0, 1), LD64(2, 0x1000), LDX(ISA_DW, 0, 2, 0)), -MOTH_FAULT_ADDR);
+    CHECK_EQ(x.fault, MOTH_FAULT_ADDR);
+    CHECK_EQ(x.fault_addr, 0x1000);
+    CHECK_EQ(x.fault_pc, 3);
+}
+
+static void test_maps(void)
+{
+    static const moth_insn count[] = {
+        LDMAP(2, 1, 0),
+        LDX(ISA_DW, 0, 2, 0),
+        ALU64_K(ISA_ADD, 0, 1),
+        STX(ISA_DW, 2, 0, 0),
+        EXIT(),
+    };
+    moth_exec x;
+    uint64_t r0;
+    int i, bad = 0;
+
+    CHECK_EQ(EV(LDMAP(2, 0, 8), ST(ISA_DW, 2, 0, 7), MOV64_K(0, 0)), 0);
+    CHECK_EQ(*(uint64_t *)moth_map_value(&arr, 0, 1), 7);
+    CHECK_EQ(*(uint64_t *)moth_map_value(&arr, 9, 1), 7);        /* one copy for every CPU */
+    CHECK_EQ(FAULT(x, LDMAP(2, 0, 32), ST(ISA_DW, 2, 0, 7)), -MOTH_FAULT_ADDR);
+    CHECK_EQ(FAULT(x, LDMAP(2, 0, 28), ST(ISA_DW, 2, 0, 7)), -MOTH_FAULT_ADDR);
+
+    for (i = 0; i < 1000; i++)
+        bad += run_(count, sizeof(count) / sizeof(count[0]), 3, &r0, 0, __LINE__) != 0;
+    for (i = 0; i < 5; i++)
+        bad += run_(count, sizeof(count) / sizeof(count[0]), 0, &r0, 0, __LINE__) != 0;
+    CHECK_EQ(bad, 0);
+    CHECK_EQ(*(uint64_t *)moth_map_value(&pcpu, 3, 0), 1000);
+    CHECK_EQ(*(uint64_t *)moth_map_value(&pcpu, 0, 0), 5);
+    CHECK_EQ(*(uint64_t *)moth_map_value(&pcpu, 1, 0), 0);
+    CHECK(moth_map_value(&pcpu, 4, 0) == 0);
+    CHECK_EQ(run_(count, sizeof(count) / sizeof(count[0]), 4, &r0, &x, __LINE__), -MOTH_FAULT_CPU);
+
+    /* one CPU's view does not reach the next CPU's copy */
+    CHECK_EQ(FAULT(x, LDMAP(2, 1, 0), ALU64_K(ISA_ADD, 2, 64), ST(ISA_DW, 2, 0, 1)), -MOTH_FAULT_ADDR);
+}
+
+static void test_atomic(void)
+{
+    moth_exec x;
+    uint64_t *v;
+
+    v = moth_map_value(&arr, 0, 2);
+    *v = 0;
+    CHECK_EQ(EV(LDMAP(2, 0, 16), MOV64_K(3, 5), ATOM(ISA_DW, 2, 3, 0, ISA_ADD),
+                ATOM(ISA_DW, 2, 3, 0, ISA_ADD | ISA_FETCH), MOV64_X(0, 3)), 5);
+    CHECK_EQ(*v, 10);
+    CHECK_EQ(EV(LDMAP(2, 0, 16), MOV64_K(3, 9), ATOM(ISA_DW, 2, 3, 0, ISA_XCHG), MOV64_X(0, 3)), 10);
+    CHECK_EQ(*v, 9);
+    CHECK_EQ(EV(LDMAP(2, 0, 16), MOV64_K(0, 9), MOV64_K(3, 4), ATOM(ISA_DW, 2, 3, 0, ISA_CMPXCHG)), 9);
+    CHECK_EQ(*v, 4);
+    CHECK_EQ(EV(LDMAP(2, 0, 16), MOV64_K(0, 9), MOV64_K(3, 1), ATOM(ISA_DW, 2, 3, 0, ISA_CMPXCHG)), 4);
+    CHECK_EQ(*v, 4);
+    CHECK_EQ(EV(LDMAP(2, 0, 16), MOV64_K(3, 3), ATOM(ISA_DW, 2, 3, 0, ISA_OR | ISA_FETCH), MOV64_X(0, 3)), 4);
+    CHECK_EQ(*v, 7);
+    CHECK_EQ(EV(LDMAP(2, 0, 16), MOV64_K(3, 6), ATOM(ISA_DW, 2, 3, 0, ISA_AND), MOV64_K(0, 0)), 0);
+    CHECK_EQ(*v, 6);
+    CHECK_EQ(EV(LDMAP(2, 0, 16), MOV64_K(3, 5), ATOM(ISA_DW, 2, 3, 0, ISA_XOR), MOV64_K(0, 0)), 0);
+    CHECK_EQ(*v, 3);
+    /* 32 bits: the low word of the value, and a fetch is zero-extended */
+    *v = 0xfffffffe;
+    CHECK_EQ(EV(LDMAP(2, 0, 16), MOV64_K(3, -1), ATOM(ISA_W, 2, 3, 0, ISA_ADD | ISA_FETCH), MOV64_X(0, 3)),
+             0xfffffffe);
+    CHECK_EQ(*v, 0xfffffffd);
+    CHECK_EQ(FAULT(x, LDMAP(2, 0, 4), MOV64_K(3, 1), ATOM(ISA_DW, 2, 3, 0, ISA_ADD)), -MOTH_FAULT_ALIGN);
+    CHECK_EQ(FAULT(x, LDMAP(2, 0, 2), MOV64_K(3, 1), ATOM(ISA_W, 2, 3, 0, ISA_ADD)), -MOTH_FAULT_ALIGN);
+}
+
+static void test_call(void)
+{
+    moth_exec x;
+
+    CHECK_EQ(EV(MOV64_K(1, 1), MOV64_K(2, 2), MOV64_K(3, 3), CALL(1)), 6);
+    CHECK_EQ(FAULT(x, MOV64_K(0, 0), CALL(2)), -MOTH_FAULT_HELPER);
+    CHECK_EQ(x.fault_addr, 77);
+    CHECK_EQ(x.fault_pc, 1);
+    CHECK_EQ(LOADS(CALL(99), EXIT()), MOTH_E_HELPER);
+}
+
+static void test_refusals(void)
+{
+    moth_prog p;
+    moth_error e;
+
+    CHECK_EQ(moth_load(&p, 0, 0, &env, &A, &e), MOTH_E_SIZE);
+    CHECK_EQ(LOADS(JA(-1), EXIT()), MOTH_E_BACKWARD);
+    CHECK_EQ(LOADS(MOV64_K(0, 0), JA(-2), EXIT()), MOTH_E_BACKWARD);
+    CHECK_EQ(LOADS(MOV64_K(0, 0), JMP_K(ISA_JEQ, 0, 0, -2), EXIT()), MOTH_E_BACKWARD);
+    CHECK_EQ(LOADS(MOV64_K(0, 0), JMP_K(ISA_JEQ, 0, 0, -1), EXIT()), MOTH_E_BACKWARD);
+    CHECK_EQ(LOADS(JA32(-1), EXIT()), MOTH_E_BACKWARD);
+    CHECK_EQ(LOADS(JA(5), EXIT()), MOTH_E_JUMP);
+    CHECK_EQ(LOADS(JA(1), LD64(0, 1), EXIT()), MOTH_E_JUMP);      /* into a second slot */
+    CHECK_EQ(LOADS(MOV64_K(0, 1)), MOTH_E_END);
+    CHECK_EQ(LOADS(MOV64_K(0, 1), LD64(0, 1)), MOTH_E_END);
+    CHECK_EQ(LOADS(MOV64_K(10, 1), EXIT()), MOTH_E_REG);
+    CHECK_EQ(LOADS(MOV64_K(11, 1), EXIT()), MOTH_E_REG);
+    CHECK_EQ(LOADS(MOV64_X(0, 11), EXIT()), MOTH_E_REG);
+    CHECK_EQ(LOADS(LDX(ISA_DW, 10, 1, 0), EXIT()), MOTH_E_REG);
+    CHECK_EQ(LOADS(I(ISA_ALU64 | ISA_K | ISA_ADD, 0, 3, 0, 1), EXIT()), MOTH_E_FIELD);
+    CHECK_EQ(LOADS(I(ISA_ALU64 | ISA_X | ISA_ADD, 0, 3, 0, 1), EXIT()), MOTH_E_FIELD);
+    CHECK_EQ(LOADS(I(ISA_ALU64 | ISA_K | ISA_ADD, 0, 0, 1, 1), EXIT()), MOTH_E_FIELD);
+    CHECK_EQ(LOADS(I(ISA_JMP | ISA_EXIT, 0, 0, 0, 1)), MOTH_E_FIELD);
+    CHECK_EQ(LOADS(I(ISA_ALU64 | ISA_X | ISA_NEG, 0, 0, 0, 0), EXIT()), MOTH_E_FIELD);
+    CHECK_EQ(LOADS(MOVSX32(0, 2, 32), EXIT()), MOTH_E_FIELD);
+    CHECK_EQ(LOADS(I(ISA_ALU64 | ISA_K | ISA_MOV, 0, 0, 8, 0), EXIT()), MOTH_E_FIELD);
+    CHECK_EQ(LOADS(I(ISA_ALU64 | ISA_K | ISA_END, 0, 0, 0, 8), EXIT()), MOTH_E_FIELD);
+    CHECK_EQ(LOADS(I(0xf7, 0, 0, 0, 0), EXIT()), MOTH_E_OPCODE);
+    CHECK_EQ(LOADS(I(0xe5, 0, 0, 0, 0), EXIT()), MOTH_E_OPCODE);
+    CHECK_EQ(LOADS(I(ISA_JMP32 | ISA_EXIT, 0, 0, 0, 0), EXIT()), MOTH_E_FIELD);
+    CHECK_EQ(LOADS(I(ISA_JMP | ISA_CALL, 0, 1, 0, 0), EXIT()), MOTH_E_OPCODE);
+    CHECK_EQ(LOADS(I(ISA_LD_IMM64, 0, 0, 0, 1)), MOTH_E_WIDE);
+    CHECK_EQ(LOADS(I(ISA_LD_IMM64, 0, 0, 0, 1), I(0, 1, 0, 0, 0), EXIT()), MOTH_E_WIDE);
+    CHECK_EQ(LOADS(I(ISA_LD_IMM64, 0, 1, 0, 0), I(0, 0, 0, 0, 0), EXIT()), MOTH_E_OPCODE);
+    CHECK_EQ(LOADS(I(ISA_LD | ISA_W | 0x20, 0, 0, 0, 0), EXIT()), MOTH_E_OPCODE);  /* legacy packet */
+    CHECK_EQ(LOADS(LDMAP(0, 2, 0), EXIT()), MOTH_E_MAP);
+    CHECK_EQ(LOADS(LDMAP(0, -1, 0), EXIT()), MOTH_E_MAP);
+    CHECK_EQ(LOADS(LDXSX(ISA_DW, 0, 10, -8), EXIT()), MOTH_E_OPCODE);
+    CHECK_EQ(LOADS(ATOM(ISA_H, 10, 2, -8, ISA_ADD), EXIT()), MOTH_E_OPCODE);
+    CHECK_EQ(LOADS(ATOM(ISA_DW, 10, 2, -8, 0x10), EXIT()), MOTH_E_OPCODE);
+    CHECK_EQ(LOADS(ATOM(ISA_DW, 10, 2, -8, 0xe0), EXIT()), MOTH_E_FIELD);
+    CHECK_EQ(LOADS(ATOM(ISA_DW, 2, 10, 0, ISA_ADD | ISA_FETCH), EXIT()), MOTH_E_REG);
+    CHECK_EQ(LOADS(I(ISA_ST | ISA_ATOMIC | ISA_DW, 10, 0, -8, 0), EXIT()), MOTH_E_OPCODE);
+    CHECK_EQ(LOADS(I(ISA_ST | ISA_MEM | ISA_DW, 10, 2, -8, 0), EXIT()), MOTH_E_FIELD);
+}
+
+static void test_cost(void)
+{
+    moth_prog p;
+    moth_error e;
+    const moth_insn diamond[] = {
+        MOV64_K(0, 0),
+        JMP_K(ISA_JEQ, 0, 0, 2),
+        MOV64_K(2, 0),
+        MOV64_K(3, 0),
+        CALL(1),
+        EXIT(),
+    };
+    const moth_insn flat[] = { MOV64_K(0, 0), EXIT() };
+
+    CHECK_EQ(moth_load(&p, diamond, 6, &env, &A, &e), MOTH_OK);
+    CHECK_EQ(p.cost, 11);       /* every instruction, and add3 at 5 */
+    CHECK_EQ(p.uses_stack, 0);
+    moth_unload(&p, &A);
+    CHECK_EQ(moth_load(&p, flat, 2, &env, &A, &e), MOTH_OK);
+    CHECK_EQ(p.cost, 2);
+    moth_unload(&p, &A);
+}
+
+int main(void)
+{
+    if (moth_map_init(&arr, MOTH_MAP_ARRAY, 8, 4, 0, &A) != 0 ||
+        moth_map_init(&pcpu, MOTH_MAP_PERCPU_ARRAY, 8, 1, 4, &A) != 0) {
+        printf("map init failed\n");
+        return 1;
+    }
+    test_alu64();
+    test_alu32();
+    test_jmp();
+    test_mem();
+    test_maps();
+    test_atomic();
+    test_call();
+    test_refusals();
+    test_cost();
+    moth_map_fini(&arr, &A);
+    moth_map_fini(&pcpu, &A);
+    printf("%d checks, %d failed\n", checks, fails);
+    return fails != 0;
+}
