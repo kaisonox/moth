@@ -5,7 +5,8 @@ checked when it is loaded and run with no heap. Freestanding C99, for an
 embedder that may not sleep, may not take a lock, and must know what a run
 costs before it starts. GPL-2.0.
 
-The design is [`docs/DESIGN.md`](docs/DESIGN.md).
+The design is [`docs/DESIGN.md`](docs/DESIGN.md). The language meant to
+compile onto it, not built, is [`docs/LANGUAGE.md`](docs/LANGUAGE.md).
 
 ## State
 
