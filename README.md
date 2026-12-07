@@ -5,8 +5,9 @@ checked when it is loaded and run with no heap. Freestanding C99, for an
 embedder that may not sleep, may not take a lock, and must know what a run
 costs before it starts. GPL-2.0.
 
-The design is [`docs/DESIGN.md`](docs/DESIGN.md). The language meant to
-compile onto it, not built, is [`docs/LANGUAGE.md`](docs/LANGUAGE.md).
+The design is [`docs/DESIGN.md`](docs/DESIGN.md). The language that
+compiles onto it is [`docs/LANGUAGE.md`](docs/LANGUAGE.md); `moth_lang.h`
+builds the part below.
 
 ## State
 
@@ -15,15 +16,18 @@ compile onto it, not built, is [`docs/LANGUAGE.md`](docs/LANGUAGE.md).
 | runs | RFC 9669 base32, base64, divmul32, divmul64, atomic32, atomic64 |
 | refuses | backward jumps, program-local calls, the legacy packet loads, every 64-bit immediate but an integer and a map value |
 | maps | array, per-CPU array |
-| exercised | host: every class, every refusal, every fault, under ASan and UBSan. libFuzzer: any bytes as a program |
-| not built | a compiler, a hash map, a loop |
+| compiles | `s64` `u64` `bool` `handle`, `let`, `if`/`else`, arithmetic, comparison, `&&` `||`, `u8`…`s64()`, `global` with `=` and `+=` `-=` `\|=` `&=` `^=`, `percpu` with `+=` `-=`, a call to a host function, a function literal passed to one, `fn(e) { … }` or `fn(e) => …`, the fields of its parameter, `return`, a chunk that is one expression |
+| refuses | the rest of the language, at its line and column |
+| exercised | host: every class, every refusal, every fault; the language's forms and refusals, under ASan and UBSan. libFuzzer: any bytes as a program, any bytes as a chunk |
+| not built | a hash map, a loop; a keyed percpu value, reading a percpu value in code, a table, a string, a named function, a capture, `drop`, reading a name another chunk declared |
 
 ## Build
 
 ```sh
 make test      # host tests, ASan and UBSan
 make cross     # aarch64, -mgeneral-regs-only -ffixed-x18, no libc
-make fuzz      # libFuzzer, FUZZ_SECONDS=60
+make fuzz      # libFuzzer on programs, FUZZ_SECONDS=60
+make fuzz-lang # libFuzzer on text
 ```
 
 `make cross` fails if the object needs anything but `memset` and `memcpy`.
@@ -37,6 +41,7 @@ make fuzz      # libFuzzer, FUZZ_SECONDS=60
 | holds the CPU | for the whole of a run that reaches a per-CPU map. moth reads `cpu` once and does not check it again |
 | keeps the env | alive for as long as any program loaded against it |
 | bounds a helper | its `cost` is what the load counts it as; nothing measures it |
+| bounds the compiler | `moth_lang_limits`: the bytes of its tree, and of stack below `moth_compile`. Each nesting is also counted |
 
 ## Not solved
 
@@ -44,4 +49,4 @@ make fuzz      # libFuzzer, FUZZ_SECONDS=60
 |---|---|
 | a loop | no jump goes backward, so a program that needs one cannot be written |
 | the cost of a memory check | every load and store scans the stack, the context and each map. A pass at load could prove most of them; it is not written |
-| a compiler | programs are written by hand |
+| a long chain | `a + b + c …` is compiled by recursing once per operator, so it is a nesting like any other: past 32 operators it is refused, and the stack an embedder gives may refuse it sooner |

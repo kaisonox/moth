@@ -1,0 +1,123 @@
+/* moth's language, docs/LANGUAGE.md, as far as the compiler builds it: a chunk
+   of text compiled into programs against one env, and its top level run once.
+   Freestanding C99, like moth.h, which it extends. */
+#ifndef MOTH_LANG_H
+#define MOTH_LANG_H
+
+#include "moth.h"
+
+/* ---- what the embedder provides ------------------------------------------ */
+
+typedef enum moth_type {
+    MOTH_T_VOID = 0,
+    MOTH_T_S64,
+    MOTH_T_U64,
+    MOTH_T_BOOL,
+    MOTH_T_HANDLE,      /* what a host function answers to name something it made */
+    MOTH_T_FN,          /* a parameter only: a function literal, compiled to a program */
+} moth_type;
+
+/* One field of a context. `e.name` reads 8 bytes at `off`; with `count` n,
+   `e.name(i)` reads the i-th of n, 8 bytes apart, i a constant. */
+typedef struct moth_field {
+    const char *name;
+    uint16_t off;
+    uint8_t count;
+    uint8_t type;               /* MOTH_T_S64 or MOTH_T_U64 */
+} moth_field;
+
+/* The read-only record the host passes a function it runs, as its one
+   parameter, in r1. */
+typedef struct moth_ctx_type {
+    const moth_field *fields;
+    uint32_t nfields;
+    uint32_t size;
+} moth_ctx_type;
+
+#define MOTH_AT_TOP     1       /* may be called at top level */
+#define MOTH_AT_FN      2       /* may be called inside a function the host runs */
+
+/* A host function. It is a helper, and each parameter a register; a FN
+   parameter's register holds the index of the program its literal compiled
+   to, for moth_chunk_prog. That program's one parameter is a `ctx`, or it
+   has none when `ctx` is 0. */
+typedef struct moth_libfn {
+    const char *name;           /* may be dotted: "ev.on" */
+    int32_t helper;             /* the provider helper's id */
+    uint8_t nparams;
+    uint8_t nopt;               /* how many trailing parameters may be left out */
+    uint8_t param[5];           /* moth_type */
+    uint8_t result;             /* moth_type */
+    uint8_t where;              /* MOTH_AT_* */
+    const moth_ctx_type *ctx;
+} moth_libfn;
+
+typedef struct moth_const {
+    const char *name;
+    int64_t value;
+} moth_const;
+
+/* Helper ids from MOTH_LANG_HELPERS up are the language's own. */
+#define MOTH_LANG_HELPERS   0x70000000
+
+typedef struct moth_provider {
+    const moth_libfn *fns;
+    uint32_t nfns;
+    const moth_helper *helpers;
+    uint32_t nhelpers;
+    const moth_const *consts;
+    uint32_t nconsts;
+} moth_provider;
+
+/* ---- compile -------------------------------------------------------------- */
+
+typedef struct moth_lang_limits {
+    uint32_t arena;             /* bytes the syntax tree may take; 0 is 64 KiB */
+    uint32_t ncpu;              /* the copies a percpu value keeps */
+    uint32_t stack;             /* bytes the compiler may recurse below moth_compile, checked on
+                                   entry to each level, so passed by one level's frames, under
+                                   1 KiB on arm64; 0 is no bound but the counted ones */
+} moth_lang_limits;
+
+typedef struct moth_lang_error {
+    uint32_t line, col;         /* 1-based; 0 when the error is not at a place */
+    const char *what;
+    const char *name;           /* what it is about, or 0; `namelen` bytes, not terminated */
+    uint32_t namelen;
+} moth_lang_error;
+
+typedef struct moth_chunk moth_chunk;
+
+/* Compiles `src` and loads every program it makes. Nothing has run. */
+int moth_compile(moth_chunk **out, const char *src, size_t len, const moth_provider *pv,
+                 const moth_lang_limits *lim, const moth_alloc *a, moth_lang_error *e);
+
+/* Runs the top level, once: `x` is filled and its `user` is the embedder's,
+   which a provider helper reads. 0 and the answer, or -fault. */
+int moth_chunk_run(moth_chunk *c, moth_exec *x, void *user, uint64_t *answer);
+
+/* The programs: 0 is the top level, and each function a host function took
+   follows. A host runs one with moth_run, its context in x->ctx. One that
+   writes a percpu value is run with the CPU held, x->cpu naming it: the
+   copy is that run's alone, and its add is not atomic. */
+const moth_prog *moth_chunk_prog(const moth_chunk *c, uint32_t idx);
+uint32_t moth_chunk_nprogs(const moth_chunk *c);
+moth_type moth_chunk_result(const moth_chunk *c, uint32_t idx);    /* VOID when it answers nothing */
+uint32_t moth_chunk_insns(const moth_chunk *c);         /* over every program */
+
+/* Its globals and percpu values: 0 and one of them, or -1 past the last. A
+   percpu value is summed over every CPU's copy. */
+int moth_chunk_name(const moth_chunk *c, uint32_t i, const char **name, uint32_t *namelen,
+                    int *percpu, moth_type *type, uint64_t *value);
+
+void moth_chunk_free(moth_chunk *c, const moth_alloc *a);
+
+/* What ended a run that the language ends: 0 when it was not the language. */
+typedef enum moth_lang_fault {
+    MOTH_LANG_NONE = 0,
+    MOTH_LANG_DIV0,             /* `x / 0`, `x % 0` */
+} moth_lang_fault;
+
+moth_lang_fault moth_lang_fault_of(const moth_exec *x);
+
+#endif

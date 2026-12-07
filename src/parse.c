@@ -1,0 +1,542 @@
+/* Tokens into a syntax tree. Recursive descent with precedence climbing; the
+   recursion is counted, so text cannot take the stack. */
+#include "lang.h"
+
+#define PS_TOK(ps)  ((ps)->lx.tok)
+#define PS_POS(ps)  ((lang_pos){ (ps)->lx.tok.line, (ps)->lx.tok.col })
+
+static lang_node *parse_expr(lang_parser *ps);
+static lang_node *parse_block(lang_parser *ps);
+static lang_node *parse_stmt(lang_parser *ps);
+
+static lang_node *parse_fail(lang_parser *ps, const char *what)
+{
+    const lang_token *t = &PS_TOK(ps);
+
+    lang_fail(ps->e, t->line, t->col, what,
+              t->t == T_NAME ? t->s : 0, t->t == T_NAME ? t->len : 0);
+    return 0;
+}
+
+static int parse_next(lang_parser *ps)
+{
+    return lex_next(&ps->lx);
+}
+
+static void parse_skip_nl(lang_parser *ps, int *ok)
+{
+    while (*ok && PS_TOK(ps).t == T_NL)
+        if (parse_next(ps) != 0)
+            *ok = 0;
+}
+
+static lang_node *parse_node(lang_parser *ps, lang_kind kind, lang_pos at)
+{
+    lang_node *n = lang_new(ps->ar, sizeof(*n));
+
+    if (n == 0) {
+        lang_fail(ps->e, at.line, at.col, "the chunk is past the compile arena", 0, 0);
+        return 0;
+    }
+    n->depth = 1;
+    n->kind = (uint8_t)kind;
+    n->line = at.line;
+    n->col = at.col;
+    return n;
+}
+
+/* A node over its children: deeper than LANG_MAX_EXPR is refused. */
+static lang_node *parse_over(lang_parser *ps, lang_node *n, const lang_node *x, const lang_node *y)
+{
+    uint8_t d = x != 0 ? x->depth : 0;
+
+    if (y != 0 && y->depth > d)
+        d = y->depth;
+    if (d + 1 > LANG_MAX_EXPR) {
+        lang_fail(ps->e, n->line, n->col, "an expression nested too deep", 0, 0);
+        return 0;
+    }
+    n->depth = (uint8_t)(d + 1);
+    return n;
+}
+
+static int parse_expect(lang_parser *ps, lang_tok t, const char *what)
+{
+    if (PS_TOK(ps).t != t) {
+        parse_fail(ps, what);
+        return -1;
+    }
+    return parse_next(ps);
+}
+
+/* The types a declaration may name. */
+__attribute__((noinline)) static int parse_type(lang_parser *ps, uint8_t *type)
+{
+    const lang_token *t = &PS_TOK(ps);
+
+    if (t->t != T_NAME) {
+        parse_fail(ps, "a type");
+        return -1;
+    }
+    if (lang_eq(t->s, t->len, "u64"))
+        *type = MOTH_T_U64;
+    else if (lang_eq(t->s, t->len, "s64"))
+        *type = MOTH_T_S64;
+    else if (lang_eq(t->s, t->len, "bool"))
+        *type = MOTH_T_BOOL;
+    else if (lang_eq(t->s, t->len, "handle"))
+        *type = MOTH_T_HANDLE;
+    else {
+        parse_fail(ps, "a type this compiler builds: u64, s64, bool or handle");
+        return -1;
+    }
+    return parse_next(ps);
+}
+
+static int parse_prec(lang_tok t)
+{
+    switch (t) {
+    case T_OROR: return 1;
+    case T_ANDAND: return 2;
+    case T_PIPE: return 3;
+    case T_CARET: return 4;
+    case T_AMP: return 5;
+    case T_EQ: case T_NE: return 6;
+    case T_LT: case T_LE: case T_GT: case T_GE: return 7;
+    case T_SHL: case T_SHR: return 8;
+    case T_PLUS: case T_MINUS: return 9;
+    case T_STAR: case T_SLASH: case T_PERCENT: return 10;
+    default: return 0;
+    }
+}
+
+__attribute__((noinline)) static lang_node *parse_fn(lang_parser *ps)
+{
+    lang_pos at = PS_POS(ps);
+    lang_node *fn = parse_node(ps, N_FN, at), **tail;
+
+    if (fn == 0 || parse_next(ps) != 0)
+        return 0;
+    if (PS_TOK(ps).t == T_NAME)
+        return parse_fail(ps, "a function with a name is not built; pass a literal fn(c) { … }");
+    if (parse_expect(ps, T_LPAREN, "( after fn") != 0)
+        return 0;
+    tail = &fn->a;
+    while (PS_TOK(ps).t != T_RPAREN) {
+        lang_node *p;
+
+        if (PS_TOK(ps).t != T_NAME)
+            return parse_fail(ps, "a parameter's name");
+        if ((p = parse_node(ps, N_NAME, PS_POS(ps))) == 0)
+            return 0;
+        p->name = PS_TOK(ps).s;
+        p->nlen = PS_TOK(ps).len;
+        *tail = p;
+        tail = &p->next;
+        if (parse_next(ps) != 0)
+            return 0;
+        if (PS_TOK(ps).t == T_COLON)
+            return parse_fail(ps, "a parameter's type is not built: it comes from the library function");
+        if (PS_TOK(ps).t == T_COMMA) {
+            if (parse_next(ps) != 0)
+                return 0;
+        } else if (PS_TOK(ps).t != T_RPAREN) {
+            return parse_fail(ps, ", or ) in a parameter list");
+        }
+    }
+    if (parse_next(ps) != 0)
+        return 0;
+    if (PS_TOK(ps).t == T_ARROW)
+        return parse_fail(ps, "a result type is not built");
+    if (PS_TOK(ps).t == T_FATARROW) {
+        int ok = 1;
+
+        if (parse_next(ps) != 0)
+            return 0;
+        parse_skip_nl(ps, &ok);
+        fn->arrow = 1;
+        fn->b = ok ? parse_expr(ps) : 0;
+    } else if (PS_TOK(ps).t == T_LBRACE) {
+        fn->b = parse_block(ps);
+    } else {
+        return parse_fail(ps, "=> or { after a parameter list");
+    }
+    return fn->b != 0 ? fn : 0;
+}
+
+static lang_node *parse_primary(lang_parser *ps)
+{
+    lang_pos at = PS_POS(ps);
+    lang_tok t = PS_TOK(ps).t;
+    lang_node *n;
+
+    switch (t) {
+    case T_INT:
+        if ((n = parse_node(ps, N_INT, at)) == 0)
+            return 0;
+        n->ival = PS_TOK(ps).ival;
+        return parse_next(ps) == 0 ? n : 0;
+    case T_TRUE:
+    case T_FALSE:
+        if ((n = parse_node(ps, N_BOOL, at)) == 0)
+            return 0;
+        n->ival = t == T_TRUE;
+        return parse_next(ps) == 0 ? n : 0;
+    case T_NAME:
+        if ((n = parse_node(ps, N_NAME, at)) == 0)
+            return 0;
+        n->name = PS_TOK(ps).s;
+        n->nlen = PS_TOK(ps).len;
+        return parse_next(ps) == 0 ? n : 0;
+    case T_LPAREN:
+        if (parse_next(ps) != 0 || (n = parse_expr(ps)) == 0)
+            return 0;
+        return parse_expect(ps, T_RPAREN, ")") == 0 ? n : 0;
+    case T_FN:
+        return parse_fn(ps);
+    case T_STRING:
+        return parse_fail(ps, "a string is not built");
+    case T_LBRACK:
+        return parse_fail(ps, "an array is not built");
+    case T_AT:
+    case T_DOLLAR:
+        return parse_fail(ps, "a character that is no part of an expression");
+    default:
+        return parse_fail(ps, "an expression");
+    }
+}
+
+static lang_node *parse_postfix(lang_parser *ps)
+{
+    lang_node *n = parse_primary(ps);
+
+    while (n != 0) {
+        lang_pos at = PS_POS(ps);
+    lang_tok t = PS_TOK(ps).t;
+
+        if (t == T_DOT) {
+            lang_node *d;
+
+            if (parse_next(ps) != 0)
+                return 0;
+            if (PS_TOK(ps).t != T_NAME)
+                return parse_fail(ps, "a name after .");
+            if ((d = parse_node(ps, N_DOT, at)) == 0)
+                return 0;
+            d->a = n;
+            d->name = PS_TOK(ps).s;
+            d->nlen = PS_TOK(ps).len;
+            if ((n = parse_over(ps, d, n, 0)) == 0)
+                return 0;
+            if (parse_next(ps) != 0)
+                return 0;
+        } else if (t == T_LPAREN) {
+            lang_node *call, **tail;
+            const lang_node *deepest = n;
+
+            if ((call = parse_node(ps, N_CALL, at)) == 0 || parse_next(ps) != 0)
+                return 0;
+            call->a = n;
+            tail = &call->b;
+            while (PS_TOK(ps).t != T_RPAREN) {
+                lang_node *arg = parse_expr(ps);
+
+                if (arg == 0)
+                    return 0;
+                *tail = arg;
+                tail = &arg->next;
+                if (arg->depth > deepest->depth)
+                    deepest = arg;
+                if (PS_TOK(ps).t == T_COMMA) {
+                    if (parse_next(ps) != 0)
+                        return 0;
+                } else if (PS_TOK(ps).t != T_RPAREN) {
+                    return parse_fail(ps, ", or ) in an argument list");
+                }
+            }
+            if (parse_next(ps) != 0 || parse_over(ps, call, deepest, 0) == 0)
+                return 0;
+            n = call;
+        } else if (t == T_LBRACK) {
+            return parse_fail(ps, "indexing is not built");
+        } else if (t == T_ELSE) {
+            return parse_fail(ps, "else after a call is not built: no call here can fail");
+        } else {
+            break;
+        }
+    }
+    return n;
+}
+
+static lang_node *parse_unary(lang_parser *ps)
+{
+    lang_pos at = PS_POS(ps);
+    lang_tok t = PS_TOK(ps).t;
+    lang_node *n;
+
+    if (++ps->expr_depth > LANG_MAX_EXPR)
+        return parse_fail(ps, "expressions nested too deep");
+    if (lang_too_deep(ps->floor))
+        return parse_fail(ps, "an expression " LANG_TOO_DEEP);
+    if (t == T_MINUS || t == T_BANG || t == T_TILDE) {
+        if ((n = parse_node(ps, N_UNARY, at)) == 0 || parse_next(ps) != 0)
+            return 0;
+        n->op = (uint8_t)t;
+        n->a = parse_unary(ps);
+        if (n->a == 0 || parse_over(ps, n, n->a, 0) == 0)
+            return 0;
+    } else {
+        n = parse_postfix(ps);
+    }
+    ps->expr_depth--;
+    return n;
+}
+
+static lang_node *parse_binary(lang_parser *ps, int minprec)
+{
+    lang_node *lhs = parse_unary(ps);
+
+    while (lhs != 0) {
+        lang_pos at = PS_POS(ps);
+    lang_tok t = PS_TOK(ps).t;
+        int prec = parse_prec(t), ok = 1;
+        lang_node *n;
+
+        if (prec == 0 || prec < minprec)
+            break;
+        if (++ps->expr_depth > LANG_MAX_EXPR)
+            return parse_fail(ps, "expressions nested too deep");
+        if ((n = parse_node(ps, N_BINARY, at)) == 0 || parse_next(ps) != 0)
+            return 0;
+        parse_skip_nl(ps, &ok);
+        if (!ok)
+            return 0;
+        n->op = (uint8_t)t;
+        n->a = lhs;
+        n->b = parse_binary(ps, prec + 1);
+        ps->expr_depth--;
+        if (n->b == 0 || parse_over(ps, n, n->a, n->b) == 0)
+            return 0;
+        lhs = n;
+    }
+    return lhs;
+}
+
+static lang_node *parse_expr(lang_parser *ps)
+{
+    return parse_binary(ps, 1);
+}
+
+static int parse_is_end(lang_tok t)
+{
+    return t == T_NL || t == T_SEMI || t == T_RBRACE || t == T_EOF;
+}
+
+/* After `}` of an if, an `else` may sit past a newline. */
+__attribute__((noinline)) static int parse_else_follows(lang_parser *ps, int *ok)
+{
+    const char *p = ps->lx.p, *line_start = ps->lx.line_start;
+    uint32_t line = ps->lx.line, depth = ps->lx.depth;
+    lang_token tok = ps->lx.tok;
+
+    while (PS_TOK(ps).t == T_NL) {
+        if (parse_next(ps) != 0) {
+            *ok = 0;
+            return 0;
+        }
+    }
+    if (PS_TOK(ps).t == T_ELSE)
+        return 1;
+    /* below depth the nesting is as it was: only a token past it was read */
+    ps->lx.p = p;
+    ps->lx.line_start = line_start;
+    ps->lx.line = line;
+    ps->lx.depth = depth;
+    ps->lx.tok = tok;
+    return 0;
+}
+
+static lang_node *parse_if(lang_parser *ps)
+{
+    lang_pos at = PS_POS(ps);
+    lang_node *n = parse_node(ps, N_IF, at);
+    int ok = 1;
+
+    if (n == 0 || parse_next(ps) != 0)
+        return 0;
+    if ((n->a = parse_expr(ps)) == 0)
+        return 0;
+    if (PS_TOK(ps).t != T_LBRACE)
+        return parse_fail(ps, "{ after an if's condition");
+    if ((n->b = parse_block(ps)) == 0)
+        return 0;
+    if (parse_else_follows(ps, &ok)) {
+        if (parse_next(ps) != 0)
+            return 0;
+        if (PS_TOK(ps).t == T_IF) {
+            if (++ps->block_depth > LANG_MAX_BLOCK)
+                return parse_fail(ps, "blocks nested too deep");
+            if (lang_too_deep(ps->floor))
+                return parse_fail(ps, "an else if " LANG_TOO_DEEP);
+            n->c = parse_if(ps);
+            ps->block_depth--;
+        } else if (PS_TOK(ps).t == T_LBRACE)
+            n->c = parse_block(ps);
+        else
+            return parse_fail(ps, "{ or if after else");
+        if (n->c == 0)
+            return 0;
+    }
+    return ok ? n : 0;
+}
+
+__attribute__((noinline)) static lang_node *parse_decl(lang_parser *ps, lang_kind kind)
+{
+    lang_pos at = PS_POS(ps);
+    lang_node *n = parse_node(ps, kind, at);
+    int ok = 1;
+
+    if (n == 0 || parse_next(ps) != 0)
+        return 0;
+    if (PS_TOK(ps).t != T_NAME)
+        return parse_fail(ps, kind == N_LET ? "a name after let" :
+                              kind == N_GLOBAL ? "a name after global" : "a name after percpu");
+    n->name = PS_TOK(ps).s;
+    n->nlen = PS_TOK(ps).len;
+    n->line = PS_TOK(ps).line;
+    n->col = PS_TOK(ps).col;
+    if (parse_next(ps) != 0)
+        return 0;
+    if (PS_TOK(ps).t == T_COLON) {
+        if (parse_next(ps) != 0 || parse_type(ps, &n->type) != 0)
+            return 0;
+    }
+    if (kind == N_PERCPU) {
+        if (n->type != MOTH_T_U64 && n->type != MOTH_T_S64)
+            return parse_fail(ps, "a percpu value is a u64 or an s64: percpu n: u64");
+        if (PS_TOK(ps).t == T_ASSIGN)
+            return parse_fail(ps, "a percpu value starts at 0 on every CPU");
+    } else if (PS_TOK(ps).t == T_ASSIGN) {
+        if (parse_next(ps) != 0)
+            return 0;
+        parse_skip_nl(ps, &ok);
+        if (!ok || (n->a = parse_expr(ps)) == 0)
+            return 0;
+    } else if (kind == N_LET || n->type == MOTH_T_VOID) {
+        return parse_fail(ps, kind == N_LET ? "= after let's name" : ": type or = after global's name");
+    }
+    return n;
+}
+
+static lang_node *parse_stmt(lang_parser *ps)
+{
+    lang_pos at = PS_POS(ps);
+    lang_tok t = PS_TOK(ps).t;
+    lang_node *n, *e;
+    int ok = 1;
+
+    switch (t) {
+    case T_LET:
+        return parse_decl(ps, N_LET);
+    case T_GLOBAL:
+        if (ps->block_depth > 0)
+            return parse_fail(ps, "a global is declared at top level");
+        return parse_decl(ps, N_GLOBAL);
+    case T_PERCPU:
+        if (ps->block_depth > 0)
+            return parse_fail(ps, "a percpu value is declared at top level");
+        return parse_decl(ps, N_PERCPU);
+    case T_IF:
+        return parse_if(ps);
+    case T_RETURN:
+        if ((n = parse_node(ps, N_RETURN, at)) == 0 || parse_next(ps) != 0)
+            return 0;
+        if (!parse_is_end(PS_TOK(ps).t) && (n->a = parse_expr(ps)) == 0)
+            return 0;
+        return n;
+    case T_FOR: case T_WHILE: case T_BREAK: case T_CONTINUE:
+        return parse_fail(ps, "a loop is not built");
+    case T_DROP:
+        return parse_fail(ps, "drop is not built");
+    default:
+        break;
+    }
+    if ((e = parse_expr(ps)) == 0)
+        return 0;
+    switch (PS_TOK(ps).t) {
+    case T_ASSIGN: case T_ADDEQ: case T_SUBEQ: case T_OREQ: case T_ANDEQ: case T_XOREQ:
+        if ((n = parse_node(ps, N_ASSIGN, PS_POS(ps))) == 0)
+            return 0;
+        n->op = (uint8_t)PS_TOK(ps).t;
+        n->a = e;
+        if (parse_next(ps) != 0)
+            return 0;
+        parse_skip_nl(ps, &ok);
+        if (!ok || (n->b = parse_expr(ps)) == 0)
+            return 0;
+        return n;
+    default:
+        if ((n = parse_node(ps, N_EXPR, at)) == 0)
+            return 0;
+        n->a = e;
+        return n;
+    }
+}
+
+/* Statements until `}` or the end; the caller consumes neither. */
+static lang_node *parse_body(lang_parser *ps, lang_node *block)
+{
+    lang_node **tail = &block->a;
+
+    for (;;) {
+        lang_node *s;
+
+        while (PS_TOK(ps).t == T_NL || PS_TOK(ps).t == T_SEMI)
+            if (parse_next(ps) != 0)
+                return 0;
+        if (PS_TOK(ps).t == T_RBRACE || PS_TOK(ps).t == T_EOF)
+            return block;
+        if ((s = parse_stmt(ps)) == 0)
+            return 0;
+        *tail = s;
+        tail = &s->next;
+        if (!parse_is_end(PS_TOK(ps).t))
+            return parse_fail(ps, "the end of a statement: a newline, ; or }");
+    }
+}
+
+static lang_node *parse_block(lang_parser *ps)
+{
+    lang_pos at = PS_POS(ps);
+    lang_node *b;
+
+    if (++ps->block_depth > LANG_MAX_BLOCK)
+        return parse_fail(ps, "blocks nested too deep");
+    if (lang_too_deep(ps->floor))
+        return parse_fail(ps, "a block " LANG_TOO_DEEP);
+    if ((b = parse_node(ps, N_BLOCK, at)) == 0 || parse_next(ps) != 0)
+        return 0;
+    if (parse_body(ps, b) == 0)
+        return 0;
+    if (PS_TOK(ps).t != T_RBRACE)
+        return parse_fail(ps, "} to close a block");
+    if (parse_next(ps) != 0)
+        return 0;
+    ps->block_depth--;
+    return b;
+}
+
+lang_node *parse_chunk(lang_parser *ps)
+{
+    lang_pos at;
+    lang_node *b;
+
+    if (parse_next(ps) != 0)
+        return 0;
+    at = PS_POS(ps);
+    if ((b = parse_node(ps, N_BLOCK, at)) == 0 || parse_body(ps, b) == 0)
+        return 0;
+    if (PS_TOK(ps).t != T_EOF)
+        return parse_fail(ps, "a } with no block open");
+    return b;
+}

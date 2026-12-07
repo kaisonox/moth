@@ -1,0 +1,1257 @@
+/* The syntax tree into instructions, checking types and places on the way.
+   One program for the top level, and one for each function literal a host
+   function takes. Jumps only go forward, because nothing here loops. */
+#include "lang.h"
+#include "gen.h"
+#include "isa.h"
+
+#define GEN_INSN(op_, d, s, o, k) \
+    ((moth_insn){ .op = (uint8_t)(op_), .regs = (uint8_t)(((s) << 4) | (d)), .off = (int16_t)(o), .imm = (int32_t)(k) })
+
+#define GEN_FP      10
+#define GEN_CTX     6       /* r1 on entry to a function the host runs, kept here */
+#define GEN_NOREG   (-1)
+
+/* A value an expression has left: in a register, or a constant not yet in one. */
+typedef struct gen_val {
+    int reg;
+    uint8_t type;
+    uint8_t is_const;
+    int64_t k;
+} gen_val;
+
+typedef struct gen_label {
+    int32_t head;           /* the last jump to it, chained through off; -1 for none */
+    int32_t pos;            /* -1 until placed */
+} gen_label;
+
+static int gen_fail(gen_comp *g, const lang_node *n, const char *what)
+{
+    return LANG_FAIL_AT(g->e, n, what);
+}
+
+static int gen_fail_plain(gen_comp *g, const lang_node *n, const char *what)
+{
+    return lang_fail(g->e, n->line, n->col, what, 0, 0);
+}
+
+/* An error about a whole expression points at where it starts. */
+static int gen_fail_start(gen_comp *g, const lang_node *n, const char *what)
+{
+    while (n->kind == N_CALL || n->kind == N_DOT || n->kind == N_BINARY)
+        n = n->a;
+    return gen_fail_plain(g, n, what);
+}
+
+/* ---- the instruction buffer ----------------------------------------------- */
+
+static int gen_emit(gen_comp *g, gen_code *c, moth_insn in)
+{
+    if (c->n == c->cap) {
+        uint32_t cap = c->cap ? c->cap * 2 : 64;
+        moth_insn *p;
+        uint32_t i;
+
+        if (c->cap >= MOTH_MAX_INSNS)
+            return lang_fail(g->e, g->line, 0, "a program past 4096 instructions", 0, 0);
+        if (cap > MOTH_MAX_INSNS)
+            cap = MOTH_MAX_INSNS;
+        if ((p = g->a->alloc(g->a->ud, (size_t)cap * sizeof(*p))) == 0)
+            return lang_fail(g->e, g->line, 0, "no memory for the code", 0, 0);
+        for (i = 0; i < c->n; i++)
+            p[i] = c->insns[i];
+        if (c->insns != 0)
+            g->a->free(g->a->ud, c->insns);
+        c->insns = p;
+        c->cap = cap;
+    }
+    c->insns[c->n++] = in;
+    return 0;
+}
+
+static gen_label *gen_label_new(gen_comp *g)
+{
+    gen_label *l = lang_new(g->ar, sizeof(*l));
+
+    if (l == 0) {
+        lang_fail(g->e, g->line, 0, "the chunk is past the compile arena", 0, 0);
+        return 0;
+    }
+    l->head = -1;
+    l->pos = -1;
+    return l;
+}
+
+/* A jump to a label not placed yet: off holds the previous jump to it. */
+static int gen_jump(gen_comp *g, gen_code *c, uint8_t op, int dst, int src, int32_t imm, gen_label *l)
+{
+    moth_insn in = GEN_INSN(op, dst < 0 ? 0 : dst, src < 0 ? 0 : src, l->head, imm);
+
+    l->head = (int32_t)c->n;
+    return gen_emit(g, c, in);
+}
+
+static void gen_place(gen_code *c, gen_label *l)
+{
+    int32_t j = l->head;
+
+    l->pos = (int32_t)c->n;
+    while (j >= 0) {
+        int32_t prev = c->insns[j].off;
+
+        c->insns[j].off = (int16_t)(l->pos - j - 1);
+        j = prev;
+    }
+    l->head = -1;
+}
+
+/* ---- registers and the frame ---------------------------------------------- */
+
+static const int gen_pool_fn[] = { 7, 8, 9, 0, 1, 2, 3, 4, 5 };
+static const int gen_pool_top[] = { 6, 7, 8, 9, 0, 1, 2, 3, 4, 5 };
+
+static int gen_reg(gen_comp *g, gen_code *c, const lang_node *at)
+{
+    const int *pool = c->in_fn ? gen_pool_fn : gen_pool_top;
+    int n = c->in_fn ? 9 : 10, i;
+
+    for (i = 0; i < n; i++)
+        if (!(c->busy & (1u << pool[i]))) {
+            c->busy |= (uint16_t)(1u << pool[i]);
+            return pool[i];
+        }
+    gen_fail_plain(g, at, "an expression that needs more than ten registers");
+    return GEN_NOREG;
+}
+
+static void gen_free(gen_code *c, gen_val *v)
+{
+    if (!v->is_const && v->reg >= 0)
+        c->busy &= (uint16_t)~(1u << v->reg);
+    v->reg = GEN_NOREG;
+}
+
+static int gen_slot(gen_comp *g, gen_code *c, const lang_node *at)
+{
+    c->frame += 8;
+    if (c->frame > MOTH_STACK)
+        return gen_fail_plain(g, at, "a program's values past its 512-byte stack"), 0;
+    return -(int)c->frame;
+}
+
+static int gen_fits32(int64_t k)
+{
+    return k >= -2147483648LL && k <= 2147483647LL;
+}
+
+static int gen_mov_k(gen_comp *g, gen_code *c, int dst, int64_t k)
+{
+    if (gen_fits32(k))
+        return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, dst, 0, 0, k));
+    if (gen_emit(g, c, GEN_INSN(ISA_LD_IMM64, dst, 0, 0, (int32_t)(uint32_t)k)) != 0)
+        return -1;
+    return gen_emit(g, c, GEN_INSN(0, 0, 0, 0, (int32_t)(uint32_t)((uint64_t)k >> 32)));
+}
+
+/* Into a register, whatever it was. */
+static int gen_inreg(gen_comp *g, gen_code *c, gen_val *v, const lang_node *at)
+{
+    int r;
+
+    if (!v->is_const)
+        return 0;
+    if ((r = gen_reg(g, c, at)) < 0 || gen_mov_k(g, c, r, v->k) != 0)
+        return -1;
+    v->is_const = 0;
+    v->reg = r;
+    return 0;
+}
+
+static int gen_map_addr(gen_comp *g, gen_code *c, int dst, uint32_t map, uint32_t off)
+{
+    if (gen_emit(g, c, GEN_INSN(ISA_LD_IMM64, dst, ISA_PSEUDO_MAP_VALUE, 0, map)) != 0)
+        return -1;
+    return gen_emit(g, c, GEN_INSN(0, 0, 0, 0, off));
+}
+
+/* ---- names ---------------------------------------------------------------- */
+
+static gen_local *gen_local_find(gen_code *c, const char *s, uint32_t n)
+{
+    gen_local *l;
+
+    for (l = c->locals; l != 0; l = l->next)
+        if (l->nlen == n && lang_same(l->name, s, n))
+            return l;
+    return 0;
+}
+
+static gen_global *gen_global_find(gen_comp *g, const char *s, uint32_t n)
+{
+    gen_global *v;
+
+    for (v = g->globals; v != 0; v = v->next)
+        if (v->nlen == n && lang_same(v->name, s, n))
+            return v;
+    return 0;
+}
+
+static gen_percpu *gen_percpu_find(gen_comp *g, const char *s, uint32_t n)
+{
+    gen_percpu *v;
+
+    for (v = g->percpus; v != 0; v = v->next)
+        if (v->nlen == n && lang_same(v->name, s, n))
+            return v;
+    return 0;
+}
+
+static const moth_const *gen_const_find(gen_comp *g, const char *s, uint32_t n)
+{
+    uint32_t i;
+
+    for (i = 0; i < g->pv->nconsts; i++)
+        if (lang_eq(s, n, g->pv->consts[i].name))
+            return &g->pv->consts[i];
+    return 0;
+}
+
+static int gen_is_ctx(const gen_code *c, const lang_node *n)
+{
+    return c->in_fn && n->kind == N_NAME && n->nlen == c->cnlen &&
+           lang_same(n->name, c->cname, n->nlen);
+}
+
+/* `a.b.c` as the text of a dotted path, or 0 when it is not one. The path
+   is matched segment by segment, so it needs no buffer. */
+static int gen_path_eq(const lang_node *n, const char *z, uint32_t zlen)
+{
+    uint32_t seg;
+
+    if (n->kind == N_NAME)
+        return n->nlen == zlen && lang_same(n->name, z, zlen);
+    if (n->kind != N_DOT || zlen < n->nlen + 1)
+        return 0;
+    seg = zlen - n->nlen;
+    if (z[seg - 1] != '.' || !lang_same(z + seg, n->name, n->nlen))
+        return 0;
+    return gen_path_eq(n->a, z, seg - 1);
+}
+
+__attribute__((noinline)) static const moth_libfn *gen_libfn_find(gen_comp *g, const lang_node *callee)
+{
+    uint32_t i, len;
+
+    for (i = 0; i < g->pv->nfns; i++) {
+        for (len = 0; g->pv->fns[i].name[len] != 0; len++)
+            ;
+        if (gen_path_eq(callee, g->pv->fns[i].name, len))
+            return &g->pv->fns[i];
+    }
+    return 0;
+}
+
+/* u8 … s64(x): what width, and whether the sign extends. 0 when not one. */
+__attribute__((noinline)) static int gen_conv(const lang_node *callee, int *is_signed)
+{
+    static const struct { const char *s; int w, sg; } conv[] = {
+        { "u8", 8, 0 }, { "u16", 16, 0 }, { "u32", 32, 0 }, { "u64", 64, 0 },
+        { "s8", 8, 1 }, { "s16", 16, 1 }, { "s32", 32, 1 }, { "s64", 64, 1 },
+    };
+    uint32_t i;
+
+    if (callee->kind != N_NAME)
+        return 0;
+    for (i = 0; i < sizeof(conv) / sizeof(conv[0]); i++)
+        if (lang_eq(callee->name, callee->nlen, conv[i].s)) {
+            *is_signed = conv[i].sg;
+            return conv[i].w;
+        }
+    return 0;
+}
+
+/* ---- expressions ---------------------------------------------------------- */
+
+static int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
+static int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label *l);
+static int gen_block(gen_comp *g, gen_code *c, const lang_node *b);
+
+static int gen_is_int(uint8_t t)
+{
+    return t == MOTH_T_S64 || t == MOTH_T_U64;
+}
+
+static int gen_compatible(uint8_t to, uint8_t from)
+{
+    return to == from || (gen_is_int(to) && gen_is_int(from));
+}
+
+static uint8_t gen_arith_type(uint8_t a, uint8_t b)
+{
+    return a == MOTH_T_U64 || b == MOTH_T_U64 ? MOTH_T_U64 : MOTH_T_S64;
+}
+
+/* Calls a helper with the values in r1.., and leaves its r0 in a register.
+   A value in r0 to r5 that is live across the call is kept on the stack for
+   it; the frame the call used is given back after. */
+__attribute__((noinline)) static int gen_call_helper(gen_comp *g, gen_code *c, int32_t id, gen_val *args, int nargs,
+                           uint8_t result, gen_val *out, const lang_node *at)
+{
+    int slot[5], spill[6], spilled = 0, i, r, res;
+    uint32_t frame = c->frame;
+
+    for (i = 0; i < nargs; i++) {
+        if (args[i].is_const)
+            continue;
+        if ((slot[i] = gen_slot(g, c, at)) == 0)
+            return -1;
+        if (gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, args[i].reg, slot[i], 0)) != 0)
+            return -1;
+        gen_free(c, &args[i]);
+    }
+    for (r = 0; r <= 5; r++) {
+        spill[r] = 0;
+        if (!(c->busy & (1u << r)))
+            continue;
+        if ((spill[r] = gen_slot(g, c, at)) == 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, r, spill[r], 0)) != 0)
+            return -1;
+        spilled = 1;
+    }
+    for (i = 0; i < nargs; i++) {
+        if (args[i].is_const) {
+            if (gen_mov_k(g, c, i + 1, args[i].k) != 0)
+                return -1;
+        } else if (gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, i + 1, GEN_FP, slot[i], 0)) != 0) {
+            return -1;
+        }
+    }
+    if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, 0, 0, id)) != 0)
+        return -1;
+    out->is_const = 0;
+    out->type = result;
+    out->reg = GEN_NOREG;
+    if (result == MOTH_T_VOID) {
+        res = 0;
+    } else if (!spilled) {
+        int t = gen_reg(g, c, at);
+
+        if (t < 0 || (t != 0 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, t, 0, 0, 0)) != 0))
+            return -1;
+        out->reg = t;
+        res = 0;
+    } else {
+        int s = gen_slot(g, c, at), t;
+
+        if (s == 0 || gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, 0, s, 0)) != 0)
+            return -1;
+        for (r = 0; r <= 5; r++)
+            if (spill[r] != 0 &&
+                gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, r, GEN_FP, spill[r], 0)) != 0)
+                return -1;
+        if ((t = gen_reg(g, c, at)) < 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, t, GEN_FP, s, 0)) != 0)
+            return -1;
+        out->reg = t;
+        res = 0;
+    }
+    if (spilled && result == MOTH_T_VOID)
+        for (r = 0; r <= 5; r++)
+            if (spill[r] != 0 &&
+                gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, r, GEN_FP, spill[r], 0)) != 0)
+                return -1;
+    c->frame = frame;
+    return res;
+}
+
+static int gen_compile_fn(gen_comp *g, gen_code *outer, const moth_ctx_type *ctx,
+                          const lang_node *lit, uint32_t *idx);
+
+static int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+{
+    const lang_node *callee = n->a, *arg;
+    const moth_libfn *fn;
+    gen_val args[5];
+    int nargs = 0, conv, sg, p, argc = 0;
+
+    /* e.field(i), on the context */
+    if (callee->kind == N_DOT && gen_is_ctx(c, callee->a)) {
+        const moth_field *f = 0;
+        uint32_t i;
+
+        for (i = 0; i < c->ctx->nfields; i++)
+            if (lang_eq(callee->name, callee->nlen, c->ctx->fields[i].name))
+                f = &c->ctx->fields[i];
+        if (f == 0)
+            return gen_fail(g, callee, "the context has no such field");
+        if (f->count == 0)
+            return gen_fail(g, callee, "this field takes no index");
+        if (n->b == 0 || n->b->next != 0)
+            return gen_fail(g, callee, "an indexed field takes one index");
+        if (gen_expr(g, c, n->b, &args[0]) != 0)
+            return -1;
+        if (!args[0].is_const || args[0].k < 0 || args[0].k >= f->count)
+            return gen_fail(g, callee, "the index is a constant inside the field's count");
+        if ((v->reg = gen_reg(g, c, n)) < 0)
+            return -1;
+        v->is_const = 0;
+        v->type = f->type;
+        return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, GEN_CTX,
+                                       f->off + 8 * (int)args[0].k, 0));
+    }
+
+    if ((conv = gen_conv(callee, &sg)) != 0) {
+        if (n->b == 0 || n->b->next != 0)
+            return gen_fail(g, callee, "a conversion takes one value");
+        if (gen_expr(g, c, n->b, v) != 0)
+            return -1;
+        if (!gen_is_int(v->type))
+            return gen_fail(g, callee, "a conversion takes an integer");
+        v->type = sg ? MOTH_T_S64 : MOTH_T_U64;
+        if (v->is_const) {
+            uint64_t k = (uint64_t)v->k;
+
+            if (conv < 64) {
+                k &= (1ULL << conv) - 1;
+                if (sg && (k >> (conv - 1)) & 1)
+                    k |= ~((1ULL << conv) - 1);
+            }
+            v->k = (int64_t)k;
+            return 0;
+        }
+        if (conv == 64)
+            return 0;
+        if (sg)
+            return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, v->reg, v->reg, conv, 0));
+        if (conv == 32)
+            return gen_emit(g, c, GEN_INSN(ISA_ALU | ISA_X | ISA_MOV, v->reg, v->reg, 0, 0));
+        return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_AND, v->reg, 0, 0, (1 << conv) - 1));
+    }
+
+    if ((fn = gen_libfn_find(g, callee)) == 0)
+        return gen_fail_start(g, callee, "no such function");
+    if (!(fn->where & (c->in_fn ? MOTH_AT_FN : MOTH_AT_TOP)))
+        return gen_fail_start(g, callee, c->in_fn ? "this host function is called at top level only"
+                                                  : "this host function is called only inside a function it runs");
+    for (arg = n->b; arg != 0; arg = arg->next)
+        argc++;
+    if (argc > fn->nparams || argc < fn->nparams - fn->nopt)
+        return gen_fail_start(g, callee, "the wrong number of arguments");
+
+    arg = n->b;
+    for (p = 0; p < fn->nparams && arg != 0; p++, arg = arg->next) {
+        uint8_t want = fn->param[p];
+
+        if (want == MOTH_T_FN) {
+            uint32_t idx;
+
+            if (arg->kind != N_FN)
+                return gen_fail_start(g, arg, "a function literal goes here: fn(e) { … }");
+            if (gen_compile_fn(g, c, fn->ctx, arg, &idx) != 0)
+                return -1;
+            args[nargs].is_const = 1;
+            args[nargs].k = idx;
+            args[nargs].type = MOTH_T_U64;
+            args[nargs].reg = GEN_NOREG;
+            nargs++;
+            continue;
+        }
+        if (arg->kind == N_FN)
+            return gen_fail_start(g, arg, "a function where a value goes");
+        if (gen_expr(g, c, arg, &args[nargs]) != 0)
+            return -1;
+        if (!gen_compatible(want, args[nargs].type))
+            return gen_fail_start(g, arg, "an argument of the wrong type");
+        nargs++;
+    }
+    return gen_call_helper(g, c, fn->helper, args, nargs, fn->result, v, n);
+}
+
+__attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+{
+    gen_local *l;
+    gen_global *gl;
+    const moth_const *k;
+
+    if (gen_is_ctx(c, n))
+        return gen_fail(g, n, "the context is not a value: read one of its fields");
+    if ((l = gen_local_find(c, n->name, n->nlen)) != 0) {
+        if ((v->reg = gen_reg(g, c, n)) < 0)
+            return -1;
+        v->is_const = 0;
+        v->type = l->type;
+        return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, GEN_FP, l->slot, 0));
+    }
+    if (c->outer != 0 && gen_local_find(c->outer, n->name, n->nlen) != 0)
+        return gen_fail(g, n, "a function cannot read a let of the code around it: a capture is not built");
+    if (gen_percpu_find(g, n->name, n->nlen) != 0)
+        return gen_fail(g, n, "a percpu value is added to here and read summed by the host; "
+                              "reading it in code is not built");
+    if ((gl = gen_global_find(g, n->name, n->nlen)) != 0) {
+        if ((v->reg = gen_reg(g, c, n)) < 0 || gen_map_addr(g, c, v->reg, 0, gl->idx * 8) != 0)
+            return -1;
+        v->is_const = 0;
+        v->type = gl->type;
+        return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, v->reg, 0, 0));
+    }
+    if ((k = gen_const_find(g, n->name, n->nlen)) != 0) {
+        v->is_const = 1;
+        v->k = k->value;
+        v->type = MOTH_T_S64;
+        v->reg = GEN_NOREG;
+        return 0;
+    }
+    return gen_fail(g, n, "no such name");
+}
+
+/* Folds two constants the way the instructions would compute them; 1 when
+   it did. Division by a constant 0 is refused here rather than at run time. */
+__attribute__((noinline)) static int gen_fold(gen_comp *g, const lang_node *n, gen_val *a, const gen_val *b, int *err)
+{
+    uint64_t x = (uint64_t)a->k, y = (uint64_t)b->k, r;
+    int sg = a->type == MOTH_T_S64;
+
+    *err = 0;
+    switch (n->op) {
+    case T_PLUS: r = x + y; break;
+    case T_MINUS: r = x - y; break;
+    case T_STAR: r = x * y; break;
+    case T_AMP: r = x & y; break;
+    case T_PIPE: r = x | y; break;
+    case T_CARET: r = x ^ y; break;
+    case T_SHL: r = x << (y & 63); break;
+    case T_SHR: r = sg ? (uint64_t)(a->k >> (y & 63)) : x >> (y & 63); break;
+    case T_SLASH:
+    case T_PERCENT:
+        if (y == 0) {
+            *err = gen_fail_plain(g, n, "a division by a constant 0");
+            return 1;
+        }
+        if (sg && (int64_t)y == -1)
+            r = n->op == T_SLASH ? (uint64_t)0 - x : 0;
+        else if (sg)
+            r = (uint64_t)(n->op == T_SLASH ? (int64_t)x / (int64_t)y : (int64_t)x % (int64_t)y);
+        else
+            r = n->op == T_SLASH ? x / y : x % y;
+        break;
+    default:
+        return 0;
+    }
+    a->k = (int64_t)r;
+    return 1;
+}
+
+static uint8_t gen_alu_code(int op)
+{
+    switch (op) {
+    case T_PLUS: return ISA_ADD;
+    case T_MINUS: return ISA_SUB;
+    case T_STAR: return ISA_MUL;
+    case T_SLASH: return ISA_DIV;
+    case T_PERCENT: return ISA_MOD;
+    case T_AMP: return ISA_AND;
+    case T_PIPE: return ISA_OR;
+    case T_CARET: return ISA_XOR;
+    case T_SHL: return ISA_LSH;
+    default: return ISA_RSH;
+    }
+}
+
+static int gen_is_compare(int op)
+{
+    return op == T_EQ || op == T_NE || op == T_LT || op == T_LE || op == T_GT || op == T_GE;
+}
+
+/* A divisor that is 0 ends the run with MOTH_LANG_DIV0. */
+static int gen_div_check(gen_comp *g, gen_code *c, int reg)
+{
+    if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_K | ISA_JNE, reg, 0, 2, 0)) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 1, 0, 0, MOTH_LANG_DIV0)) != 0)
+        return -1;
+    return gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, 0, 0, LANG_H_FAULT));
+}
+
+static int gen_arith(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+{
+    gen_val b;
+    uint8_t code;
+    int sg, err;
+
+    if (gen_expr(g, c, n->a, v) != 0)
+        return -1;
+    if (gen_expr(g, c, n->b, &b) != 0)
+        return -1;
+    if (!gen_is_int(v->type) || !gen_is_int(b.type))
+        return gen_fail_plain(g, n, "arithmetic on something not an integer");
+    v->type = (n->op == T_SHL || n->op == T_SHR) ? v->type : gen_arith_type(v->type, b.type);
+    sg = v->type == MOTH_T_S64;
+    if (v->is_const && b.is_const) {
+        if (gen_fold(g, n, v, &b, &err))
+            return err;
+    }
+    code = gen_alu_code(n->op);
+    if (n->op == T_SHR && sg)
+        code = ISA_ARSH;
+    if ((n->op == T_SLASH || n->op == T_PERCENT) && b.is_const && b.k == 0)
+        return gen_fail_plain(g, n, "a division by a constant 0");
+    if (gen_inreg(g, c, v, n) != 0)
+        return -1;
+    if (b.is_const && gen_fits32(b.k) &&
+        !((n->op == T_SHL || n->op == T_SHR) && (b.k < 0 || b.k > 63))) {
+        return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | code, v->reg, 0,
+                                       (sg && (n->op == T_SLASH || n->op == T_PERCENT)) ? 1 : 0, b.k));
+    }
+    if (gen_inreg(g, c, &b, n) != 0)
+        return -1;
+    if ((n->op == T_SLASH || n->op == T_PERCENT) && gen_div_check(g, c, b.reg) != 0)
+        return -1;
+    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | code, v->reg, b.reg,
+                                (sg && (n->op == T_SLASH || n->op == T_PERCENT)) ? 1 : 0, 0)) != 0)
+        return -1;
+    gen_free(c, &b);
+    return 0;
+}
+
+/* A condition's value as 0 or 1. */
+static int gen_bool_value(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+{
+    gen_label *l = gen_label_new(g);
+    int r;
+
+    if (l == 0 || (r = gen_reg(g, c, n)) < 0)
+        return -1;
+    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, r, 0, 0, 1)) != 0 ||
+        gen_branch(g, c, n, 1, l) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, r, 0, 0, 0)) != 0)
+        return -1;
+    gen_place(c, l);
+    v->reg = r;
+    v->is_const = 0;
+    v->type = MOTH_T_BOOL;
+    return 0;
+}
+
+static int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+{
+    if (lang_too_deep(g->floor))
+        return gen_fail_plain(g, n, "an expression " LANG_TOO_DEEP);
+    g->line = n->line;
+    v->reg = GEN_NOREG;
+    v->is_const = 0;
+    switch (n->kind) {
+    case N_INT:
+        v->is_const = 1;
+        v->k = (int64_t)n->ival;
+        v->type = n->ival >> 63 ? MOTH_T_U64 : MOTH_T_S64;
+        return 0;
+    case N_BOOL:
+        v->is_const = 1;
+        v->k = (int64_t)n->ival;
+        v->type = MOTH_T_BOOL;
+        return 0;
+    case N_NAME:
+        return gen_name(g, c, n, v);
+    case N_DOT: {
+        const moth_field *f = 0;
+        uint32_t i;
+
+        if (!gen_is_ctx(c, n->a))
+            return gen_fail_plain(g, n, "a name with a dot is a library function, and this one is not called");
+        for (i = 0; i < c->ctx->nfields; i++)
+            if (lang_eq(n->name, n->nlen, c->ctx->fields[i].name))
+                f = &c->ctx->fields[i];
+        if (f == 0)
+            return gen_fail(g, n, "the context has no such field");
+        if (f->count != 0)
+            return gen_fail(g, n, "this field takes an index: name(i)");
+        if ((v->reg = gen_reg(g, c, n)) < 0)
+            return -1;
+        v->type = f->type;
+        return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, GEN_CTX, f->off, 0));
+    }
+    case N_CALL:
+        if (gen_call(g, c, n, v) != 0)
+            return -1;
+        if (v->type == MOTH_T_VOID)
+            return gen_fail_start(g, n, "this call answers nothing");
+        return 0;
+    case N_FN:
+        return gen_fail_plain(g, n, "a function literal goes straight to a host function that takes it");
+    case N_UNARY:
+        if (n->op == T_BANG)
+            return gen_bool_value(g, c, n, v);
+        if (gen_expr(g, c, n->a, v) != 0)
+            return -1;
+        if (!gen_is_int(v->type))
+            return gen_fail_plain(g, n, "- and ~ take an integer");
+        if (v->is_const) {
+            v->k = n->op == T_MINUS ? (int64_t)(0 - (uint64_t)v->k) : ~v->k;
+            return 0;
+        }
+        if (n->op == T_MINUS)
+            return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_NEG, v->reg, 0, 0, 0));
+        return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_XOR, v->reg, 0, 0, -1));
+    case N_BINARY:
+        if (n->op == T_ANDAND || n->op == T_OROR || gen_is_compare(n->op))
+            return gen_bool_value(g, c, n, v);
+        return gen_arith(g, c, n, v);
+    default:
+        return gen_fail_plain(g, n, "not an expression");
+    }
+}
+
+/* Jumps to `l` when the condition is `when`, and falls through otherwise. */
+static int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label *l)
+{
+    gen_val a, b;
+
+    if (lang_too_deep(g->floor))
+        return gen_fail_plain(g, n, "a condition " LANG_TOO_DEEP);
+    g->line = n->line;
+    if (n->kind == N_UNARY && n->op == T_BANG)
+        return gen_branch(g, c, n->a, !when, l);
+    if (n->kind == N_BINARY && (n->op == T_ANDAND || n->op == T_OROR)) {
+        int both = n->op == T_ANDAND;   /* && falls through only when both hold */
+
+        if (when != both) {
+            /* && jumping on false, || jumping on true: either side decides */
+            if (gen_branch(g, c, n->a, when, l) != 0)
+                return -1;
+            return gen_branch(g, c, n->b, when, l);
+        } else {
+            gen_label *skip = gen_label_new(g);
+
+            if (skip == 0 || gen_branch(g, c, n->a, !when, skip) != 0 ||
+                gen_branch(g, c, n->b, when, l) != 0)
+                return -1;
+            gen_place(c, skip);
+            return 0;
+        }
+    }
+    if (n->kind == N_BINARY && gen_is_compare(n->op)) {
+        static const struct { int op; uint8_t u, s, inv; } cmp[] = {
+            { T_EQ, ISA_JEQ, ISA_JEQ, T_NE }, { T_NE, ISA_JNE, ISA_JNE, T_EQ },
+            { T_LT, ISA_JLT, ISA_JSLT, T_GE }, { T_LE, ISA_JLE, ISA_JSLE, T_GT },
+            { T_GT, ISA_JGT, ISA_JSGT, T_LE }, { T_GE, ISA_JGE, ISA_JSGE, T_LT },
+        };
+        int op = n->op, i, sg, swapped = 0;
+
+        if (gen_expr(g, c, n->a, &a) != 0 || gen_expr(g, c, n->b, &b) != 0)
+            return -1;
+        if (gen_is_int(a.type) && gen_is_int(b.type)) {
+            sg = gen_arith_type(a.type, b.type) == MOTH_T_S64;
+        } else if (a.type == b.type && (op == T_EQ || op == T_NE) && a.type != MOTH_T_VOID) {
+            sg = 0;
+        } else {
+            return gen_fail_plain(g, n, "a comparison of two things that do not compare");
+        }
+        if (!when) {
+            for (i = 0; cmp[i].op != op; i++)
+                ;
+            op = cmp[i].inv;
+        }
+        if (a.is_const && b.is_const) {
+            int64_t x = a.k, y = b.k;
+            int r;
+
+            switch (op) {
+            case T_EQ: r = x == y; break;
+            case T_NE: r = x != y; break;
+            case T_LT: r = sg ? x < y : (uint64_t)x < (uint64_t)y; break;
+            case T_LE: r = sg ? x <= y : (uint64_t)x <= (uint64_t)y; break;
+            case T_GT: r = sg ? x > y : (uint64_t)x > (uint64_t)y; break;
+            default: r = sg ? x >= y : (uint64_t)x >= (uint64_t)y; break;
+            }
+            return r ? gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, l) : 0;
+        }
+        if (a.is_const) {   /* k < x is x > k */
+            gen_val t = a;
+
+            a = b;
+            b = t;
+            swapped = 1;
+        }
+        if (swapped) {
+            switch (op) {
+            case T_LT: op = T_GT; break;
+            case T_LE: op = T_GE; break;
+            case T_GT: op = T_LT; break;
+            case T_GE: op = T_LE; break;
+            default: break;
+            }
+        }
+        for (i = 0; cmp[i].op != op; i++)
+            ;
+        if (b.is_const && gen_fits32(b.k)) {
+            if (gen_jump(g, c, ISA_JMP | ISA_K | (sg ? cmp[i].s : cmp[i].u), a.reg, -1, (int32_t)b.k, l) != 0)
+                return -1;
+        } else {
+            if (gen_inreg(g, c, &b, n) != 0 ||
+                gen_jump(g, c, ISA_JMP | ISA_X | (sg ? cmp[i].s : cmp[i].u), a.reg, b.reg, 0, l) != 0)
+                return -1;
+        }
+        gen_free(c, &a);
+        gen_free(c, &b);
+        return 0;
+    }
+    if (gen_expr(g, c, n, &a) != 0)
+        return -1;
+    if (a.type != MOTH_T_BOOL)
+        return gen_fail_start(g, n, "a condition is a bool: write x != 0");
+    if (a.is_const)
+        return (a.k != 0) == when ? gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, l) : 0;
+    if (gen_jump(g, c, ISA_JMP | ISA_K | (when ? ISA_JNE : ISA_JEQ), a.reg, -1, 0, l) != 0)
+        return -1;
+    gen_free(c, &a);
+    return 0;
+}
+
+/* ---- statements ----------------------------------------------------------- */
+
+/* Whether an expression reads `name`. */
+static int gen_mentions(const lang_node *n, const lang_node *name)
+{
+    const lang_node *arg;
+
+    switch (n->kind) {
+    case N_NAME:
+        return n->nlen == name->nlen && lang_same(n->name, name->name, n->nlen);
+    case N_CALL:
+        for (arg = n->b; arg != 0; arg = arg->next)
+            if (gen_mentions(arg, name))
+                return 1;
+        return gen_mentions(n->a, name);
+    case N_UNARY:
+    case N_DOT:
+        return gen_mentions(n->a, name);
+    case N_BINARY:
+        return gen_mentions(n->a, name) || gen_mentions(n->b, name);
+    default:
+        return 0;
+    }
+}
+
+__attribute__((noinline)) static int gen_store_global(gen_comp *g, gen_code *c, const gen_global *gl, gen_val *v, const lang_node *at)
+{
+    int r;
+
+    if (gen_inreg(g, c, v, at) != 0 || (r = gen_reg(g, c, at)) < 0)
+        return -1;
+    if (gen_map_addr(g, c, r, 0, gl->idx * 8) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, r, v->reg, 0, 0)) != 0)
+        return -1;
+    c->busy &= (uint16_t)~(1u << r);
+    gen_free(c, v);
+    return 0;
+}
+
+/* `x += e` on a percpu value: this CPU's copy, which the host's held CPU makes
+   this run's alone, so the add is plain. */
+__attribute__((noinline)) static int gen_assign_percpu(gen_comp *g, gen_code *c, const lang_node *n,
+                                                       const gen_percpu *pc)
+{
+    int ra, rv;
+    gen_val v;
+
+    if (!c->in_fn)
+        return gen_fail(g, n->a, "a percpu value is added to inside a function the host runs");
+    if (n->op != T_ADDEQ && n->op != T_SUBEQ)
+        return gen_fail(g, n->a, "a percpu value only adds: += or -=");
+    if (gen_expr(g, c, n->b, &v) != 0)
+        return -1;
+    if (!gen_is_int(v.type))
+        return gen_fail_plain(g, n, "a percpu value adds an integer");
+    if ((ra = gen_reg(g, c, n)) < 0 || (rv = gen_reg(g, c, n)) < 0)
+        return -1;
+    if (gen_map_addr(g, c, ra, pc->map, 0) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, rv, ra, 0, 0)) != 0)
+        return -1;
+    if (v.is_const && gen_fits32(v.k)) {
+        if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | (n->op == T_ADDEQ ? ISA_ADD : ISA_SUB),
+                                    rv, 0, 0, v.k)) != 0)
+            return -1;
+    } else if (gen_inreg(g, c, &v, n) != 0 ||
+               gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | (n->op == T_ADDEQ ? ISA_ADD : ISA_SUB),
+                                       rv, v.reg, 0, 0)) != 0) {
+        return -1;
+    }
+    if (gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, ra, rv, 0, 0)) != 0)
+        return -1;
+    gen_free(c, &v);
+    c->busy &= (uint16_t)~((1u << ra) | (1u << rv));
+    return 0;
+}
+
+__attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const lang_node *n)
+{
+    const lang_node *lv = n->a;
+    gen_local *l = 0;
+    gen_global *gl = 0;
+    gen_percpu *pc;
+    gen_val v, old;
+    uint8_t type;
+
+    if (lv->kind == N_DOT && gen_is_ctx(c, lv->a))
+        return gen_fail(g, lv, "the context is read only");
+    if (lv->kind != N_NAME)
+        return gen_fail_plain(g, lv, "only a name is assigned to");
+    if (gen_is_ctx(c, lv))
+        return gen_fail(g, lv, "the context is read only");
+    if ((l = gen_local_find(c, lv->name, lv->nlen)) == 0) {
+        if ((pc = gen_percpu_find(g, lv->name, lv->nlen)) != 0)
+            return gen_assign_percpu(g, c, n, pc);
+        if ((gl = gen_global_find(g, lv->name, lv->nlen)) == 0) {
+            if (c->outer != 0 && gen_local_find(c->outer, lv->name, lv->nlen) != 0)
+                return gen_fail(g, lv, "a function cannot write a let of the code around it");
+            return gen_fail(g, lv, gen_const_find(g, lv->name, lv->nlen) ? "a constant is not assigned"
+                                                                           : "no such name");
+        }
+    }
+    type = l != 0 ? l->type : gl->type;
+    if (n->op != T_ASSIGN && !gen_is_int(type))
+        return gen_fail(g, lv, "+= and the rest take an integer");
+
+    /* a global inside a function the host runs: any CPU may run it at once,
+       so only operations that are whole */
+    if (gl != 0 && c->in_fn) {
+        uint8_t aop;
+        int r;
+
+        if (n->op == T_ASSIGN && gen_mentions(n->b, lv))
+            return gen_fail(g, lv, "another CPU can write it between the read and the write: "
+                                   "use += -= |= &= ^=");
+        if (gen_expr(g, c, n->b, &v) != 0)
+            return -1;
+        if (!gen_compatible(type, v.type))
+            return gen_fail_plain(g, n, "a value of the wrong type");
+        if (n->op == T_ASSIGN)
+            return gen_store_global(g, c, gl, &v, n);
+        if (gen_inreg(g, c, &v, n) != 0)
+            return -1;
+        switch (n->op) {
+        case T_ADDEQ: aop = ISA_ADD; break;
+        case T_SUBEQ:
+            aop = ISA_ADD;
+            if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_NEG, v.reg, 0, 0, 0)) != 0)
+                return -1;
+            break;
+        case T_OREQ: aop = ISA_OR; break;
+        case T_ANDEQ: aop = ISA_AND; break;
+        default: aop = ISA_XOR; break;
+        }
+        if ((r = gen_reg(g, c, n)) < 0 || gen_map_addr(g, c, r, 0, gl->idx * 8) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_STX | ISA_ATOMIC | ISA_DW, r, v.reg, 0, aop)) != 0)
+            return -1;
+        c->busy &= (uint16_t)~(1u << r);
+        gen_free(c, &v);
+        return 0;
+    }
+
+    if (gen_expr(g, c, n->b, &v) != 0)
+        return -1;
+    if (!gen_compatible(type, v.type))
+        return gen_fail_plain(g, n, "a value of the wrong type");
+    if (n->op != T_ASSIGN) {
+        lang_node fake = *lv;
+        uint8_t code;
+
+        fake.next = 0;
+        if (gen_expr(g, c, &fake, &old) != 0 || gen_inreg(g, c, &v, n) != 0)
+            return -1;
+        code = n->op == T_ADDEQ ? ISA_ADD : n->op == T_SUBEQ ? ISA_SUB :
+               n->op == T_OREQ ? ISA_OR : n->op == T_ANDEQ ? ISA_AND : ISA_XOR;
+        if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | code, old.reg, v.reg, 0, 0)) != 0)
+            return -1;
+        gen_free(c, &v);
+        v = old;
+    }
+    if (l != 0) {
+        if (gen_inreg(g, c, &v, n) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, v.reg, l->slot, 0)) != 0)
+            return -1;
+        gen_free(c, &v);
+        return 0;
+    }
+    return gen_store_global(g, c, gl, &v, n);
+}
+
+__attribute__((noinline)) static int gen_let(gen_comp *g, gen_code *c, const lang_node *n)
+{
+    gen_local *l;
+    gen_val v;
+
+    if (gen_local_find(c, n->name, n->nlen) != 0)
+        return gen_fail(g, n, "a let by this name is already in scope");
+    if (gen_expr(g, c, n->a, &v) != 0)
+        return -1;
+    if (v.type == MOTH_T_VOID)
+        return gen_fail(g, n, "a let needs a value");
+    if (n->type != MOTH_T_VOID && !gen_compatible(n->type, v.type))
+        return gen_fail(g, n, "a value of another type than the let says");
+    if ((l = lang_new(g->ar, sizeof(*l))) == 0)
+        return lang_fail(g->e, n->line, n->col, "the chunk is past the compile arena", 0, 0);
+    l->name = n->name;
+    l->nlen = n->nlen;
+    l->type = n->type != MOTH_T_VOID ? n->type : v.type;
+    if ((l->slot = gen_slot(g, c, n)) == 0)
+        return -1;
+    if (gen_inreg(g, c, &v, n) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, v.reg, l->slot, 0)) != 0)
+        return -1;
+    gen_free(c, &v);
+    l->next = c->locals;
+    c->locals = l;
+    return 0;
+}
+
+/* A name the chunk declares at top level: one namespace for globals,
+   percpu values and the provider's constants. */
+static int gen_name_taken(gen_comp *g, const lang_node *n)
+{
+    if (gen_global_find(g, n->name, n->nlen) != 0 || gen_percpu_find(g, n->name, n->nlen) != 0)
+        return gen_fail(g, n, "a name declared twice in one chunk");
+    if (gen_const_find(g, n->name, n->nlen) != 0)
+        return gen_fail(g, n, "a declaration by the name of a constant");
+    return 0;
+}
+
+__attribute__((noinline)) static int gen_global_decl(gen_comp *g, gen_code *c, const lang_node *n)
+{
+    gen_global *gl;
+    gen_val v;
+
+    if (gen_name_taken(g, n) != 0)
+        return -1;
+    if ((gl = lang_new(g->ar, sizeof(*gl))) == 0)
+        return lang_fail(g->e, n->line, n->col, "the chunk is past the compile arena", 0, 0);
+    gl->name = n->name;
+    gl->nlen = n->nlen;
+    gl->idx = g->nglobals;
+    gl->type = n->type;
+    if (n->a != 0) {
+        if (gen_expr(g, c, n->a, &v) != 0)
+            return -1;
+        if (v.type == MOTH_T_VOID)
+            return gen_fail(g, n, "a global needs a value");
+        if (n->type != MOTH_T_VOID && !gen_compatible(n->type, v.type))
+            return gen_fail(g, n, "a value of another type than the global says");
+        if (gl->type == MOTH_T_VOID)
+            gl->type = v.type;
+    }
+    /* visible from here on: its own initializer could not name it */
+    g->nglobals++;
+    gl->next = g->globals;
+    g->globals = gl;
+    return n->a != 0 ? gen_store_global(g, c, gl, &v, n) : 0;
+}
+
+__attribute__((noinline)) static int gen_percpu_decl(gen_comp *g, const lang_node *n)
+{
+    gen_percpu *pc;
+
+    if (gen_name_taken(g, n) != 0)
+        return -1;
+    if (1 + g->npercpu >= MOTH_MAX_MAPS)
+        return gen_fail(g, n, "more percpu values than the maps a chunk has");
+    if ((pc = lang_new(g->ar, sizeof(*pc))) == 0)
+        return lang_fail(g->e, n->line, n->col, "the chunk is past the compile arena", 0, 0);
+    pc->name = n->name;
+    pc->nlen = n->nlen;
+    pc->type = n->type;
+    pc->map = 1 + g->npercpu++;
+    pc->next = g->percpus;
+    g->percpus = pc;
+    return 0;
+}
+
+static int gen_return(gen_comp *g, gen_code *c, const lang_node *n)
+{
+    gen_val v;
+
+    if (n->a == 0) {
+        if (c->answer != MOTH_T_VOID)
+            return gen_fail_plain(g, n, "a return with no value where another returns one");
+        c->returns_void = 1;
+        if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 0, 0, 0, 0)) != 0)
+            return -1;
+        return gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, c->exit);
+    }
+    if (gen_expr(g, c, n->a, &v) != 0)
+        return -1;
+    if (v.type == MOTH_T_VOID || c->returns_void ||
+        (c->answer != MOTH_T_VOID && !gen_compatible(c->answer, v.type)))
+        return gen_fail_plain(g, n, "a return of another type than this function's other returns");
+    if (c->answer == MOTH_T_VOID)
+        c->answer = v.type;
+    if (v.is_const) {
+        if (gen_mov_k(g, c, 0, v.k) != 0)
+            return -1;
+    } else if (v.reg != 0 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, 0, v.reg, 0, 0)) != 0) {
+        return -1;
+    }
+    gen_free(c, &v);
+    return gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, c->exit);
+}
+
+static int gen_stmt(gen_comp *g, gen_code *c, const lang_node *n)
+{
+    gen_val v;
+
+    if (lang_too_deep(g->floor))
+        return gen_fail_plain(g, n, "a statement " LANG_TOO_DEEP);
+    g->line = n->line;
+    switch (n->kind) {
+    case N_LET:
+        return gen_let(g, c, n);
+    case N_GLOBAL:
+        if (c->in_fn)
+            return gen_fail(g, n, "a global is declared at top level");
+        return gen_global_decl(g, c, n);
+    case N_PERCPU:
+        if (c->in_fn)
+            return gen_fail(g, n, "a percpu value is declared at top level");
+        return gen_percpu_decl(g, n);
+    case N_ASSIGN:
+        return gen_assign(g, c, n);
+    case N_IF: {
+        gen_label *els = gen_label_new(g), *end;
+
+        if (els == 0 || gen_branch(g, c, n->a, 0, els) != 0 || gen_block(g, c, n->b) != 0)
+            return -1;
+        if (n->c == 0) {
+            gen_place(c, els);
+            return 0;
+        }
+        if ((end = gen_label_new(g)) == 0 || gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, end) != 0)
+            return -1;
+        gen_place(c, els);
+        if ((n->c->kind == N_IF ? gen_stmt(g, c, n->c) : gen_block(g, c, n->c)) != 0)
+            return -1;
+        gen_place(c, end);
+        return 0;
+    }
+    case N_RETURN:
+        return gen_return(g, c, n);
+    case N_EXPR:
+        if (n->a->kind != N_CALL)
+            return gen_fail_start(g, n->a, "a value nothing uses");
+        if (gen_call(g, c, n->a, &v) != 0)
+            return -1;
+        gen_free(c, &v);
+        return 0;
+    default:
+        return gen_fail_plain(g, n, "not a statement");
+    }
+}
+
+static int gen_block(gen_comp *g, gen_code *c, const lang_node *b)
+{
+    gen_local *scope = c->locals;
+    const lang_node *s;
+
+    for (s = b->a; s != 0; s = s->next)
+        if (gen_stmt(g, c, s) != 0)
+            return -1;
+    c->locals = scope;  /* the slots stay taken: nothing here reuses them */
+    return 0;
+}
+
+/* ---- programs ------------------------------------------------------------- */
+
+/* A function body: `=> e` answers e, a block runs. Either way a fall off the
+   end answers 0. */
+static int gen_body(gen_comp *g, gen_code *c, const lang_node *body, int arrow)
+{
+    if (arrow) {
+        lang_node ret;
+
+        __builtin_memset(&ret, 0, sizeof(ret));
+        ret.kind = N_RETURN;
+        ret.line = body->line;
+        ret.col = body->col;
+        ret.a = (lang_node *)body;
+        if (gen_return(g, c, &ret) != 0)
+            return -1;
+    } else if (gen_block(g, c, body) != 0) {
+        return -1;
+    }
+    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 0, 0, 0, 0)) != 0)
+        return -1;
+    gen_place(c, c->exit);
+    return gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_EXIT, 0, 0, 0, 0));
+}
+
+/* A function literal a host function takes: a program of its own, whose
+   index the host gets. Its one parameter, if the host gives it a context, is
+   r1, kept in r6. */
+__attribute__((noinline)) static int gen_compile_fn(gen_comp *g, gen_code *outer, const moth_ctx_type *ctx,
+                                                    const lang_node *lit, uint32_t *idx)
+{
+    gen_code c;
+    int np = 0;
+    const lang_node *p;
+
+    for (p = lit->a; p != 0; p = p->next)
+        np++;
+    if (ctx == 0 && np != 0)
+        return gen_fail_plain(g, lit, "this host function's function takes no parameter: fn() { … }");
+    if (ctx != 0 && np != 1)
+        return gen_fail_plain(g, lit, "this host function's function takes one parameter, its context");
+    if (g->nprogs == GEN_MAX_PROGS)
+        return gen_fail_plain(g, lit, "more functions than a chunk holds");
+    __builtin_memset(&c, 0, sizeof(c));
+    c.in_fn = 1;
+    c.ctx = ctx;
+    c.outer = outer;
+    c.busy = (1u << GEN_CTX);
+    if ((c.exit = gen_label_new(g)) == 0)
+        return -1;
+    if (ctx != 0) {
+        c.cname = lit->a->name;
+        c.cnlen = lit->a->nlen;
+        if (ctx->size > g->ctx_size)
+            g->ctx_size = ctx->size;
+        if (gen_emit(g, &c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, GEN_CTX, 1, 0, 0)) != 0)
+            goto fail;
+    }
+    if (gen_body(g, &c, lit->b, lit->arrow) != 0)
+        goto fail;
+    *idx = g->nprogs;
+    g->progs[g->nprogs++] = c;
+    return 0;
+fail:
+    if (c.insns != 0)
+        g->a->free(g->a->ud, c.insns);
+    return -1;
+}
+
+int gen_chunk(gen_comp *g, const lang_node *chunk)
+{
+    gen_code c;
+    const lang_node *only = chunk->a;
+
+    __builtin_memset(&c, 0, sizeof(c));
+    if ((c.exit = gen_label_new(g)) == 0)
+        return -1;
+    /* the top level is program 0; a function compiled inside it comes after */
+    g->nprogs = 1;
+    /* a chunk that is one expression answers it */
+    if (only != 0 && only->next == 0 && only->kind == N_EXPR) {
+        const moth_libfn *fn = only->a->kind == N_CALL ? gen_libfn_find(g, only->a->a) : 0;
+
+        if (fn == 0 || fn->result != MOTH_T_VOID) {
+            if (gen_body(g, &c, only->a, 1) != 0)
+                goto fail;
+            g->progs[0] = c;
+            return 0;
+        }
+    }
+    if (gen_body(g, &c, chunk, 0) != 0)
+        goto fail;
+    g->progs[0] = c;
+    return 0;
+fail:
+    if (c.insns != 0)
+        g->a->free(g->a->ud, c.insns);
+    return -1;
+}
