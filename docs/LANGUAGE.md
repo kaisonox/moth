@@ -398,6 +398,20 @@ into its data, which the run's checks already accept. That is a second way to
 name a map, and `DESIGN.md` §4 says there is one: it changes with the first
 hash table.
 
+Which is why `map` is specified above and not built, and is not next either.
+The helpers are the table: `m[k] += e` is not code the compiler lays down but
+a call, so the question the table asks is not how to compile it, it is who
+writes the hash — moth, or the host. The host is in the better place. It
+writes C with an allocator, and whatever its platform gives it to free a
+table nobody is reading; moth has none of that at run time, and the row
+above admits it cannot know when freeing one is safe. A provider can hand a
+chunk a table today, with a host function for each thing done to it, and a
+function literal for walking it — the host runs the program once per entry,
+as it already does for one it was given to run later. What a provider cannot
+hand over is the one thing the language would really add: a chunk declaring
+keyed storage of its own, with its own key, without the host knowing in
+advance that this table should exist.
+
 ---
 
 ## 13. Invariants the language is meant to keep
@@ -421,6 +435,7 @@ hash table.
 | | What would settle it |
 |---|---|
 | a bounded loop instruction against unrolling | unrolling is built; whether an instruction is worth it is the size of real chunks' loops against `MOTH_MAX_INSNS`, now that they can be written |
+| a `map` in the language, against a table its provider hands it | a chunk whose author must declare a keyed table the host did not think of. Until one, a provider's table costs the same call and leaves `DESIGN.md` §4 alone; see §12 |
 | per-thread storage | a host that names a thread, and a key it gives the language |
 | an array past 256 bytes, built from others, walked by `for x in`, or outside a `let` | a chunk that needs it, against the 512-byte stack. Every width is built, and indexing: a constant index is an offset and costs nothing, while one that is not costs 8 instructions — the test, the fault it jumps over, and working the address out — and 256 bytes is a third of the stack |
 | whether `x / 0` is worth an instruction on every division | the count of divisions by something not a constant in real chunks |
