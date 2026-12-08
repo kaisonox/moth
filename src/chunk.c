@@ -240,6 +240,8 @@ int moth_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *sr
                  const moth_lang_limits *lim, const moth_alloc *a, moth_lang_error *e)
 {
     lang_arena ar = { a, 0, 0, 0 };
+    uint32_t arena = lim != 0 ? lim->arena : 0;      /* no limits is every default */
+    uint32_t stack = lim != 0 ? lim->stack : 0;
     lang_parser *ps;
     lang_node *chunk;
     gen_comp *g = 0;
@@ -249,7 +251,7 @@ int moth_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *sr
 
     __builtin_memset(e, 0, sizeof(*e));
     *out = 0;
-    ar.cap = lim->arena ? lim->arena : LANG_ARENA_DEFAULT;
+    ar.cap = arena ? arena : LANG_ARENA_DEFAULT;
     if (len > ar.cap)
         return lang_fail(e, 0, 0, "a chunk longer than the compile arena", 0, 0);
     if ((ps = lang_new(&ar, sizeof(*ps))) == 0 || (g = lang_new(&ar, sizeof(*g))) == 0) {
@@ -259,8 +261,8 @@ int moth_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *sr
     lex_init(&ps->lx, src, len, e);
     ps->ar = &ar;
     ps->e = e;
-    if (lim->stack != 0)
-        ps->floor = (uintptr_t)__builtin_frame_address(0) - lim->stack;
+    if (stack != 0)
+        ps->floor = (uintptr_t)__builtin_frame_address(0) - stack;
     if ((chunk = parse_chunk(ps)) == 0)
         goto out;
     g->a = a;

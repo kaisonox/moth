@@ -79,6 +79,8 @@ typedef struct moth_provider {
 
 /* ---- compile -------------------------------------------------------------- */
 
+/* What a compile may take. A field of 0 is its default, and so is no limits
+   at all: moth_compile takes 0 for the whole of it. */
 typedef struct moth_lang_limits {
     uint32_t arena;             /* bytes the syntax tree may take; 0 is 64 KiB */
     uint32_t stack;             /* bytes the compiler may recurse below moth_compile, checked on
@@ -137,7 +139,7 @@ typedef struct moth_chunk moth_chunk;
 /* Compiles `src` against `s` in `space`, a number the host chooses: a chunk
    sees the names of its own space and no other's. Loads every program it
    makes; nothing has run. The names it declares enter `s` here; a chunk
-   refused enters none. */
+   refused enters none. `lim` may be 0, for every default. */
 int moth_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *src, size_t len,
                  const moth_lang_limits *lim, const moth_alloc *a, moth_lang_error *e);
 

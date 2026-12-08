@@ -674,6 +674,25 @@ static void test_limits(void)
         moth_state_free(s, &A);
     }
 
+    /* no limits at all: the defaults, as a zeroed one gives */
+    {
+        moth_lang_limits zero = { 0, 0 };
+        moth_lang_error e;
+        moth_chunk *c;
+        moth_state *s;
+        moth_exec x;
+        uint64_t r = 0;
+
+        CHECK(moth_state_new(&s, &pv, 1, 0, 1, &A) == 0);
+        CHECK(moth_compile(&c, s, 0, "6 * 7", 5, 0, &A, &e) == 0);
+        CHECK(moth_chunk_run(c, &x, 0, &r) == 0);
+        CHECK_EQ(r, 42);
+        moth_chunk_free(c, &A);
+        CHECK(moth_compile(&c, s, 0, "6 * 7", 5, &zero, &A, &e) == 0);
+        moth_chunk_free(c, &A);
+        moth_state_free(s, &A);
+    }
+
     /* the stack: what the counts allow, a small budget refuses, and a larger one takes */
     {
         moth_lang_limits tight = { 0, 1024 }, roomy = { 0, 64 << 10 };
