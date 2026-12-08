@@ -383,7 +383,7 @@ names, so nothing in the state moves once a program can reach it:
 | a chunk refused | no name of it enters the state, and it takes no slot |
 | a function rerun | a new program for the same name reads and writes the same slots, so a counter goes on from where the old one left it |
 | a top level that faults | what ran stays: its new names, and what it stored. A function it handed the host may already hold their slots |
-| `drop x`, forgetting a space | forgets the names. Their slots are not given to another until the host empties the state: a program it holds may still write them |
+| `drop x`, forgetting a space | forgets the names. Their slots are not given to another until the host empties the state: a chunk that named one may not be freed yet, and its programs hold the slot's address. So a name's life and its slot's are not the same, which is §12's row and §14's |
 | emptying the state | the host's, when no program of it can run: it frees the state and makes another |
 
 A `let` at top level belongs to its chunk. A named function is visible only
@@ -398,7 +398,8 @@ in its chunk until functions are kept in the state.
 | a hash table, per CPU, written without an atomic | `percpu m: map[…]` | a map type, and helpers moth provides: find, find or insert |
 | a hash table, shared, insert-only from a function, slots claimed by compare-and-swap | `global m: map[…]` | a map type, and the same helpers |
 | a capture block per call, read-only, after the context | captures | the host copies it in when it takes the function; the program reads it as context |
-| freeing a program or a table once no run is inside it | `drop`, a replaced function | the host's: a count of runs inside each, or a grace period. moth frees; it cannot know when |
+| freeing a program or a table once no run is inside it | a replaced function, `drop` of a table | the host's: a count of runs inside each, or a grace period. moth frees; it cannot know when |
+| giving a slot nothing names any more to another name | `drop` of a global or a percpu value | the state's, and **not** a grace period: a slot needs no run to be outside it, only every chunk that named it to be gone. `moth_chunk_free` already says that, since it unloads the chunk's programs; what is missing is the count |
 | the compiler and the state | everything above | new |
 
 A hash table's helpers take its index as an argument and answer a pointer
@@ -443,6 +444,7 @@ advance that this table should exist.
 | | What would settle it |
 |---|---|
 | a bounded loop instruction against unrolling | unrolling is built; whether an instruction is worth it is the size of real chunks' loops against `MOTH_MAX_INSNS`, now that they can be written |
+| a slot given to another name, rather than held until the state is emptied | a state that runs out: 65536 of a kind, or the fewer its host asked for. Nothing has. The hard half is already answered — a name and the chunks that reach its slot have different lives, so `drop` cannot give the slot back, but the last of those chunks being freed can — and what is missing is bookkeeping: a chunk keeps no list of the slots its programs name, though the compiler built one to compile them. See §12 |
 | a `map` in the language, against a table its provider hands it | a chunk whose author must declare a keyed table the host did not think of. Until one, a provider's table costs the same call and leaves `DESIGN.md` §4 alone; see §12 |
 | per-thread storage | a host that names a thread, and a key it gives the language |
 | an array past 256 bytes, built from others, walked by `for x in`, or outside a `let` | a chunk that needs it, against the 512-byte stack. Every width is built, and indexing: a constant index is an offset and costs nothing, while one that is not costs 8 instructions — the test, the fault it jumps over, and working the address out — and 256 bytes is half of what one path of a program may hold |
