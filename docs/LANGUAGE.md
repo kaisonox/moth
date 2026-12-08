@@ -190,6 +190,14 @@ concurrency model.
 **A function that writes no global writes no line another CPU writes.** The
 compiler knows which function writes which name, and reports it.
 
+A `let` is 8 bytes of the 512 a run's stack has, or an array's rounded up
+to 8, and a block gives back what it took: its names are out of scope
+after it, so nothing can reach the bytes. So what a program needs is its
+deepest path and not its longest — two arms of an `if` cost the larger,
+blocks one after another cost the largest, and the copies of an unrolled
+loop cost one of them. A chunk is refused, naming the `let`, when a path
+of it asks for more than 512 bytes at once.
+
 Two built-ins change a global in one step, wherever they run:
 
 | Call | Does, in one atomic | Answers | For |
@@ -437,7 +445,7 @@ advance that this table should exist.
 | a bounded loop instruction against unrolling | unrolling is built; whether an instruction is worth it is the size of real chunks' loops against `MOTH_MAX_INSNS`, now that they can be written |
 | a `map` in the language, against a table its provider hands it | a chunk whose author must declare a keyed table the host did not think of. Until one, a provider's table costs the same call and leaves `DESIGN.md` §4 alone; see §12 |
 | per-thread storage | a host that names a thread, and a key it gives the language |
-| an array past 256 bytes, built from others, walked by `for x in`, or outside a `let` | a chunk that needs it, against the 512-byte stack. Every width is built, and indexing: a constant index is an offset and costs nothing, while one that is not costs 8 instructions — the test, the fault it jumps over, and working the address out — and 256 bytes is a third of the stack |
+| an array past 256 bytes, built from others, walked by `for x in`, or outside a `let` | a chunk that needs it, against the 512-byte stack. Every width is built, and indexing: a constant index is an offset and costs nothing, while one that is not costs 8 instructions — the test, the fault it jumps over, and working the address out — and 256 bytes is half of what one path of a program may hold |
 | whether `x / 0` is worth an instruction on every division | the count of divisions by something not a constant in real chunks |
 | a percpu value read in a function | a use that needs this CPU's partial sum, and not the total |
 | a section that changes several globals as one, `atomic { … }` | an invariant over two globals a chunk cannot keep with `cas`. It would be a try-lock, a few instructions long, with no call inside, and a CPU that does not get it counted |

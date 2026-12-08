@@ -599,6 +599,29 @@ static void test_index(void)
          "return keep[0] * 1000 + keep[3] * 10 + s / 99", 11*1000 + 220 + 16);
     EVAL("let s = 0\nfor i in 0..8 max 8 { let y: u64[4]\ns += y[0] + y[3]\ny[0] = 5 }\nreturn s", 0);
     EVAL("let s = 0\nwhile s < 40 max 8 { let b: u8[64]\nb[63] = 5\ns += b[63] }\nreturn s", 40);
+    /* a block gives its bytes back, so blocks one after another cost the
+       largest and not the sum: twenty of 64 bytes is 1280 of a 512 stack */
+    EVAL("let c = 1\nlet s = 0\n" "if c == 1 { let a1: u64[8]\na1[0] = 1\ns += a1[0] }\nif c == 2 { let a2: u64[8]\na2[0] = 2\ns += a2[0] }\nif c == 3 { let a3: u64[8]\na3[0] = 3\ns += a3[0] }\nif c == 4 { let a4: u64[8]\na4[0] = 4\ns += a4[0] }\nif c == 5 { let a5: u64[8]\na5[0] = 5\ns += a5[0] }\nif c == 6 { let a6: u64[8]\na6[0] = 6\ns += a6[0] }\nif c == 7 { let a7: u64[8]\na7[0] = 7\ns += a7[0] }\nif c == 8 { let a8: u64[8]\na8[0] = 8\ns += a8[0] }\nif c == 9 { let a9: u64[8]\na9[0] = 9\ns += a9[0] }\nif c == 10 { let a10: u64[8]\na10[0] = 10\ns += a10[0] }\nif c == 11 { let a11: u64[8]\na11[0] = 11\ns += a11[0] }\nif c == 12 { let a12: u64[8]\na12[0] = 12\ns += a12[0] }\nif c == 13 { let a13: u64[8]\na13[0] = 13\ns += a13[0] }\nif c == 14 { let a14: u64[8]\na14[0] = 14\ns += a14[0] }\nif c == 15 { let a15: u64[8]\na15[0] = 15\ns += a15[0] }\nif c == 16 { let a16: u64[8]\na16[0] = 16\ns += a16[0] }\nif c == 17 { let a17: u64[8]\na17[0] = 17\ns += a17[0] }\nif c == 18 { let a18: u64[8]\na18[0] = 18\ns += a18[0] }\nif c == 19 { let a19: u64[8]\na19[0] = 19\ns += a19[0] }\nif c == 20 { let a20: u64[8]\na20[0] = 20\ns += a20[0] }\n" "return s", 1);
+    /* and the two arms of an `if` cost the larger, not both */
+    EVAL("let c = 1\nlet s = 0\n"
+         "if c == 1 { let a: u64[32]\na[31] = 7\ns = a[31] } "
+         "else { let b: u64[32]\nb[0] = 1\ns = b[0] }\nreturn s", 7);
+    /* what a block shares is only what is out of scope: a name around it,
+       and an array it is nested in, keep their own bytes */
+    EVAL("let keep: u64[8]\nkeep[0] = 5\nkeep[7] = 6\nlet c = 1\n"
+         "if c == 1 { let a: u64[32]\na[0] = 9\na[31] = 9 }\n"
+         "if c == 1 { let b: u64[32]\nb[0] = 1\nb[31] = 1 }\n"
+         "return keep[0] * 10 + keep[7]", 56);
+    /* each block's array still starts as zeros, bytes shared or not */
+    EVAL("let c = 1\nlet s = 0\n"
+         "if c == 1 { let a: u64[4]\na[0] = 7 }\n"
+         "if c == 1 { let b: u64[4]\ns = b[0] + b[3] }\nreturn s", 0);
+    /* a call that can fail keeps its own bytes while its else holds an
+       array; the else must leave, so it is compiled and not taken here */
+    EVAL("let b: u8[16]\n"
+         "let n = host.cstr(0, b) else { let z: u64[16]\nz[0] = 1\nreturn z[0] }\n"
+         "return n + b[0]", 14 + 47);
+
     /* a function's own array, inlined into a loop whose body has one too:
        three arrays at once, and none of them the others' bytes */
     EVAL("let keep: u64[4]\nkeep[0] = 7\nkeep[3] = 9\n"

@@ -1937,7 +1937,7 @@ __attribute__((noinline)) static int gen_loop(gen_comp *g, gen_code *c, const la
     const lang_node *body = n->b, *els = n->c;
     gen_local *scope = c->locals, var;
     gen_label *out, *nxt, *brk = c->brk, *cont = c->cont;
-    uint32_t frame = c->frame, inner, start = c->n, per = 0;
+    uint32_t frame = c->frame, start = c->n, per = 0;
     uint64_t trips = n->ival, i;
     int ivar = 0, ilim = 0, konst = 0, test = 1, cut = 1, r;
     gen_val a, b;
@@ -1987,10 +1987,6 @@ __attribute__((noinline)) static int gen_loop(gen_comp *g, gen_code *c, const la
     if ((out = gen_label_new(g)) == 0 || (nxt = gen_label_new(g)) == 0)
         return -1;
 
-    /* What the body takes is one copy's, not every copy's: a name of one is
-       out of scope in the next, so they share the bytes. Without this a
-       `let` of an array in a loop would cost its size times the `max`. */
-    inner = c->frame;
     for (i = 0; i < trips; i++) {
         if (n->kind == N_WHILE) {
             if (gen_branch(g, c, n->a, 0, out) != 0)       /* false: out of the loop */
@@ -2028,7 +2024,6 @@ __attribute__((noinline)) static int gen_loop(gen_comp *g, gen_code *c, const la
         if (gen_block(g, c, body) != 0)
             return -1;
         c->locals = scope;
-        c->frame = inner;
         gen_place(c, nxt);
         if (n->kind == N_FOR && !konst) {
             if ((r = gen_reg(g, c, n)) < 0 ||
@@ -2129,12 +2124,18 @@ static int gen_stmt(gen_comp *g, gen_code *c, const lang_node *n)
 static int gen_block(gen_comp *g, gen_code *c, const lang_node *b)
 {
     gen_local *scope = c->locals;
+    uint32_t frame = c->frame;
     const lang_node *s;
 
     for (s = b->a; s != 0; s = s->next)
         if (gen_stmt(g, c, s) != 0)
             return -1;
-    c->locals = scope;  /* the slots stay taken: nothing here reuses them */
+    /* What this block took is the next one's to take again: its names are
+       out of scope, so nothing can reach the bytes. Two arms of an `if`
+       cost the larger, not both, and a chunk of blocks one after another
+       costs its largest. */
+    c->locals = scope;
+    c->frame = frame;
     return 0;
 }
 
