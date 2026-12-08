@@ -281,9 +281,17 @@ let s = host.read(u) else { lost += 1; return }
 
 | `else` | Does |
 |---|---|
-| `else <unary>` | the value to use instead, of the same type |
-| `else return`, `else break`, `else continue` | leave |
-| `else { … }` | a block that must leave. `err` inside it is the error the host gave |
+| `else <unary>` | the value to use instead, of the same type. Not for a call that answers nothing |
+| `else return`, `else break`, `else continue` | leave. `break` and `continue` wait for a loop |
+| `else { … }` | a block that must leave: its last statement is a `return`, or an `if` whose every branch ends in one. Refused at its `{` otherwise. `err` inside it is the error the host gave, an `s64` |
+
+A block that does something and then goes on with a value is not built: `let
+n = f(x) else -1` and a test of `n` after it is the way, where -1 is never an
+answer.
+
+The host marks a function that can fail. Its helper takes, after its
+parameters, the address of 8 bytes that hold 0, and writes a nonzero error
+there when it has no answer; so it has at most 4 parameters.
 
 **A compile error runs nothing.** A top level that is refused part way has
 run what came before the refusal; what a host function did in that part,

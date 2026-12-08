@@ -314,6 +314,7 @@ __attribute__((noinline)) static int gen_conv(const lang_node *callee, int *is_s
 static int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 static int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label *l);
 static int gen_block(gen_comp *g, gen_code *c, const lang_node *b);
+static int gen_return(gen_comp *g, gen_code *c, const lang_node *n);
 
 static int gen_is_int(uint8_t t)
 {
@@ -510,12 +511,117 @@ __attribute__((noinline)) static int gen_cas(gen_comp *g, gen_code *c, const lan
     return 0;
 }
 
+/* Whether every path through a block ends by leaving it. */
+static int gen_leaves(const lang_node *b)
+{
+    const lang_node *s = b->a;
+
+    if (s == 0)
+        return 0;
+    while (s->next != 0)
+        s = s->next;
+    if (s->kind == N_RETURN)
+        return 1;
+    if (s->kind != N_IF || s->c == 0)
+        return 0;
+    if (!gen_leaves(s->b))
+        return 0;
+    if (s->c->kind == N_BLOCK)
+        return gen_leaves(s->c);
+    {
+        lang_node one;
+
+        __builtin_memset(&one, 0, sizeof(one));
+        one.a = s->c;
+        return gen_leaves(&one);
+    }
+}
+
+/* A call that fails: 8 bytes on the stack hold 0, the helper gets their
+   address after its parameters, and what it writes there sends the run to
+   the `else`. A value there lands in the call's register; a block runs with
+   the error as `err`, and leaves. */
+__attribute__((noinline)) static int gen_fallible(gen_comp *g, gen_code *c, const lang_node *n,
+                                                  const moth_libfn *fn, gen_val *args, int nargs, gen_val *v)
+{
+    const lang_node *alt = n->c;
+    gen_label *ok;
+    gen_val e;
+    int slot, r;
+
+    if (fn->nparams > 4)
+        return gen_fail_start(g, n->a, "a host function that fails takes at most 4 parameters");
+    if (alt->kind != N_RETURN && alt->kind != N_BLOCK && fn->result == MOTH_T_VOID)
+        return gen_fail_start(g, alt, "a call that answers nothing takes else return or else { … }");
+    if (alt->kind == N_BLOCK && !gen_leaves(alt))
+        return gen_fail_plain(g, alt, "this else must leave: its every path ends in return");
+    while (nargs < fn->nparams) {
+        args[nargs].is_const = 1;
+        args[nargs].k = 0;
+        args[nargs].type = MOTH_T_U64;
+        args[nargs].reg = GEN_NOREG;
+        nargs++;
+    }
+    if ((slot = gen_slot(g, c, n)) == 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ST | ISA_MEM | ISA_DW, GEN_FP, 0, slot, 0)) != 0 ||
+        (r = gen_reg(g, c, n)) < 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, r, GEN_FP, 0, 0)) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_ADD, r, 0, 0, slot)) != 0)
+        return -1;
+    args[nargs].is_const = 0;
+    args[nargs].reg = r;
+    args[nargs].type = MOTH_T_U64;
+    nargs++;
+    if (gen_call_helper(g, c, fn->helper, args, nargs, fn->result, v, n) != 0)
+        return -1;
+    if ((ok = gen_label_new(g)) == 0 || (r = gen_reg(g, c, n)) < 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, r, GEN_FP, slot, 0)) != 0 ||
+        gen_jump(g, c, ISA_JMP | ISA_K | ISA_JEQ, r, -1, 0, ok) != 0)
+        return -1;
+    c->busy &= (uint16_t)~(1u << r);
+    if (alt->kind == N_RETURN) {
+        if (gen_return(g, c, alt) != 0)
+            return -1;
+    } else if (alt->kind == N_BLOCK) {
+        gen_local *scope = c->locals, *err = lang_new(g->ar, sizeof(*err));
+
+        if (err == 0)
+            return lang_fail(g->e, alt->line, alt->col, "the chunk is past the compile arena", 0, 0);
+        err->name = "err";
+        err->nlen = 3;
+        err->type = MOTH_T_S64;
+        err->slot = slot;
+        err->next = c->locals;
+        c->locals = err;
+        if (gen_block(g, c, alt) != 0)
+            return -1;
+        c->locals = scope;
+    } else {
+        if (gen_expr(g, c, alt, &e) != 0)
+            return -1;
+        if (!gen_compatible(fn->result, e.type))
+            return gen_fail_start(g, alt, "a value of another type than the call answers");
+        if (e.is_const) {
+            if (gen_mov_k(g, c, v->reg, e.k) != 0)
+                return -1;
+        } else if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, v->reg, e.reg, 0, 0)) != 0) {
+            return -1;
+        }
+        gen_free(c, &e);
+    }
+    gen_place(c, ok);
+    return 0;
+}
+
 static int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 {
     const lang_node *callee = n->a, *arg;
     const moth_libfn *fn;
     gen_val args[5];
     int nargs = 0, conv, sg, p, argc = 0;
+
+    if (n->c != 0 && ((fn = gen_libfn_find(g, callee)) == 0 || !fn->fails))
+        return gen_fail_start(g, n->c, "else follows only a call that can fail");
 
     /* e.field(i), on the context */
     if (callee->kind == N_DOT && gen_is_ctx(c, callee->a)) {
@@ -612,6 +718,10 @@ static int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
             return gen_fail_start(g, arg, "an argument of the wrong type");
         nargs++;
     }
+    if (fn->fails && n->c == 0)
+        return gen_fail_start(g, callee, "this call can fail: say what then with else");
+    if (fn->fails)
+        return gen_fallible(g, c, n, fn, args, nargs, v);
     return gen_call_helper(g, c, fn->helper, args, nargs, fn->result, v, n);
 }
 

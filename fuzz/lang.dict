@@ -40,3 +40,7 @@
 ": handle"
 "swap("
 "cas("
+"host.read("
+"else {"
+"else return"
+"err"

@@ -25,6 +25,14 @@ static uint64_t fz_add3(moth_exec *x, uint64_t a, uint64_t b, uint64_t c, uint64
     return a + b + c;
 }
 
+/* No answer for an odd address, and the error it was. */
+static uint64_t fz_read(moth_exec *x, uint64_t a, uint64_t err, uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    if (a & 1)
+        *(uint64_t *)(uintptr_t)err = a | 1;
+    return a * 3;
+}
+
 static const moth_field fields[] = {
     { "x", 0, 0, MOTH_T_U64 },
     { "v", 8, 6, MOTH_T_U64 },
@@ -32,18 +40,20 @@ static const moth_field fields[] = {
 };
 static const moth_ctx_type ctx_type = { fields, 3, 64 };
 static const moth_libfn fns[] = {
-    { "host.later", 1, 2, 0, { MOTH_T_U64, MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, &ctx_type },
-    { "host.idle", 3, 1, 0, { MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, 0 },
+    { "host.later", 1, 2, 0, { MOTH_T_U64, MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, &ctx_type, 0 },
+    { "host.idle", 3, 1, 0, { MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, 0, 0 },
     { "host.add3", 2, 3, 0, { MOTH_T_U64, MOTH_T_U64, MOTH_T_U64 }, MOTH_T_U64,
-      MOTH_AT_TOP | MOTH_AT_FN, 0 },
+      MOTH_AT_TOP | MOTH_AT_FN, 0, 0 },
+    { "host.read", 4, 1, 0, { MOTH_T_U64 }, MOTH_T_U64, MOTH_AT_TOP | MOTH_AT_FN, 0, 1 },
 };
 static const moth_helper helpers[] = {
     { 1, 10, fz_later, "host.later" },
     { 2, 1, fz_add3, "host.add3" },
     { 3, 10, fz_idle, "host.idle" },
+    { 4, 2, fz_read, "host.read" },
 };
 static const moth_const consts[] = { { "K", 56 } };
-static const moth_provider pv = { fns, 3, helpers, 3, consts, 1 };
+static const moth_provider pv = { fns, 4, helpers, 4, consts, 1 };
 
 /* Compiles and runs `src` against `s`: 0 if it compiled. */
 static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size)

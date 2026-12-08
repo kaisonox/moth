@@ -40,7 +40,12 @@ typedef struct moth_ctx_type {
 /* A host function. It is a helper, and each parameter a register; a FN
    parameter's register holds the index of the program its literal compiled
    to, for moth_chunk_prog. That program's one parameter is a `ctx`, or it
-   has none when `ctx` is 0. */
+   has none when `ctx` is 0.
+
+   One that `fails` takes at most 4 parameters, and the register after the
+   last of them, left-out ones included, holds the address of 8 bytes that
+   hold 0: the helper writes a nonzero error there when it has no answer,
+   and the call's `else` runs with it as `err`. */
 typedef struct moth_libfn {
     const char *name;           /* may be dotted: "ev.on" */
     int32_t helper;             /* the provider helper's id */
@@ -50,6 +55,7 @@ typedef struct moth_libfn {
     uint8_t result;             /* moth_type */
     uint8_t where;              /* MOTH_AT_* */
     const moth_ctx_type *ctx;
+    uint8_t fails;              /* 1: a call must say what happens without an answer: `else` */
 } moth_libfn;
 
 typedef struct moth_const {

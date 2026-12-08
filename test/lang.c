@@ -90,21 +90,47 @@ static const moth_field rec_fields[] = {
 };
 static const moth_ctx_type rec = { rec_fields, 3, sizeof(trec) };
 
+/* host.read(a): mem[a] for a below 8; past it, no answer, and the error 14. */
+static const uint64_t mem[8] = { 10, 11, 12, 13, 14, 15, 16, 17 };
+
+static uint64_t t_read(moth_exec *x, uint64_t a, uint64_t err, uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    if (a >= 8) {
+        *(uint64_t *)(uintptr_t)err = 14;
+        return 0;
+    }
+    return mem[a];
+}
+
+/* host.check(v [, bad]): no answer, and the error v, when v is odd or bad. */
+static uint64_t t_check(moth_exec *x, uint64_t v, uint64_t bad, uint64_t err, uint64_t a4, uint64_t a5)
+{
+    if ((v & 1) || bad)
+        *(uint64_t *)(uintptr_t)err = v | 0x100;
+    return 0;
+}
+
 static const moth_libfn fns[] = {
-    { "host.later", 100, 2, 0, { MOTH_T_U64, MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, &rec },
-    { "host.idle", 101, 1, 0, { MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, 0 },
-    { "host.put", 102, 1, 0, { MOTH_T_U64 }, MOTH_T_VOID, MOTH_AT_TOP | MOTH_AT_FN, 0 },
+    { "host.later", 100, 2, 0, { MOTH_T_U64, MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, &rec, 0 },
+    { "host.idle", 101, 1, 0, { MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, 0, 0 },
+    { "host.put", 102, 1, 0, { MOTH_T_U64 }, MOTH_T_VOID, MOTH_AT_TOP | MOTH_AT_FN, 0, 0 },
     { "host.add3", 103, 3, 0, { MOTH_T_U64, MOTH_T_U64, MOTH_T_U64 }, MOTH_T_U64,
-      MOTH_AT_TOP | MOTH_AT_FN, 0 },
+      MOTH_AT_TOP | MOTH_AT_FN, 0, 0 },
+    { "host.read", 104, 1, 0, { MOTH_T_U64 }, MOTH_T_U64, MOTH_AT_TOP | MOTH_AT_FN, 0, 1 },
+    { "host.check", 105, 2, 1, { MOTH_T_U64, MOTH_T_U64 }, MOTH_T_VOID, MOTH_AT_TOP | MOTH_AT_FN, 0, 1 },
+    { "host.wide", 103, 5, 0, { MOTH_T_U64, MOTH_T_U64, MOTH_T_U64, MOTH_T_U64, MOTH_T_U64 },
+      MOTH_T_U64, MOTH_AT_TOP, 0, 1 },
 };
 static const moth_helper helpers[] = {
     { 100, 10, t_later, "host.later" },
     { 101, 10, t_idle, "host.idle" },
     { 102, 5, t_put, "host.put" },
     { 103, 1, t_add3, "host.add3" },
+    { 104, 2, t_read, "host.read" },
+    { 105, 1, t_check, "host.check" },
 };
 static const moth_const consts[] = { { "K", 56 }, { "BIG", -5000000000LL } };
-static const moth_provider pv = { fns, 4, helpers, 4, consts, 2 };
+static const moth_provider pv = { fns, 7, helpers, 6, consts, 2 };
 static const moth_lang_limits lim = { 0, 0 };
 
 /* ---- harness -------------------------------------------------------------- */
@@ -861,6 +887,91 @@ static void test_spaces(void)
     moth_state_free(s, &A);
 }
 
+static void test_else(void)
+{
+    const char *src =
+        "global total: u64\n"
+        "global misses: u64\n"
+        "global last: u64\n"
+        "host.later(1, fn(e) {\n"
+        "    let v = host.read(e.x) else {\n"
+        "        misses += 1\n"
+        "        if err == 14 { last = e.x; return }\n"
+        "        return\n"
+        "    }\n"
+        "    total += v\n"
+        "})\n"
+        "host.later(2, fn(e) => host.read(e.x) else 0)\n";
+    moth_lang_error e;
+    moth_chunk *c;
+    tuser u = { 0 };
+    moth_exec x;
+    trec ctx;
+    uint64_t r;
+
+    /* a value, a return, a block with err */
+    EVAL("let n = host.read(3) else 0\nreturn n", 13);
+    EVAL("let n = host.read(9) else 99\nreturn n", 99);
+    EVAL("let n = host.read(2) else return 7\nreturn n", 12);
+    EVAL("let n = host.read(9) else return 7\nreturn n", 7);
+    EVAL("global lost: u64\nlet n = host.read(9) else { lost += 1; return err }\nreturn n", 14);
+    EVAL("let n = host.read(9) else {\n    if err == 14 { return 1 } else if err == 2 { return 2 } else { return 3 }\n}\nreturn n", 1);
+    EVAL("let n = host.read(9) else { let t = err * 2; return t }\nreturn 0", 28);
+    /* else takes a unary */
+    EVAL("let a = 1\nreturn a + host.read(9) else 5", 6);
+    EVAL("return host.read(1) else 0 + 100", 111);
+    EVAL("return host.add3(host.read(1) else 0, host.read(9) else 100, 1)", 112);
+    EVAL("let a = 1; let b = 2; let c = 3; let d = 4; let e = 5\n"
+         "return a + (b + (c + (d + (e + host.read(9) else 50))))", 65);
+    /* a call that answers nothing, and one whose last parameter is left out */
+    EVAL("host.check(2) else return 5\nreturn 6", 6);
+    EVAL("host.check(3) else return 5\nreturn 6", 5);
+    EVAL("host.check(3) else { return err }\nreturn 0", 0x103);
+    EVAL("host.check(2, 1) else { return err }\nreturn 0", 0x102);
+    /* err is the block's own */
+    EVAL("let err = 3\nlet n = host.read(9) else { return err }\nreturn 0", 14);
+    EVAL("let err = 3\nlet n = host.read(1) else { return err }\nreturn err", 3);
+
+    c = compile(src, &e);
+    CHECK(c != 0);
+    if (c == 0) {
+        printf("  %u:%u %s %.*s\n", e.line, e.col, e.what, (int)e.namelen, e.name ? e.name : "");
+        return;
+    }
+    CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.x = 2;
+    CHECK_EQ(run_fn(c, 1, &ctx, 0, &r), 0);
+    ctx.x = 20;
+    CHECK_EQ(run_fn(c, 1, &ctx, 1, &r), 0);
+    ctx.x = 5;
+    CHECK_EQ(run_fn(c, 1, &ctx, 2, &r), 0);
+    CHECK_EQ(value_of(c, "total"), 12 + 15);
+    CHECK_EQ(value_of(c, "misses"), 1);
+    CHECK_EQ(value_of(c, "last"), 20);
+    CHECK_EQ(moth_chunk_result(c, 2), MOTH_T_U64);
+    ctx.x = 9;
+    CHECK_EQ(run_fn(c, 2, &ctx, 0, &r), 0);
+    CHECK_EQ(r, 0);
+    ctx.x = 1;
+    CHECK_EQ(run_fn(c, 2, &ctx, 0, &r), 0);
+    CHECK_EQ(r, 11);
+    release(c);
+
+    REFUSE("host.read(1)", 1, 1, "say what then with else");
+    REFUSE("let n = host.add3(1, 2, 3) else 0", 1, 33, "only a call that can fail");
+    REFUSE("let n = u8(300) else 0", 1, 22, "only a call that can fail");
+    REFUSE("global lost: u64\nlet n = host.read(9) else { lost = 1 }", 2, 27, "must leave");
+    REFUSE("let n = host.read(9) else { if err == 1 { return 1 } }", 1, 27, "must leave");
+    REFUSE("let n = host.read(9) else {}", 1, 27, "must leave");
+    REFUSE("host.check(1) else 0", 1, 20, "answers nothing");
+    REFUSE("let n = host.read(9) else true", 1, 27, "another type");
+    REFUSE("let n = host.wide(1, 2, 3, 4, 5) else 0", 1, 9, "at most 4");
+    REFUSE("let n = host.read(9) else break", 1, 27, "loop");
+    REFUSE("let x = 1\nlet y = x else 0", 2, 11, "else follows a call");
+    REFUSE("let n = host.read(9) else { global g: u64; return }", 1, 29, "top level");
+}
+
 int main(void)
 {
     test_expressions();
@@ -871,6 +982,7 @@ int main(void)
     test_globals();
     test_functions();
     test_swap_cas();
+    test_else();
     test_state();
     test_spaces();
     test_refusals();

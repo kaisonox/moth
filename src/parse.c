@@ -206,6 +206,34 @@ static lang_node *parse_primary(lang_parser *ps)
     }
 }
 
+static lang_node *parse_unary(lang_parser *ps);
+
+static int parse_is_end(lang_tok t)
+{
+    return t == T_NL || t == T_SEMI || t == T_RBRACE || t == T_EOF;
+}
+
+/* What follows a call's `else`: a value, `return [e]`, or a block. */
+static lang_node *parse_alt(lang_parser *ps)
+{
+    lang_pos at = PS_POS(ps);
+    lang_tok t = PS_TOK(ps).t;
+    lang_node *n;
+
+    if (t == T_LBRACE)
+        return parse_block(ps);
+    if (t == T_BREAK || t == T_CONTINUE)
+        return parse_fail(ps, "a loop is not built");
+    if (t != T_RETURN)
+        return parse_unary(ps);
+    if ((n = parse_node(ps, N_RETURN, at)) == 0 || parse_next(ps) != 0)
+        return 0;
+    t = PS_TOK(ps).t;
+    if (!parse_is_end(t) && t != T_RPAREN && t != T_COMMA && (n->a = parse_expr(ps)) == 0)
+        return 0;
+    return n;
+}
+
 static lang_node *parse_postfix(lang_parser *ps)
 {
     lang_node *n = parse_primary(ps);
@@ -260,7 +288,11 @@ static lang_node *parse_postfix(lang_parser *ps)
         } else if (t == T_LBRACK) {
             return parse_fail(ps, "indexing is not built");
         } else if (t == T_ELSE) {
-            return parse_fail(ps, "else after a call is not built: no call here can fail");
+            if (n->kind != N_CALL)
+                return parse_fail(ps, "else follows a call");
+            if (parse_next(ps) != 0 || (n->c = parse_alt(ps)) == 0 || parse_over(ps, n, n, n->c->kind == N_BLOCK ? 0 : n->c) == 0)
+                return 0;
+            break;
         } else {
             break;
         }
@@ -325,11 +357,6 @@ static lang_node *parse_binary(lang_parser *ps, int minprec)
 static lang_node *parse_expr(lang_parser *ps)
 {
     return parse_binary(ps, 1);
-}
-
-static int parse_is_end(lang_tok t)
-{
-    return t == T_NL || t == T_SEMI || t == T_RBRACE || t == T_EOF;
 }
 
 /* After `}` of an if, an `else` may sit past a newline. */
