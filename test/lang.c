@@ -288,6 +288,8 @@ static void test_globals(void)
     EVAL("global n: u64\nn += 5\nn += 2\nn -= 1\nreturn n", 6);
     EVAL("global n = 3\nn = n * n\nreturn n", 9);
     EVAL("global a = 1\nglobal b = a + 1\nreturn b", 2);
+    /* top level runs once: it may read a global and set it */
+    EVAL("global n: u64 = 4\nlet t = n\nn = t * 3\nreturn n", 12);
 
     c = compile("global n: u64 = 4\nglobal m = 7\nm |= 8\n", &e);
     CHECK(c != 0);
@@ -375,6 +377,68 @@ static void test_functions(void)
     moth_chunk_free(c, &A);
 }
 
+static void test_swap_cas(void)
+{
+    const char *src =
+        "global owner: u64\n"
+        "global wins: u64\n"
+        "global n: u64\n"
+        "global resets: u64\n"
+        "host.later(1, fn(e) { if cas(owner, 0, e.x) { wins += 1 } })\n"
+        "host.later(2, fn(e) {\n"
+        "    n += 1\n"
+        "    let t = n\n"
+        "    if t >= 3 && cas(n, t, 0) { resets += 1 }\n"
+        "})\n"
+        "host.later(3, fn(e) => swap(owner, 0))\n";
+    moth_lang_error e;
+    moth_chunk *c;
+    tuser u = { 0 };
+    moth_exec x;
+    trec ctx;
+    uint64_t r;
+    int i;
+
+    EVAL("global g: u64 = 5\nlet o = swap(g, 9)\nreturn o * 100 + g", 509);
+    EVAL("global g: u64 = 5\nif cas(g, 5, 7) { return g }\nreturn 0", 7);
+    EVAL("global g: u64 = 5\nif cas(g, 4, 7) { return 0 }\nreturn g", 5);
+    EVAL("global g: u64 = 5\nswap(g, 1)\nreturn g", 1);
+    /* r0 holds a value the comparison still needs while cas runs */
+    EVAL("global g: u64 = 5\nlet a = 1; let b = 2; let c = 3; let d = 4\n"
+         "if (a == 1) == ((b == 2) == ((c == 3) == ((d == 4) == cas(g, 5, 6)))) { return g }\n"
+         "return 99", 6);
+
+    c = compile(src, &e);
+    CHECK(c != 0);
+    if (c == 0) {
+        printf("  %u:%u %s %.*s\n", e.line, e.col, e.what, (int)e.namelen, e.name ? e.name : "");
+        return;
+    }
+    CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
+    memset(&ctx, 0, sizeof(ctx));
+    for (i = 0; i < 3; i++) {
+        ctx.x = 7 + i;
+        CHECK_EQ(run_fn(c, 1, &ctx, 0, &r), 0);
+    }
+    CHECK_EQ(value_of(c, "owner"), 7);      /* the first write won */
+    CHECK_EQ(value_of(c, "wins"), 1);
+    for (i = 0; i < 7; i++)
+        CHECK_EQ(run_fn(c, 2, &ctx, 0, &r), 0);
+    CHECK_EQ(value_of(c, "n"), 1);          /* reset at 3 and at 6 */
+    CHECK_EQ(value_of(c, "resets"), 2);
+    CHECK_EQ(run_fn(c, 3, &ctx, 0, &r), 0);
+    CHECK_EQ(r, 7);
+    CHECK_EQ(value_of(c, "owner"), 0);
+    moth_chunk_free(c, &A);
+
+    REFUSE("percpu p: u64\nswap(p, 1)", 2, 6, "only adds");
+    REFUSE("swap(1, 2)", 1, 6, "a global, by name");
+    REFUSE("let l = 1\nswap(l, 2)", 2, 6, "a global, by name");
+    REFUSE("global g: u64\ncas(g, 1)", 2, 1, "cas(g, old, new)");
+    REFUSE("global g: u64\nswap(g)", 2, 1, "swap(g, v)");
+    REFUSE("global g: u64\nswap(g, true)", 2, 9, "another type");
+}
+
 static void test_refusals(void)
 {
     REFUSE("let x = 1\nlet x = 2", 2, 5, "already in scope");
@@ -394,6 +458,9 @@ static void test_refusals(void)
     REFUSE("host.idle(fn() { percpu m: u64 })", 1, 18, "top level");
     REFUSE("global g: u64\nhost.idle(fn() { g = g + 1 })", 2, 18, "+=");
     REFUSE("let q = 1\nhost.idle(fn() { let y = q })", 2, 26, "capture");
+    REFUSE("global g: u64\nhost.idle(fn() { let t = g; g = t * 2 })", 2, 29, "reads it, so = is not whole");
+    REFUSE("global g: u64\nhost.idle(fn() { g = 1\n if g == 1 { host.put(0) } })", 3, 5, "reading it is not whole");
+    REFUSE("global g: u64\nhost.later(1, fn(e) { if e.x == 0 { let t = g } else { g = 2 } })", 2, 56, "reads it");
     REFUSE("host.later(1, fn(e) { let y = e.z })", 1, 32, "no such field");
     REFUSE("host.later(1, fn(e) { let y = e.v(6) })", 1, 32, "inside the field");
     REFUSE("host.later(1, fn(e) { let y = e.v })", 1, 32, "takes an index");
@@ -551,6 +618,7 @@ int main(void)
     test_division_fault();
     test_globals();
     test_functions();
+    test_swap_cas();
     test_refusals();
     test_limits();
     printf("lang: %d checks, %d failed\n", checks, fails);

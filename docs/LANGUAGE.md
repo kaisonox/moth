@@ -182,11 +182,36 @@ concurrency model.
 | `let x` | its block: one run's stack | the code it is in | nothing | outlive its block; be written by a function that captured it |
 | `percpu x: u64` | one copy per CPU, in the state | a function, by `+=` and `-=` on the copy of the CPU it runs on | a load and a store, no atomic | be read in a function; be assigned |
 | `percpu m: map[k] u64 max N` | one table per CPU | the same, `m[k] += e` | a lookup, no atomic | the same |
-| `global x: u64` | one copy, in the state | top level; a function **only** by `+= -= \|= &= ^=` and `=` | one atomic | `x = x + 1` in a function: refused, with `x += 1` as the hint |
+| `global x: u64` | one copy, in the state | top level; a function **only** by `+= -= \|= &= ^=`, `swap`, `cas`, and by `=` where it does not also read `x` | one atomic | read `x` and set it with `=` in one function: refused, with `+=`, `swap` and `cas` as the hint |
 | `global m: map[k] v max N` | one table, in the state | any CPU, the value as a global is | a lookup that may insert | delete in a function |
 
 **A function that writes no global writes no line another CPU writes.** The
 compiler knows which function writes which name, and reports it.
+
+Two built-ins change a global in one step, wherever they run:
+
+| Call | Does, in one atomic | Answers | For |
+|---|---|---|---|
+| `swap(g, v)` | stores `v` | what `g` held | take a value and clear it: `let n = swap(seen, 0)` |
+| `cas(g, old, new)` | stores `new` if `g` holds `old` | `bool`: whether it stored | the first write wins: `if cas(owner, 0, id) { … }`; a change only if no other came between: `let t = g; if t > 100 { cas(g, t, 0) }` |
+
+Their first argument is a global, by name: not a `let`, and not a percpu
+value, which only adds.
+
+**Each write is whole, and nothing longer is.** What a function does to a
+global in two steps, another CPU can come between:
+
+| Written in a function | What can happen | Instead |
+|---|---|---|
+| `if g < N { g += 1 }` | CPUs that test at once all pass, and `g` ends past `N`: a soft bound | `let t = g; if t < N && cas(g, t, t + 1) { … }`: exact, and a CPU that loses the race does nothing |
+| `sum += v` and `n += 1` | top level reads one changed and the other not yet | read the pair as close, not exact |
+| `g = v` in two functions | the store that lands last wins | — |
+| `let t = g` | the value at that instant; the next instruction may see another | — |
+
+At top level the same holds against every function running meanwhile:
+`let t = g; g = t * 2` loses each add that lands between its read and its
+store. A top level that sets a global functions add to is a reset, and the
+adds around it land on either side.
 
 **A percpu value is the host's promise kept.** Its copy is the running
 CPU's alone only while the run holds that CPU: a host runs a function that
@@ -307,6 +332,23 @@ changes it by meeting its own names again:
 
 A name only the state has, which the chunk does not mention, is left alone.
 
+**Where the state lives.** A program holds the address of every value it
+names, so nothing in the state moves once a program can reach it:
+
+| | |
+|---|---|
+| one state | the host makes it, and compiles every chunk against it. A name in it is visible to every later chunk |
+| globals | one table of 8-byte slots, its size fixed when the state is made |
+| percpu values | one table of 8-byte slots for each CPU, sized the same way |
+| a full table | the chunk that declares one name too many is refused, naming it |
+| a function rerun | a new program for the same name reads and writes the same slots, so a counter goes on from where the old one left it |
+| a chunk refused at top level | its new names are forgotten and their slots freed. What it stored to names the state already had stays stored |
+| `drop x` | forgets the name. Its slot is not given to another until the host empties the state |
+| emptying the state | the host's, when no program of it can run |
+
+A `let` at top level belongs to its chunk. A named function is visible only
+in its chunk until functions are kept in the state.
+
 ---
 
 ## 12. What the VM needs that it does not have
@@ -351,3 +393,6 @@ hash table.
 | `bytes[N]` past 256, and building one from others | a chunk that needs it, against the 512-byte stack |
 | whether `x / 0` is worth an instruction on every division | the count of divisions by something not a constant in real chunks |
 | a percpu value read in a function | a use that needs this CPU's partial sum, and not the total |
+| a section that changes several globals as one, `atomic { … }` | an invariant over two globals a chunk cannot keep with `cas`. It would be a try-lock, a few instructions long, with no call inside, and a CPU that does not get it counted |
+| a percpu value merged by max or min | a chunk that needs a largest value; a `cas` loop cannot be written without a backward jump |
+| a pair of values read consistent | a percpu record whose writer bumps a sequence count, read again by the host until it holds still |

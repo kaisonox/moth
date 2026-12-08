@@ -32,6 +32,13 @@ typedef struct gen_percpu {
 
 struct gen_label;
 
+/* A global a function reads, or sets with `=`: one that does both is refused. */
+typedef struct gen_touch {
+    const gen_global *gl;
+    uint8_t read, set;
+    struct gen_touch *next;
+} gen_touch;
+
 typedef struct gen_code {
     moth_insn *insns;
     uint32_t n, cap;
@@ -45,6 +52,7 @@ typedef struct gen_code {
     const char *cname;          /* the name its context parameter goes by */
     uint32_t cnlen;
     gen_local *locals;
+    gen_touch *touched;
     struct gen_label *exit;
 } gen_code;
 

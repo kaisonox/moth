@@ -10,3 +10,6 @@ global h = host.later(K, fn(e) {
 })
 global q = host.later(1, fn(e) => e.x > 3 && e.s != 0)
 host.idle(fn() { n -= 1 })
+global owner: u64
+host.later(2, fn(e) { if cas(owner, 0, e.x) { g += 1 } })
+host.later(3, fn(e) => swap(owner, 0))

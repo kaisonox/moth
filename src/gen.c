@@ -367,6 +367,110 @@ __attribute__((noinline)) static int gen_call_helper(gen_comp *g, gen_code *c, i
 static int gen_compile_fn(gen_comp *g, gen_code *outer, const moth_ctx_type *ctx,
                           const lang_node *lit, uint32_t *idx);
 
+/* The global `swap` and `cas` act on: their first argument, by name. */
+static const gen_global *gen_atomic_target(gen_comp *g, const lang_node *callee, const lang_node *arg)
+{
+    const gen_global *gl;
+
+    if (arg == 0 || arg->kind != N_NAME)
+        return gen_fail_start(g, arg != 0 ? arg : callee, "the first argument is a global, by name"), (const gen_global *)0;
+    if ((gl = gen_global_find(g, arg->name, arg->nlen)) == 0) {
+        gen_fail(g, arg, gen_percpu_find(g, arg->name, arg->nlen) ? "a percpu value only adds: += or -="
+                                                                  : "the first argument is a global, by name");
+        return 0;
+    }
+    if (!gen_is_int(gl->type) && gl->type != MOTH_T_BOOL && gl->type != MOTH_T_HANDLE) {
+        gen_fail(g, arg, "this global's type is not one word");
+        return 0;
+    }
+    return gl;
+}
+
+/* swap(g, v): stores v and answers what g held, in one XCHG. */
+__attribute__((noinline)) static int gen_swap(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+{
+    const lang_node *callee = n->a;
+    const gen_global *gl;
+    int ra;
+
+    if (n->b == 0 || n->b->next == 0 || n->b->next->next != 0)
+        return gen_fail_start(g, callee, "swap takes a global and a value: swap(g, v)");
+    if ((gl = gen_atomic_target(g, callee, n->b)) == 0)
+        return -1;
+    if (gen_expr(g, c, n->b->next, v) != 0)
+        return -1;
+    if (!gen_compatible(gl->type, v->type))
+        return gen_fail_start(g, n->b->next, "a value of another type than the global");
+    if (gen_inreg(g, c, v, n) != 0 || (ra = gen_reg(g, c, n)) < 0 ||
+        gen_map_addr(g, c, ra, 0, gl->idx * 8) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_STX | ISA_ATOMIC | ISA_DW, ra, v->reg, 0, ISA_XCHG)) != 0)
+        return -1;
+    c->busy &= (uint16_t)~(1u << ra);
+    v->type = gl->type;
+    return 0;
+}
+
+/* cas(g, old, new): stores new if g holds old, and answers whether it did, in
+   one CMPXCHG. The instruction compares against r0 and leaves g's value
+   there, so whatever r0 held is kept on the stack meanwhile. */
+__attribute__((noinline)) static int gen_cas(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+{
+    const lang_node *callee = n->a;
+    const gen_global *gl;
+    gen_val o, nw;
+    int ra, t, s0 = 0;
+    uint32_t frame = c->frame;
+
+    if (n->b == 0 || n->b->next == 0 || n->b->next->next == 0 || n->b->next->next->next != 0)
+        return gen_fail_start(g, callee, "cas takes a global, the value it holds, and a new one: cas(g, old, new)");
+    if ((gl = gen_atomic_target(g, callee, n->b)) == 0)
+        return -1;
+    if (gen_expr(g, c, n->b->next, &o) != 0 || gen_inreg(g, c, &o, n) != 0)
+        return -1;
+    if (gen_expr(g, c, n->b->next->next, &nw) != 0 || gen_inreg(g, c, &nw, n) != 0)
+        return -1;
+    if (!gen_compatible(gl->type, o.type) || !gen_compatible(gl->type, nw.type))
+        return gen_fail_start(g, n, "a value of another type than the global");
+    /* r0 holding something else: onto the stack */
+    if ((c->busy & 1u) && o.reg != 0 && nw.reg != 0) {
+        if ((s0 = gen_slot(g, c, n)) == 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, 0, s0, 0)) != 0)
+            return -1;
+    }
+    c->busy |= 1u;
+    if (nw.reg == 0) {
+        if ((t = gen_reg(g, c, n)) < 0 || gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, t, 0, 0, 0)) != 0)
+            return -1;
+        nw.reg = t;
+    }
+    if (o.reg == 0) {
+        if ((t = gen_reg(g, c, n)) < 0 || gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, t, 0, 0, 0)) != 0)
+            return -1;
+        o.reg = t;
+    } else if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, 0, o.reg, 0, 0)) != 0) {
+        return -1;
+    }
+    if ((ra = gen_reg(g, c, n)) < 0 || gen_map_addr(g, c, ra, 0, gl->idx * 8) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_STX | ISA_ATOMIC | ISA_DW, ra, nw.reg, 0, ISA_CMPXCHG)) != 0)
+        return -1;
+    /* the answer in new's register: r0 still equal to old is a store that landed */
+    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, nw.reg, 0, 0, 1)) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_X | ISA_JEQ, 0, o.reg, 1, 0)) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, nw.reg, 0, 0, 0)) != 0)
+        return -1;
+    c->busy &= (uint16_t)~((1u << ra) | (1u << o.reg) | 1u);
+    if (s0 != 0) {
+        if (gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, 0, GEN_FP, s0, 0)) != 0)
+            return -1;
+        c->busy |= 1u;
+    }
+    c->frame = frame;
+    v->is_const = 0;
+    v->reg = nw.reg;
+    v->type = MOTH_T_BOOL;
+    return 0;
+}
+
 static int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 {
     const lang_node *callee = n->a, *arg;
@@ -399,6 +503,11 @@ static int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
         return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, GEN_CTX,
                                        f->off + 8 * (int)args[0].k, 0));
     }
+
+    if (callee->kind == N_NAME && lang_eq(callee->name, callee->nlen, "swap"))
+        return gen_swap(g, c, n, v);
+    if (callee->kind == N_NAME && lang_eq(callee->name, callee->nlen, "cas"))
+        return gen_cas(g, c, n, v);
 
     if ((conv = gen_conv(callee, &sg)) != 0) {
         if (n->b == 0 || n->b->next != 0)
@@ -467,6 +576,35 @@ static int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     return gen_call_helper(g, c, fn->helper, args, nargs, fn->result, v, n);
 }
 
+/* Inside a function, a global read and also set with `=` is a read and a
+   write another CPU can come between. */
+static int gen_touch_global(gen_comp *g, gen_code *c, const gen_global *gl, int set, const lang_node *at)
+{
+    gen_touch *t;
+
+    if (!c->in_fn)
+        return 0;
+    for (t = c->touched; t != 0 && t->gl != gl; t = t->next)
+        ;
+    if (t == 0) {
+        if ((t = lang_new(g->ar, sizeof(*t))) == 0)
+            return lang_fail(g->e, at->line, at->col, "the chunk is past the compile arena", 0, 0);
+        t->gl = gl;
+        t->next = c->touched;
+        c->touched = t;
+    }
+    if (set ? t->read : t->set)
+        return gen_fail(g, at, set ? "this function reads it, so = is not whole: another CPU can "
+                                     "write between; use += -= |= &= ^=, swap or cas"
+                                   : "this function sets it with =, so reading it is not whole: "
+                                     "another CPU can write between; use += -= |= &= ^=, swap or cas");
+    if (set)
+        t->set = 1;
+    else
+        t->read = 1;
+    return 0;
+}
+
 __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 {
     gen_local *l;
@@ -488,6 +626,8 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
         return gen_fail(g, n, "a percpu value is added to here and read summed by the host; "
                               "reading it in code is not built");
     if ((gl = gen_global_find(g, n->name, n->nlen)) != 0) {
+        if (gen_touch_global(g, c, gl, 0, n) != 0)
+            return -1;
         if ((v->reg = gen_reg(g, c, n)) < 0 || gen_map_addr(g, c, v->reg, 0, gl->idx * 8) != 0)
             return -1;
         v->is_const = 0;
@@ -920,6 +1060,8 @@ __attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const 
         if (n->op == T_ASSIGN && gen_mentions(n->b, lv))
             return gen_fail(g, lv, "another CPU can write it between the read and the write: "
                                    "use += -= |= &= ^=");
+        if (n->op == T_ASSIGN && gen_touch_global(g, c, gl, 1, lv) != 0)
+            return -1;
         if (gen_expr(g, c, n->b, &v) != 0)
             return -1;
         if (!gen_compatible(type, v.type))
