@@ -816,9 +816,9 @@ static void test_state(void)
     CHECK_EQ(RUN_IN(s, "global n: u64 = n + 1\nreturn n"), 6);
     CHECK_EQ(state_names(s), 3);
     CHECK(moth_state_name(s, 0, &nm) == 0 && nm.len == 1 && nm.name[0] == 'n' && nm.space == 0 &&
-          !nm.percpu && nm.type == MOTH_T_U64 && nm.value == 6);
-    CHECK(moth_state_name(s, 2, &nm) == 0 && nm.len == 1 && nm.name[0] == 'p' && nm.percpu &&
-          nm.value == 6);
+          nm.kind == MOTH_K_GLOBAL && nm.type == MOTH_T_U64 && nm.value == 6);
+    CHECK(moth_state_name(s, 2, &nm) == 0 && nm.len == 1 && nm.name[0] == 'p' &&
+          nm.kind == MOTH_K_PERCPU && nm.value == 6);
 
     /* a name meets itself as another kind or type */
     REFUSE_IN(s, "global n: s64", 1, 8, "another type");

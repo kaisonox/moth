@@ -15,17 +15,20 @@ typedef struct gen_local {
     struct gen_local *next;
 } gen_local;
 
-/* The state's tables, as a program names them. */
-#define GEN_MAP_GLOBALS 0
-#define GEN_MAP_PERCPU  1
+/* The kinds of name the state holds, each with a table of 8-byte slots that
+   is the env map of the same index: MOTH_K_GLOBAL is map 0 and MOTH_K_PERCPU
+   is map 1, so a kind indexes `cap`, `used` and `maps` alike. A kind that
+   brings a map of its own takes an index from GEN_NKINDS up, and this
+   correspondence is what it has to answer to; none does yet. */
+#define GEN_NKINDS      2
 
-/* A name in the state: its slot, 8 bytes into its table, is its for as long
-   as the state lives. */
+/* A name in the state: its slot, 8 bytes into its kind's table, is its for as
+   long as the state lives. */
 typedef struct chunk_name {
     char *name;                 /* the state's own copy */
     uint32_t nlen;
     uint32_t space;
-    uint8_t percpu;
+    uint8_t kind;               /* moth_kind */
     uint8_t type;
     uint32_t slot;
 } chunk_name;
@@ -34,38 +37,31 @@ struct moth_state {
     const moth_provider *pv;
     moth_helper *helpers;
     uint32_t nhelpers;
-    moth_map maps[2];
-    moth_map *mapp[2];
+    moth_map maps[MOTH_MAX_MAPS];
+    moth_map *mapp[MOTH_MAX_MAPS];
     uint32_t nmaps;             /* 1 when it holds no percpu value */
-    uint32_t cap[2], used[2];   /* slots, by GEN_MAP_* */
+    uint32_t cap[GEN_NKINDS], used[GEN_NKINDS];     /* slots, by moth_kind */
     chunk_name *names;          /* cap[0] + cap[1] of them */
     uint32_t nnames;
 };
 
-/* A global the chunk names: one it declares, or one the state has. */
-typedef struct gen_global {
+/* A name of the state the chunk reaches: one it declares, or one the state
+   already had. Its kind says which table its slot is in. */
+typedef struct gen_sym {
     const char *name;
     uint32_t nlen;
-    uint32_t idx;               /* its slot */
+    uint32_t idx;               /* its slot in its kind's table */
+    uint8_t kind;               /* moth_kind */
     uint8_t type;
     uint8_t declared;           /* by this chunk */
-    struct gen_global *next;
-} gen_global;
-
-typedef struct gen_percpu {
-    const char *name;
-    uint32_t nlen;
-    uint32_t idx;
-    uint8_t type;
-    uint8_t declared;
-    struct gen_percpu *next;
-} gen_percpu;
+    struct gen_sym *next;
+} gen_sym;
 
 struct gen_label;
 
 /* A global a function reads, or sets with `=`: one that does both is refused. */
 typedef struct gen_touch {
-    const gen_global *gl;
+    const gen_sym *sym;
     uint8_t read, set;
     struct gen_touch *next;
 } gen_touch;
@@ -97,10 +93,8 @@ typedef struct gen_comp {
     uint32_t line;
     gen_code progs[GEN_MAX_PROGS];
     uint32_t nprogs;
-    gen_global *globals;
-    uint32_t nglobals;          /* new to the state */
-    gen_percpu *percpus;
-    uint32_t npercpu;
+    gen_sym *syms;
+    uint32_t ndecl[GEN_NKINDS]; /* new to the state, by moth_kind */
     uint32_t ctx_size;
     uintptr_t floor;
 } gen_comp;

@@ -69,11 +69,11 @@ static uint64_t chunk_sum(moth_exec *x, uint64_t slot, uint64_t a2, uint64_t a3,
     uint32_t cpu;
 
     (void)a2; (void)a3; (void)a4; (void)a5;
-    if (env->nmaps <= GEN_MAP_PERCPU || slot >= env->maps[GEN_MAP_PERCPU]->value_size / 8) {
+    if (env->nmaps <= MOTH_K_PERCPU || slot >= env->maps[MOTH_K_PERCPU]->value_size / 8) {
         x->fault = MOTH_FAULT_HELPER;
         return 0;
     }
-    m = env->maps[GEN_MAP_PERCPU];
+    m = env->maps[MOTH_K_PERCPU];
     for (cpu = 0; cpu < m->ncpu; cpu++)
         v += __atomic_load_n((const uint64_t *)moth_map_value(m, cpu, 0) + slot, __ATOMIC_RELAXED);
     return v;
@@ -118,8 +118,8 @@ int moth_state_new(moth_state **out, const moth_provider *pv, uint32_t nglobals,
         return -1;
     __builtin_memset(s, 0, sizeof(*s));
     s->pv = pv;
-    s->cap[GEN_MAP_GLOBALS] = nglobals;
-    s->cap[GEN_MAP_PERCPU] = npercpu;
+    s->cap[MOTH_K_GLOBAL] = nglobals;
+    s->cap[MOTH_K_PERCPU] = npercpu;
     s->nhelpers = (uint32_t)CHUNK_NLANG + pv->nhelpers;
     if ((s->helpers = a->alloc(a->ud, s->nhelpers * sizeof(*s->helpers))) == 0)
         goto fail;
@@ -134,13 +134,13 @@ int moth_state_new(moth_state **out, const moth_provider *pv, uint32_t nglobals,
         (s->names = a->alloc(a->ud, (nglobals + npercpu) * sizeof(*s->names))) == 0)
         goto fail;
     /* a table of no slots is one a program never names; the VM wants a map */
-    if (moth_map_init(&s->maps[GEN_MAP_GLOBALS], MOTH_MAP_ARRAY, 8 * (nglobals ? nglobals : 1), 1, 1, a) != 0)
+    if (moth_map_init(&s->maps[MOTH_K_GLOBAL], MOTH_MAP_ARRAY, 8 * (nglobals ? nglobals : 1), 1, 1, a) != 0)
         goto fail;
     s->nmaps = 1;
     if (npercpu != 0) {
-        if (moth_map_init(&s->maps[GEN_MAP_PERCPU], MOTH_MAP_PERCPU_ARRAY, 8 * npercpu, 1, ncpu, a) != 0)
+        if (moth_map_init(&s->maps[MOTH_K_PERCPU], MOTH_MAP_PERCPU_ARRAY, 8 * npercpu, 1, ncpu, a) != 0)
             goto fail;
-        s->nmaps = 2;
+        s->nmaps = GEN_NKINDS;
     }
     for (i = 0; i < s->nmaps; i++)
         s->mapp[i] = &s->maps[i];
@@ -159,7 +159,7 @@ void moth_state_free(moth_state *s, const moth_alloc *a)
         return;
     for (i = 0; i < s->nnames; i++)
         a->free(a->ud, s->names[i].name);
-    for (i = 0; i < 2; i++)
+    for (i = 0; i < MOTH_MAX_MAPS; i++)
         moth_map_fini(&s->maps[i], a);
     if (s->names != 0)
         a->free(a->ud, s->names);
@@ -172,43 +172,34 @@ void moth_state_free(moth_state *s, const moth_alloc *a)
    their slots, which is the order of the text. All of them, or none. */
 static int chunk_commit(moth_state *s, const gen_comp *g, const moth_alloc *a)
 {
-    const gen_global *gl;
-    const gen_percpu *pc;
-    uint32_t base = s->nnames, n = g->nglobals + g->npercpu, i;
-    uint32_t gbase = s->used[GEN_MAP_GLOBALS], pbase = s->used[GEN_MAP_PERCPU];
+    /* where a kind's new names start: the globals it declared, then the
+       percpu values, each in the order of their slots */
+    uint32_t at[GEN_NKINDS], base = s->nnames, n = 0, i;
+    const gen_sym *sym;
     chunk_name *cn;
 
+    for (i = 0; i < GEN_NKINDS; i++) {
+        at[i] = base + n;
+        n += g->ndecl[i];
+    }
     if (n != 0)
         __builtin_memset(&s->names[base], 0, n * sizeof(*s->names));
-    for (gl = g->globals; gl != 0; gl = gl->next) {
-        if (gl->idx < gbase)
-            continue;
-        cn = &s->names[base + gl->idx - gbase];
-        cn->nlen = gl->nlen;
+    for (sym = g->syms; sym != 0; sym = sym->next) {
+        if (sym->idx < s->used[sym->kind])
+            continue;                   /* a name the state already had */
+        cn = &s->names[at[sym->kind] + sym->idx - s->used[sym->kind]];
+        cn->nlen = sym->nlen;
         cn->space = g->space;
-        cn->percpu = 0;
-        cn->type = gl->type;
-        cn->slot = gl->idx;
-        if ((cn->name = a->alloc(a->ud, gl->nlen)) == 0)
+        cn->kind = sym->kind;
+        cn->type = sym->type;
+        cn->slot = sym->idx;
+        if ((cn->name = a->alloc(a->ud, sym->nlen)) == 0)
             goto fail;
-        __builtin_memcpy(cn->name, gl->name, gl->nlen);
-    }
-    for (pc = g->percpus; pc != 0; pc = pc->next) {
-        if (pc->idx < pbase)
-            continue;
-        cn = &s->names[base + g->nglobals + pc->idx - pbase];
-        cn->nlen = pc->nlen;
-        cn->space = g->space;
-        cn->percpu = 1;
-        cn->type = pc->type;
-        cn->slot = pc->idx;
-        if ((cn->name = a->alloc(a->ud, pc->nlen)) == 0)
-            goto fail;
-        __builtin_memcpy(cn->name, pc->name, pc->nlen);
+        __builtin_memcpy(cn->name, sym->name, sym->nlen);
     }
     s->nnames += n;
-    s->used[GEN_MAP_GLOBALS] += g->nglobals;
-    s->used[GEN_MAP_PERCPU] += g->npercpu;
+    for (i = 0; i < GEN_NKINDS; i++)
+        s->used[i] += g->ndecl[i];
     return 0;
 fail:
     for (i = base; i < base + n; i++)
@@ -343,8 +334,8 @@ int moth_state_name(const moth_state *s, uint32_t i, moth_name *out)
     if (i >= s->nnames)
         return -1;
     cn = &s->names[i];
-    m = &s->maps[cn->percpu ? GEN_MAP_PERCPU : GEN_MAP_GLOBALS];
-    if (cn->percpu) {
+    m = &s->maps[cn->kind];
+    if (cn->kind == MOTH_K_PERCPU) {
         for (cpu = 0; cpu < m->ncpu; cpu++)
             v += __atomic_load_n((const uint64_t *)moth_map_value(m, cpu, 0) + cn->slot, __ATOMIC_RELAXED);
     } else {
@@ -353,7 +344,7 @@ int moth_state_name(const moth_state *s, uint32_t i, moth_name *out)
     out->name = cn->name;
     out->len = cn->nlen;
     out->space = cn->space;
-    out->percpu = cn->percpu;
+    out->kind = (moth_kind)cn->kind;
     out->type = (moth_type)cn->type;
     out->value = v;
     return 0;

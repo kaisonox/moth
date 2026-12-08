@@ -106,13 +106,21 @@ int moth_state_new(moth_state **out, const moth_provider *pv, uint32_t nglobals,
 /* After every chunk compiled against it is freed. */
 void moth_state_free(moth_state *s, const moth_alloc *a);
 
+/* What kind of name the state holds: where its value lives, and so how a
+   function may write it. A kind indexes the state's tables of slots, so its
+   value is part of what an embedder compiles against. */
+typedef enum moth_kind {
+    MOTH_K_GLOBAL = 0,          /* one copy, written with one atomic */
+    MOTH_K_PERCPU = 1,          /* one copy per CPU, written with none */
+} moth_kind;
+
 /* A name in the state, and its value: a percpu value summed over every CPU's
    copy. `name` is the state's, `len` bytes, not terminated. */
 typedef struct moth_name {
     const char *name;
     uint32_t len;
     uint32_t space;
-    int percpu;
+    moth_kind kind;
     moth_type type;
     uint64_t value;
 } moth_name;
