@@ -7,6 +7,7 @@
 #define LANG_MAX_NEST       64      /* brackets open at once, in the lexer */
 #define LANG_MAX_EXPR       32      /* nested expressions */
 #define LANG_MAX_BLOCK      16      /* nested blocks */
+#define LANG_MAX_SLOTS      65536   /* in each of a state's tables */
 #define LANG_ARENA_BLOCK    8192
 #define LANG_ARENA_DEFAULT  (64u << 10)
 

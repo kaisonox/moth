@@ -29,6 +29,7 @@ none of them — §10.
 | **context** | the read-only record a host passes a function it runs, as the function's one parameter |
 | **handle** | a value a host function answers to name something it made. The host says what it names |
 | **state** | the names a chunk leaves behind — globals, percpu values, tables, functions — which the next chunk compiles against and changes |
+| **space** | a part of the state, named by a number the host chooses. A chunk compiles in one, and sees only its names |
 
 ---
 
@@ -52,7 +53,7 @@ global sizes = host.later(SIZES, fn(e) {
 global odd = host.later(SIZES, fn(e) => e.x & 1 == 1)  // a function that answers a value
 ```
 
-A later chunk works on what this one left, by name:
+A later chunk in the same space works on what this one left, by name:
 
 ```
 return big                                          // summed over every CPU
@@ -310,7 +311,7 @@ its context in `r1`, when it chooses. What it answers is in `r0`.
 | | |
 |---|---|
 | input | text, of a length the host bounds |
-| memory | one arena for the compile, freed when it ends; tables and programs allocated when the chunk is built. Nothing is allocated while a function runs |
+| memory | one arena for the compile, freed when it ends; programs allocated when the chunk is built; the state's tables when the host makes it. Nothing is allocated while a function runs |
 | recursion | the parser's depth, counted — §6; and the stack below the compiler, if the host bounds it |
 | output | one program for the top level, and one per function a host function takes |
 | loops | unrolled: the VM has no backward jump. A program past `MOTH_MAX_INSNS` is refused with the size it would have had |
@@ -318,10 +319,23 @@ its context in `r1`, when it chooses. What it answers is in `r0`.
 | failure | `line:col: what`, and nothing run |
 
 The state is the symbol table later chunks compile against: each global's
-name, type and table, each percpu value, each named function. A chunk
-changes it by meeting its own names again:
+name, type and table, each percpu value, each named function. It is cut
+into spaces:
 
-| A chunk writes, for a name the state has | The state |
+| | |
+|---|---|
+| a space | the host's number. A chunk compiles in one, sees the names of that space, and declares into it |
+| two spaces | share no name. `n` in one and `n` in another are two values, of any types |
+| a chunk again, in its space | a new version: it meets the names it left, as the next table says |
+| forgetting a space | the host's. Every name of it is gone; a chunk in it starts from none |
+
+A host gives each unit it lets a user load and unload a space of its own,
+so two units that pick one name do not share a value by accident. Reading
+another space's names is not built.
+
+A chunk changes its space by meeting its own names again:
+
+| A chunk writes, for a name its space has | The state |
 |---|---|
 | `global x: T`, the same `T` | keeps `x` and its value. A counter survives a rerun |
 | `global x: T = e` | keeps `x`, assigns `e` |
@@ -330,21 +344,23 @@ changes it by meeting its own names again:
 | any name with another type | refused, naming it |
 | `drop x` | removes `x`. A table is freed once the host says no run is inside it |
 
-A name only the state has, which the chunk does not mention, is left alone.
+A name only the space has, which the chunk does not mention, is left alone.
 
 **Where the state lives.** A program holds the address of every value it
 names, so nothing in the state moves once a program can reach it:
 
 | | |
 |---|---|
-| one state | the host makes it, and compiles every chunk against it. A name in it is visible to every later chunk |
+| one state | the host makes it, and compiles every chunk against it. A name in it is visible to every later chunk of its space |
 | globals | one table of 8-byte slots, its size fixed when the state is made |
 | percpu values | one table of 8-byte slots for each CPU, sized the same way |
 | a full table | the chunk that declares one name too many is refused, naming it |
+| a chunk that compiles | its new names enter the state, each with a slot of its own, before its top level runs |
+| a chunk refused | no name of it enters the state, and it takes no slot |
 | a function rerun | a new program for the same name reads and writes the same slots, so a counter goes on from where the old one left it |
-| a chunk refused at top level | its new names are forgotten and their slots freed. What it stored to names the state already had stays stored |
-| `drop x` | forgets the name. Its slot is not given to another until the host empties the state |
-| emptying the state | the host's, when no program of it can run |
+| a top level that faults | what ran stays: its new names, and what it stored. A function it handed the host may already hold their slots |
+| `drop x`, forgetting a space | forgets the names. Their slots are not given to another until the host empties the state: a program it holds may still write them |
+| emptying the state | the host's, when no program of it can run: it frees the state and makes another |
 
 A `let` at top level belongs to its chunk. A named function is visible only
 in its chunk until functions are kept in the state.

@@ -1,5 +1,5 @@
 /* moth's language, docs/LANGUAGE.md, as far as the compiler builds it: a chunk
-   of text compiled into programs against one env, and its top level run once.
+   of text compiled into programs against a state, and its top level run once.
    Freestanding C99, like moth.h, which it extends. */
 #ifndef MOTH_LANG_H
 #define MOTH_LANG_H
@@ -73,7 +73,6 @@ typedef struct moth_provider {
 
 typedef struct moth_lang_limits {
     uint32_t arena;             /* bytes the syntax tree may take; 0 is 64 KiB */
-    uint32_t ncpu;              /* the copies a percpu value keeps */
     uint32_t stack;             /* bytes the compiler may recurse below moth_compile, checked on
                                    entry to each level, so passed by one level's frames, under
                                    1 KiB on arm64; 0 is no bound but the counted ones */
@@ -86,10 +85,44 @@ typedef struct moth_lang_error {
     uint32_t namelen;
 } moth_lang_error;
 
+/* The names chunks leave behind and the tables that hold their values: one
+   of 8-byte slots for globals, and one for each of `ncpu` CPUs for percpu
+   values, each its size fixed here. Nothing in them moves while the state
+   lives. Compiles, forgetting, and reading its names are the host's to
+   serialize. */
+typedef struct moth_state moth_state;
+
+int moth_state_new(moth_state **out, const moth_provider *pv, uint32_t nglobals,
+                   uint32_t npercpu, uint32_t ncpu, const moth_alloc *a);
+
+/* After every chunk compiled against it is freed. */
+void moth_state_free(moth_state *s, const moth_alloc *a);
+
+/* A name in the state, and its value: a percpu value summed over every CPU's
+   copy. `name` is the state's, `len` bytes, not terminated. */
+typedef struct moth_name {
+    const char *name;
+    uint32_t len;
+    uint32_t space;
+    int percpu;
+    moth_type type;
+    uint64_t value;
+} moth_name;
+
+/* 0 and the i-th name, in the order they entered the state, or -1 past the last. */
+int moth_state_name(const moth_state *s, uint32_t i, moth_name *out);
+
+/* Forgets every name of `space`. Their slots are not given to another name:
+   a program the host still holds may write them. */
+void moth_state_forget(moth_state *s, uint32_t space, const moth_alloc *a);
+
 typedef struct moth_chunk moth_chunk;
 
-/* Compiles `src` and loads every program it makes. Nothing has run. */
-int moth_compile(moth_chunk **out, const char *src, size_t len, const moth_provider *pv,
+/* Compiles `src` against `s` in `space`, a number the host chooses: a chunk
+   sees the names of its own space and no other's. Loads every program it
+   makes; nothing has run. The names it declares enter `s` here; a chunk
+   refused enters none. */
+int moth_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *src, size_t len,
                  const moth_lang_limits *lim, const moth_alloc *a, moth_lang_error *e);
 
 /* Runs the top level, once: `x` is filled and its `user` is the embedder's,
@@ -104,11 +137,6 @@ const moth_prog *moth_chunk_prog(const moth_chunk *c, uint32_t idx);
 uint32_t moth_chunk_nprogs(const moth_chunk *c);
 moth_type moth_chunk_result(const moth_chunk *c, uint32_t idx);    /* VOID when it answers nothing */
 uint32_t moth_chunk_insns(const moth_chunk *c);         /* over every program */
-
-/* Its globals and percpu values: 0 and one of them, or -1 past the last. A
-   percpu value is summed over every CPU's copy. */
-int moth_chunk_name(const moth_chunk *c, uint32_t i, const char **name, uint32_t *namelen,
-                    int *percpu, moth_type *type, uint64_t *value);
 
 void moth_chunk_free(moth_chunk *c, const moth_alloc *a);
 

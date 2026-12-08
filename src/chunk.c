@@ -1,5 +1,5 @@
-/* A compiled chunk: its programs, the env they are loaded against, the maps
-   that hold its globals and percpu values, and their names. */
+/* The state chunks compile against: its names and the tables that hold their
+   values. A compiled chunk: its programs, and the env they are loaded against. */
 #include "lang.h"
 #include "gen.h"
 
@@ -42,25 +42,11 @@ void lang_arena_free(lang_arena *ar)
 
 /* ---- the chunk ------------------------------------------------------------ */
 
-typedef struct chunk_name {
-    const char *name;           /* into the chunk's own copy */
-    uint32_t nlen;
-    uint8_t percpu;
-    uint8_t type;
-    uint32_t map, off;
-} chunk_name;
-
 struct moth_chunk {
     moth_env env;
-    moth_helper *helpers;
-    moth_map maps[MOTH_MAX_MAPS];
-    moth_map *mapp[MOTH_MAX_MAPS];
-    uint32_t nmaps;
     moth_prog progs[GEN_MAX_PROGS];
     uint32_t nprogs;
     uint8_t result[GEN_MAX_PROGS];
-    chunk_name *names;
-    uint32_t nnames;
 };
 
 static uint64_t chunk_fault(moth_exec *x, uint64_t code, uint64_t a2, uint64_t a3,
@@ -92,90 +78,130 @@ void moth_chunk_free(moth_chunk *c, const moth_alloc *a)
         return;
     for (i = 0; i < c->nprogs; i++)
         moth_unload(&c->progs[i], a);
-    for (i = 0; i < c->nmaps; i++)
-        moth_map_fini(&c->maps[i], a);
-    if (c->helpers != 0)
-        a->free(a->ud, c->helpers);
-    if (c->names != 0)
-        a->free(a->ud, c->names);
     a->free(a->ud, c);
 }
 
-/* The names, copied out of the source, which the caller keeps no longer. */
-static int chunk_names(moth_chunk *c, const gen_comp *g, const moth_alloc *a)
+/* ---- the state ------------------------------------------------------------ */
+
+int moth_state_new(moth_state **out, const moth_provider *pv, uint32_t nglobals,
+                   uint32_t npercpu, uint32_t ncpu, const moth_alloc *a)
+{
+    moth_state *s;
+    uint32_t i;
+
+    *out = 0;
+    if (nglobals > LANG_MAX_SLOTS || npercpu > LANG_MAX_SLOTS || (npercpu != 0 && ncpu == 0))
+        return -1;
+    if ((s = a->alloc(a->ud, sizeof(*s))) == 0)
+        return -1;
+    __builtin_memset(s, 0, sizeof(*s));
+    s->pv = pv;
+    s->cap[GEN_MAP_GLOBALS] = nglobals;
+    s->cap[GEN_MAP_PERCPU] = npercpu;
+    s->nhelpers = (uint32_t)CHUNK_NLANG + pv->nhelpers;
+    if ((s->helpers = a->alloc(a->ud, s->nhelpers * sizeof(*s->helpers))) == 0)
+        goto fail;
+    for (i = 0; i < CHUNK_NLANG; i++)
+        s->helpers[i] = chunk_lang_helpers[i];
+    for (i = 0; i < pv->nhelpers; i++)
+        s->helpers[CHUNK_NLANG + i] = pv->helpers[i];
+    if (nglobals + npercpu != 0 &&
+        (s->names = a->alloc(a->ud, (nglobals + npercpu) * sizeof(*s->names))) == 0)
+        goto fail;
+    /* a table of no slots is one a program never names; the VM wants a map */
+    if (moth_map_init(&s->maps[GEN_MAP_GLOBALS], MOTH_MAP_ARRAY, 8 * (nglobals ? nglobals : 1), 1, 1, a) != 0)
+        goto fail;
+    s->nmaps = 1;
+    if (npercpu != 0) {
+        if (moth_map_init(&s->maps[GEN_MAP_PERCPU], MOTH_MAP_PERCPU_ARRAY, 8 * npercpu, 1, ncpu, a) != 0)
+            goto fail;
+        s->nmaps = 2;
+    }
+    for (i = 0; i < s->nmaps; i++)
+        s->mapp[i] = &s->maps[i];
+    *out = s;
+    return 0;
+fail:
+    moth_state_free(s, a);
+    return -1;
+}
+
+void moth_state_free(moth_state *s, const moth_alloc *a)
+{
+    uint32_t i;
+
+    if (s == 0)
+        return;
+    for (i = 0; i < s->nnames; i++)
+        a->free(a->ud, s->names[i].name);
+    for (i = 0; i < 2; i++)
+        moth_map_fini(&s->maps[i], a);
+    if (s->names != 0)
+        a->free(a->ud, s->names);
+    if (s->helpers != 0)
+        a->free(a->ud, s->helpers);
+    a->free(a->ud, s);
+}
+
+/* The names a chunk declared that the state did not have, in the order of
+   their slots, which is the order of the text. All of them, or none. */
+static int chunk_commit(moth_state *s, const gen_comp *g, const moth_alloc *a)
 {
     const gen_global *gl;
     const gen_percpu *pc;
-    uint32_t bytes = 0, n = g->nglobals + g->npercpu, i = 0;
-    char *text;
+    uint32_t base = s->nnames, n = g->nglobals + g->npercpu, i;
+    uint32_t gbase = s->used[GEN_MAP_GLOBALS], pbase = s->used[GEN_MAP_PERCPU];
+    chunk_name *cn;
 
-    for (gl = g->globals; gl != 0; gl = gl->next)
-        bytes += gl->nlen;
-    for (pc = g->percpus; pc != 0; pc = pc->next)
-        bytes += pc->nlen;
-    if (n == 0)
-        return 0;
-    if ((c->names = a->alloc(a->ud, n * sizeof(chunk_name) + bytes)) == 0)
-        return -1;
-    text = (char *)(c->names + n);
-    /* lists are newest first; a stat reads better in the order of the text */
-    for (gl = g->globals; gl != 0; gl = gl->next, i++) {
-        chunk_name *cn = &c->names[g->nglobals - 1 - i];
-
-        __builtin_memcpy(text, gl->name, gl->nlen);
-        cn->name = text;
+    if (n != 0)
+        __builtin_memset(&s->names[base], 0, n * sizeof(*s->names));
+    for (gl = g->globals; gl != 0; gl = gl->next) {
+        if (gl->idx < gbase)
+            continue;
+        cn = &s->names[base + gl->idx - gbase];
         cn->nlen = gl->nlen;
+        cn->space = g->space;
         cn->percpu = 0;
         cn->type = gl->type;
-        cn->map = 0;
-        cn->off = gl->idx * 8;
-        text += gl->nlen;
+        cn->slot = gl->idx;
+        if ((cn->name = a->alloc(a->ud, gl->nlen)) == 0)
+            goto fail;
+        __builtin_memcpy(cn->name, gl->name, gl->nlen);
     }
-    for (pc = g->percpus, i = 0; pc != 0; pc = pc->next, i++) {
-        chunk_name *cn = &c->names[n - 1 - i];
-
-        __builtin_memcpy(text, pc->name, pc->nlen);
-        cn->name = text;
+    for (pc = g->percpus; pc != 0; pc = pc->next) {
+        if (pc->idx < pbase)
+            continue;
+        cn = &s->names[base + g->nglobals + pc->idx - pbase];
         cn->nlen = pc->nlen;
+        cn->space = g->space;
         cn->percpu = 1;
         cn->type = pc->type;
-        cn->map = pc->map;
-        cn->off = 0;
-        text += pc->nlen;
+        cn->slot = pc->idx;
+        if ((cn->name = a->alloc(a->ud, pc->nlen)) == 0)
+            goto fail;
+        __builtin_memcpy(cn->name, pc->name, pc->nlen);
     }
-    c->nnames = n;
+    s->nnames += n;
+    s->used[GEN_MAP_GLOBALS] += g->nglobals;
+    s->used[GEN_MAP_PERCPU] += g->npercpu;
     return 0;
+fail:
+    for (i = base; i < base + n; i++)
+        if (s->names[i].name != 0)
+            a->free(a->ud, s->names[i].name);
+    return -1;
 }
 
-static int chunk_build(moth_chunk *c, gen_comp *g, const moth_provider *pv,
-                       const moth_lang_limits *lim, const moth_alloc *a, moth_lang_error *e)
+static int chunk_build(moth_chunk *c, moth_state *s, gen_comp *g, const moth_alloc *a,
+                       moth_lang_error *e)
 {
-    const gen_percpu *pc;
-    uint32_t i, nh = (uint32_t)CHUNK_NLANG + pv->nhelpers;
+    uint32_t i;
     moth_error le;
 
-    if ((c->helpers = a->alloc(a->ud, nh * sizeof(*c->helpers))) == 0)
-        return lang_fail(e, 0, 0, "no memory for the chunk", 0, 0);
-    for (i = 0; i < CHUNK_NLANG; i++)
-        c->helpers[i] = chunk_lang_helpers[i];
-    for (i = 0; i < pv->nhelpers; i++)
-        c->helpers[CHUNK_NLANG + i] = pv->helpers[i];
-
-    /* map 0 holds the globals; one per percpu value after it, at the index gen gave */
-    if (moth_map_init(&c->maps[0], MOTH_MAP_ARRAY, 8 * (g->nglobals ? g->nglobals : 1), 1, 1, a) != 0)
-        return lang_fail(e, 0, 0, "no memory for the globals", 0, 0);
-    c->nmaps = 1 + g->npercpu;
-    for (pc = g->percpus; pc != 0; pc = pc->next)
-        if (moth_map_init(&c->maps[pc->map], MOTH_MAP_PERCPU_ARRAY, 8, 1,
-                          lim->ncpu ? lim->ncpu : 1, a) != 0)
-            return lang_fail(e, 0, 0, "no memory for a percpu value", 0, 0);
-    for (i = 0; i < c->nmaps; i++)
-        c->mapp[i] = &c->maps[i];
-
-    c->env.helpers = c->helpers;
-    c->env.nhelpers = nh;
-    c->env.maps = c->mapp;
-    c->env.nmaps = c->nmaps;
+    c->env.helpers = s->helpers;
+    c->env.nhelpers = s->nhelpers;
+    c->env.maps = s->mapp;
+    c->env.nmaps = s->nmaps;
     c->env.ctx_size = g->ctx_size;
 
     for (i = 0; i < g->nprogs; i++) {
@@ -189,12 +215,12 @@ static int chunk_build(moth_chunk *c, gen_comp *g, const moth_provider *pv,
         c->result[i] = g->progs[i].answer;
         c->nprogs = i + 1;
     }
-    if (chunk_names(c, g, a) != 0)
-        return lang_fail(e, 0, 0, "no memory for the chunk", 0, 0);
+    if (chunk_commit(s, g, a) != 0)
+        return lang_fail(e, 0, 0, "no memory for the chunk's names", 0, 0);
     return 0;
 }
 
-int moth_compile(moth_chunk **out, const char *src, size_t len, const moth_provider *pv,
+int moth_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *src, size_t len,
                  const moth_lang_limits *lim, const moth_alloc *a, moth_lang_error *e)
 {
     lang_arena ar = { a, 0, 0, 0 };
@@ -224,7 +250,9 @@ int moth_compile(moth_chunk **out, const char *src, size_t len, const moth_provi
     g->a = a;
     g->ar = &ar;
     g->e = e;
-    g->pv = pv;
+    g->pv = s->pv;
+    g->s = s;
+    g->space = space;
     g->floor = ps->floor;
     if (gen_chunk(g, chunk) != 0)
         goto out;
@@ -233,7 +261,7 @@ int moth_compile(moth_chunk **out, const char *src, size_t len, const moth_provi
         goto out;
     }
     __builtin_memset(c, 0, sizeof(*c));
-    if (chunk_build(c, g, pv, lim, a, e) != 0) {
+    if (chunk_build(c, s, g, a, e) != 0) {
         moth_chunk_free(c, a);
         goto out;
     }
@@ -280,29 +308,42 @@ uint32_t moth_chunk_insns(const moth_chunk *c)
     return n;
 }
 
-int moth_chunk_name(const moth_chunk *c, uint32_t i, const char **name, uint32_t *namelen,
-                    int *percpu, moth_type *type, uint64_t *value)
+int moth_state_name(const moth_state *s, uint32_t i, moth_name *out)
 {
     const chunk_name *cn;
     const moth_map *m;
     uint64_t v = 0;
     uint32_t cpu;
 
-    if (i >= c->nnames)
+    if (i >= s->nnames)
         return -1;
-    cn = &c->names[i];
-    m = &c->maps[cn->map];
+    cn = &s->names[i];
+    m = &s->maps[cn->percpu ? GEN_MAP_PERCPU : GEN_MAP_GLOBALS];
     if (cn->percpu) {
         for (cpu = 0; cpu < m->ncpu; cpu++)
-            v += __atomic_load_n((const uint64_t *)moth_map_value(m, cpu, 0), __ATOMIC_RELAXED);
+            v += __atomic_load_n((const uint64_t *)moth_map_value(m, cpu, 0) + cn->slot, __ATOMIC_RELAXED);
     } else {
-        v = __atomic_load_n((const uint64_t *)((const uint8_t *)moth_map_value(m, 0, 0) + cn->off),
-                            __ATOMIC_RELAXED);
+        v = __atomic_load_n((const uint64_t *)moth_map_value(m, 0, 0) + cn->slot, __ATOMIC_RELAXED);
     }
-    *name = cn->name;
-    *namelen = cn->nlen;
-    *percpu = cn->percpu;
-    *type = (moth_type)cn->type;
-    *value = v;
+    out->name = cn->name;
+    out->len = cn->nlen;
+    out->space = cn->space;
+    out->percpu = cn->percpu;
+    out->type = (moth_type)cn->type;
+    out->value = v;
     return 0;
+}
+
+void moth_state_forget(moth_state *s, uint32_t space, const moth_alloc *a)
+{
+    uint32_t i, n = 0;
+
+    for (i = 0; i < s->nnames; i++) {
+        if (s->names[i].space == space) {
+            a->free(a->ud, s->names[i].name);
+            continue;
+        }
+        s->names[n++] = s->names[i];
+    }
+    s->nnames = n;
 }

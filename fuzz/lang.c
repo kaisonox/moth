@@ -45,26 +45,21 @@ static const moth_helper helpers[] = {
 static const moth_const consts[] = { { "K", 56 } };
 static const moth_provider pv = { fns, 3, helpers, 3, consts, 1 };
 
-int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+/* Compiles and runs `src` against `s`: 0 if it compiled. */
+static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size)
 {
-    static const moth_lang_limits lim = { 16 << 10, 2, 0 };
+    static const moth_lang_limits lim = { 16 << 10, 0 };
     uint64_t ctx[8], r;
     moth_lang_error e;
     moth_chunk *c;
     moth_exec x;
     uint32_t i, cpu;
-    char *src;
 
-    /* a copy of its own size, so ASan sees a read past the text */
-    src = malloc(size ? size : 1);
-    memcpy(src, data, size);
-    if (moth_compile(&c, src, size, &pv, &lim, &A, &e) != 0) {
+    if (moth_compile(&c, s, space, src, size, &lim, &A, &e) != 0) {
         if (e.what == 0)
             abort();
-        free(src);
-        return 0;
+        return -1;
     }
-    free(src);
     (void)moth_chunk_run(c, &x, 0, &r);
     for (i = 1; i < moth_chunk_nprogs(c); i++)
         for (cpu = 0; cpu < 2; cpu++) {
@@ -76,17 +71,33 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             x.cpu = cpu;
             (void)moth_run(&x, &r);
         }
-    {
-        const char *name;
-        uint32_t len;
-        int percpu;
-        moth_type t;
-        uint64_t v;
-
-        for (i = 0; moth_chunk_name(c, i, &name, &len, &percpu, &t, &v) == 0; i++)
-            if (len == 0)
-                abort();
-    }
     moth_chunk_free(c, &A);
+    return 0;
+}
+
+/* Twice in one space of one state, so the second meets every name the first
+   left; then those forgotten, and once in another space. */
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+{
+    moth_state *s;
+    char *src;
+    moth_name nm;
+    uint32_t i;
+
+    if (moth_state_new(&s, &pv, 8, 4, 2, &A) != 0)
+        abort();
+    /* a copy of its own size, so ASan sees a read past the text */
+    src = malloc(size ? size : 1);
+    memcpy(src, data, size);
+    if (fz_one(s, 0, src, size) == 0) {
+        (void)fz_one(s, 0, src, size);
+        moth_state_forget(s, 0, &A);
+        (void)fz_one(s, 1, src, size);
+    }
+    free(src);
+    for (i = 0; moth_state_name(s, i, &nm) == 0; i++)
+        if (nm.len == 0 || nm.space != 1)
+            abort();
+    moth_state_free(s, &A);
     return 0;
 }

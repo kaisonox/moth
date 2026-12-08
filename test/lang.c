@@ -105,17 +105,43 @@ static const moth_helper helpers[] = {
 };
 static const moth_const consts[] = { { "K", 56 }, { "BIG", -5000000000LL } };
 static const moth_provider pv = { fns, 4, helpers, 4, consts, 2 };
-static const moth_lang_limits lim = { 0, NCPU, 0 };
+static const moth_lang_limits lim = { 0, 0 };
 
 /* ---- harness -------------------------------------------------------------- */
+
+/* One state for the chunks a test holds at once, made for the first and
+   freed with the last, so each test starts from an empty one. */
+static moth_state *S;
+static int live;
 
 static moth_chunk *compile(const char *src, moth_lang_error *e)
 {
     moth_chunk *c;
 
-    if (moth_compile(&c, src, strlen(src), &pv, &lim, &A, e) != 0)
-        return 0;
+    if (S == 0 && moth_state_new(&S, &pv, 32, 32, NCPU, &A) != 0) {
+        printf("%s:%d: no state\n", __FILE__, __LINE__);
+        exit(1);
+    }
+    if (moth_compile(&c, S, 0, src, strlen(src), &lim, &A, e) != 0)
+        c = 0;
+    else
+        live++;
+    if (live == 0) {
+        moth_state_free(S, &A);
+        S = 0;
+    }
     return c;
+}
+
+static void release(moth_chunk *c)
+{
+    if (c == 0)
+        return;
+    moth_chunk_free(c, &A);
+    if (--live == 0) {
+        moth_state_free(S, &A);
+        S = 0;
+    }
 }
 
 /* Compiles and runs the top level; the answer, or fails the check. */
@@ -135,7 +161,7 @@ static uint64_t eval_at(const char *src, int line, int *rc)
         return r;
     }
     *rc = moth_chunk_run(c, &x, &u, &r);
-    moth_chunk_free(c, &A);
+    release(c);
     return r;
 }
 
@@ -156,7 +182,7 @@ static void refuse_at(const char *src, uint32_t line, uint32_t col, const char *
     if (c != 0) {
         fails++;
         printf("%s:%d: compiled, but should not have\n", __FILE__, at);
-        moth_chunk_free(c, &A);
+        release(c);
         return;
     }
     if (e.what == 0 || strstr(e.what, what) == 0 || (line && (e.line != line || e.col != col))) {
@@ -179,19 +205,20 @@ static int run_fn(const moth_chunk *c, uint32_t idx, const trec *ctx, uint32_t c
     return moth_run(&x, r);
 }
 
-static uint64_t value_of(const moth_chunk *c, const char *want)
+/* The value of `want` in `space`, or 0xbad. */
+static uint64_t space_value(const moth_state *s, uint32_t space, const char *want)
 {
-    const char *name;
-    uint32_t i, len;
-    int percpu;
-    moth_type t;
-    uint64_t v;
+    moth_name nm;
+    uint32_t i;
 
-    for (i = 0; moth_chunk_name(c, i, &name, &len, &percpu, &t, &v) == 0; i++)
-        if (len == strlen(want) && memcmp(name, want, len) == 0)
-            return v;
+    for (i = 0; moth_state_name(s, i, &nm) == 0; i++)
+        if (nm.space == space && nm.len == strlen(want) && memcmp(nm.name, want, nm.len) == 0)
+            return nm.value;
     return 0xbad;
 }
+
+#define state_value(s, want) space_value((s), 0, (want))
+#define value_of(c, want) state_value(S, (want))
 
 /* ---- tests ---------------------------------------------------------------- */
 
@@ -271,11 +298,11 @@ static void test_division_fault(void)
         return;
     CHECK(moth_chunk_run(c, &x, 0, &r) < 0);
     CHECK_EQ(moth_lang_fault_of(&x), MOTH_LANG_DIV0);
-    moth_chunk_free(c, &A);
+    release(c);
 
     c = compile("let z = 0\nreturn 5 % z", &e);
     CHECK(c != 0 && moth_chunk_run(c, &x, 0, &r) < 0 && moth_lang_fault_of(&x) == MOTH_LANG_DIV0);
-    moth_chunk_free(c, &A);
+    release(c);
 }
 
 static void test_globals(void)
@@ -299,7 +326,7 @@ static void test_globals(void)
     CHECK_EQ(moth_chunk_result(c, 0), MOTH_T_VOID);
     CHECK_EQ(value_of(c, "n"), 4);
     CHECK_EQ(value_of(c, "m"), 15);
-    moth_chunk_free(c, &A);
+    release(c);
 }
 
 static void test_functions(void)
@@ -374,7 +401,7 @@ static void test_functions(void)
     CHECK_EQ(run_fn(c, 3, &ctx, 0, &r), 0);
     CHECK_EQ(r, 0);
     CHECK_EQ(run_fn(c, 4, 0, 0, &r), 0);
-    moth_chunk_free(c, &A);
+    release(c);
 }
 
 static void test_swap_cas(void)
@@ -429,7 +456,7 @@ static void test_swap_cas(void)
     CHECK_EQ(run_fn(c, 3, &ctx, 0, &r), 0);
     CHECK_EQ(r, 7);
     CHECK_EQ(value_of(c, "owner"), 0);
-    moth_chunk_free(c, &A);
+    release(c);
 
     REFUSE("percpu p: u64\nswap(p, 1)", 2, 6, "only adds");
     REFUSE("swap(1, 2)", 1, 6, "a global, by name");
@@ -578,22 +605,26 @@ static void test_limits(void)
 
     /* the arena */
     {
-        moth_lang_limits small = { 8192, 1, 0 };
+        moth_lang_limits small = { 8192, 0 };
         moth_lang_error e;
         moth_chunk *c;
+        moth_state *s;
 
         n = 0;
         for (i = 0; i < 60; i++)
             n += sprintf(buf + n, "let v%d = %d + %d * %d\n", i, i, i, i);
-        CHECK(moth_compile(&c, buf, (size_t)n, &pv, &small, &A, &e) != 0);
+        CHECK(moth_state_new(&s, &pv, 1, 0, 1, &A) == 0);
+        CHECK(moth_compile(&c, s, 0, buf, (size_t)n, &small, &A, &e) != 0);
         CHECK(e.what != 0 && strstr(e.what, "arena") != 0);
+        moth_state_free(s, &A);
     }
 
     /* the stack: what the counts allow, a small budget refuses, and a larger one takes */
     {
-        moth_lang_limits tight = { 0, 1, 1024 }, roomy = { 0, 1, 64 << 10 };
+        moth_lang_limits tight = { 0, 1024 }, roomy = { 0, 64 << 10 };
         moth_lang_error e;
         moth_chunk *c;
+        moth_state *s;
 
         n = 0;
         for (i = 0; i < 30; i++)
@@ -602,11 +633,227 @@ static void test_limits(void)
         for (i = 0; i < 30; i++)
             buf[n++] = ')';
         buf[n] = 0;
-        CHECK(moth_compile(&c, buf, (size_t)n, &pv, &tight, &A, &e) != 0);
+        CHECK(moth_state_new(&s, &pv, 1, 0, 1, &A) == 0);
+        CHECK(moth_compile(&c, s, 0, buf, (size_t)n, &tight, &A, &e) != 0);
         CHECK(e.what != 0 && strstr(e.what, "compiler's stack") != 0);
-        CHECK(moth_compile(&c, buf, (size_t)n, &pv, &roomy, &A, &e) == 0);
+        CHECK(moth_compile(&c, s, 0, buf, (size_t)n, &roomy, &A, &e) == 0);
         moth_chunk_free(c, &A);
+        moth_state_free(s, &A);
     }
+}
+
+/* Compiles against `s` in `space`, or fails the check naming the line. */
+static moth_chunk *compile_in(moth_state *s, uint32_t space, const char *src, int line)
+{
+    moth_lang_error e;
+    moth_chunk *c;
+
+    checks++;
+    if (moth_compile(&c, s, space, src, strlen(src), &lim, &A, &e) == 0)
+        return c;
+    fails++;
+    printf("%s:%d: compile: %u:%u %s %.*s\n", __FILE__, line, e.line, e.col, e.what,
+           (int)e.namelen, e.name ? e.name : "");
+    return 0;
+}
+
+/* Runs the top level of what compiled against `s` in `space`; its answer. */
+static uint64_t run_in(moth_state *s, uint32_t space, const char *src, int line)
+{
+    moth_chunk *c = compile_in(s, space, src, line);
+    tuser u = { 0 };
+    moth_exec x;
+    uint64_t r = 0xdeadbeef;
+
+    if (c == 0)
+        return r;
+    checks++;
+    if (moth_chunk_run(c, &x, &u, &r) != 0) {
+        fails++;
+        printf("%s:%d: the top level faulted\n", __FILE__, line);
+    }
+    moth_chunk_free(c, &A);
+    return r;
+}
+
+/* Refused against `s` in `space`, at line:col, with `what` in the message. */
+static void refuse_in(moth_state *s, uint32_t space, const char *src, uint32_t line, uint32_t col,
+                      const char *what, int at)
+{
+    moth_lang_error e;
+    moth_chunk *c;
+
+    checks++;
+    if (moth_compile(&c, s, space, src, strlen(src), &lim, &A, &e) == 0) {
+        fails++;
+        printf("%s:%d: compiled, but should not have\n", __FILE__, at);
+        moth_chunk_free(c, &A);
+        return;
+    }
+    if (strstr(e.what, what) == 0 || e.line != line || e.col != col) {
+        fails++;
+        printf("%s:%d: refused at %u:%u \"%s\", not %u:%u \"%s\"\n", __FILE__, at, e.line, e.col,
+               e.what, line, col, what);
+    }
+}
+
+#define RUN_SP(s, sp, src) run_in((s), (sp), (src), __LINE__)
+#define RUN_IN(s, src) RUN_SP((s), 0, (src))
+#define REFUSE_SP(s, sp, src, line, col, what) refuse_in((s), (sp), (src), (line), (col), (what), __LINE__)
+#define REFUSE_IN(s, src, line, col, what) REFUSE_SP((s), 0, (src), (line), (col), (what))
+
+static uint32_t state_names(const moth_state *s)
+{
+    moth_name nm;
+    uint32_t i;
+
+    for (i = 0; moth_state_name(s, i, &nm) == 0; i++)
+        ;
+    return i;
+}
+
+static void test_state(void)
+{
+    const char *first =
+        "global n: u64\n"
+        "percpu p: u64\n"
+        "global h = host.later(1, fn(e) { n += 1; p += 1 })\n";
+    const char *again =
+        "global n: u64\n"
+        "percpu p: u64\n"
+        "global h = host.later(1, fn(e) { n += 10; p += 1 })\n";
+    moth_name nm;
+    uint32_t cpu;
+    uint64_t r;
+    moth_state *s;
+    moth_chunk *a, *b;
+    moth_exec x;
+    tuser u = { 0 };
+    trec ctx;
+
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK(moth_state_new(&s, &pv, 3, 1, NCPU, &A) == 0);
+
+    /* a counter goes on through a rerun; the program a host already holds
+       writes the same slot as the new one */
+    if ((a = compile_in(s, 0, first, __LINE__)) == 0)
+        return;
+    CHECK_EQ(moth_chunk_run(a, &x, &u, &r), 0);
+    for (cpu = 0; cpu < 3; cpu++)
+        CHECK_EQ(run_fn(a, 1, &ctx, cpu, &r), 0);
+    if ((b = compile_in(s, 0, again, __LINE__)) == 0)
+        return;
+    CHECK_EQ(moth_chunk_run(b, &x, &u, &r), 0);
+    CHECK_EQ(run_fn(b, 1, &ctx, 0, &r), 0);
+    CHECK_EQ(run_fn(b, 1, &ctx, 3, &r), 0);
+    CHECK_EQ(run_fn(a, 1, &ctx, 1, &r), 0);
+    CHECK_EQ(state_value(s, "n"), 3 + 20 + 1);
+    CHECK_EQ(state_value(s, "p"), 6);
+    CHECK_EQ(state_value(s, "h"), 2);       /* the second host.later */
+    moth_chunk_free(a, &A);
+    moth_chunk_free(b, &A);
+
+    /* a later chunk names them without declaring them */
+    CHECK_EQ(RUN_IN(s, "return n"), 24);
+    CHECK_EQ(RUN_IN(s, "n += 1\nreturn n"), 25);
+    CHECK_EQ(RUN_IN(s, "global n = 5\nreturn n"), 5);       /* kept, assigned */
+    CHECK_EQ(RUN_IN(s, "global n: u64 = n + 1\nreturn n"), 6);
+    CHECK_EQ(state_names(s), 3);
+    CHECK(moth_state_name(s, 0, &nm) == 0 && nm.len == 1 && nm.name[0] == 'n' && nm.space == 0 &&
+          !nm.percpu && nm.type == MOTH_T_U64 && nm.value == 6);
+    CHECK(moth_state_name(s, 2, &nm) == 0 && nm.len == 1 && nm.name[0] == 'p' && nm.percpu &&
+          nm.value == 6);
+
+    /* a name meets itself as another kind or type */
+    REFUSE_IN(s, "global n: s64", 1, 8, "another type");
+    REFUSE_IN(s, "global n = true", 1, 8, "another type");
+    REFUSE_IN(s, "percpu n: u64", 1, 8, "as a global");
+    REFUSE_IN(s, "global p: u64", 1, 8, "as a percpu value");
+    REFUSE_IN(s, "percpu p: s64", 1, 8, "another type");
+    REFUSE_IN(s, "global n: u64\nglobal n: u64", 2, 8, "twice");
+
+    /* a refused chunk leaves no name and takes no slot: one slot is left */
+    REFUSE_IN(s, "global z: u64\nreturn q", 2, 8, "no such name");
+    REFUSE_IN(s, "return z", 1, 8, "no such name");
+    CHECK_EQ(state_names(s), 3);
+    REFUSE_IN(s, "global y: u64\nglobal z: u64", 2, 8, "no more globals");
+    REFUSE_IN(s, "percpu q: u64", 1, 8, "no more percpu values");
+    CHECK_EQ(state_names(s), 3);
+
+    /* a top level that faults keeps what it stored, and its new names */
+    {
+        moth_chunk *c = compile_in(s, 0, "global f: u64 = 3\nlet z = 0\nf = 5 / z", __LINE__);
+
+        if (c != 0) {
+            CHECK(moth_chunk_run(c, &x, 0, &r) < 0);
+            moth_chunk_free(c, &A);
+        }
+    }
+    CHECK_EQ(RUN_IN(s, "return f"), 3);
+    REFUSE_IN(s, "global y: u64", 1, 8, "no more globals");
+    moth_state_free(s, &A);
+
+    /* a state of no percpu value has no table for one, and any CPU runs */
+    CHECK(moth_state_new(&s, &pv, 1, 0, 0, &A) == 0);
+    REFUSE_IN(s, "percpu q: u64", 1, 8, "no more percpu values");
+    if ((a = compile_in(s, 0, "global g: u64\nhost.later(1, fn(e) { g += 1 })", __LINE__)) != 0) {
+        CHECK_EQ(moth_chunk_run(a, &x, &u, &r), 0);
+        CHECK_EQ(run_fn(a, 1, &ctx, 1000, &r), 0);
+        CHECK_EQ(state_value(s, "g"), 1);
+        moth_chunk_free(a, &A);
+    }
+    moth_state_free(s, &A);
+
+    CHECK(moth_state_new(&s, &pv, 1, 1, 0, &A) != 0);   /* percpu values need a CPU */
+}
+
+static void test_spaces(void)
+{
+    moth_state *s;
+    moth_chunk *a;
+    moth_exec x;
+    tuser u = { 0 };
+    trec ctx;
+    uint64_t r;
+
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK(moth_state_new(&s, &pv, 5, 2, NCPU, &A) == 0);
+
+    /* one name in two spaces is two names, of any types */
+    CHECK_EQ(RUN_SP(s, 1, "global n: u64 = 5\npercpu p: u64\nreturn n"), 5);
+    CHECK_EQ(RUN_SP(s, 2, "global n: s64 = -1\nglobal p = true\nreturn n"), (uint64_t)-1);
+    CHECK_EQ(space_value(s, 1, "n"), 5);
+    CHECK_EQ(space_value(s, 2, "n"), (uint64_t)-1);
+    CHECK_EQ(space_value(s, 2, "p"), 1);
+    REFUSE_SP(s, 3, "return n", 1, 8, "no such name");
+
+    /* a function of space 1 writes space 1's */
+    if ((a = compile_in(s, 1, "host.later(1, fn(e) { n += 1; p += 1 })", __LINE__)) == 0)
+        return;
+    CHECK_EQ(moth_chunk_run(a, &x, &u, &r), 0);
+    CHECK_EQ(run_fn(a, 1, &ctx, 0, &r), 0);
+    CHECK_EQ(space_value(s, 1, "n"), 6);
+    CHECK_EQ(space_value(s, 1, "p"), 1);
+    CHECK_EQ(space_value(s, 2, "n"), (uint64_t)-1);
+
+    /* forgotten, the names are gone; declared again, they are new and start at 0.
+       The program still held writes the old slot, which no name has */
+    moth_state_forget(s, 1, &A);
+    moth_state_forget(s, 9, &A);
+    CHECK_EQ(state_names(s), 2);
+    CHECK_EQ(space_value(s, 1, "n"), 0xbad);
+    REFUSE_SP(s, 1, "return n", 1, 8, "no such name");
+    CHECK_EQ(RUN_SP(s, 1, "global n: u64\nreturn n"), 0);
+    CHECK_EQ(run_fn(a, 1, &ctx, 0, &r), 0);
+    CHECK_EQ(space_value(s, 1, "n"), 0);
+    CHECK_EQ(space_value(s, 2, "n"), (uint64_t)-1);
+    moth_chunk_free(a, &A);
+
+    /* a forgotten name's slot is not given to another */
+    CHECK_EQ(RUN_SP(s, 4, "global a: u64 = 1\nreturn a"), 1);
+    REFUSE_SP(s, 4, "global b: u64", 1, 8, "no more globals");
+    REFUSE_SP(s, 4, "percpu q: u64\npercpu w: u64", 2, 8, "no more percpu values");
+    moth_state_free(s, &A);
 }
 
 int main(void)
@@ -619,6 +866,8 @@ int main(void)
     test_globals();
     test_functions();
     test_swap_cas();
+    test_state();
+    test_spaces();
     test_refusals();
     test_limits();
     printf("lang: %d checks, %d failed\n", checks, fails);
