@@ -520,6 +520,118 @@ static void test_swap_cas(void)
     REFUSE("global g: u64\nswap(g, true)", 2, 9, "another type");
 }
 
+/* An array of any width, on one run's stack, read and written by index. */
+static void test_index(void)
+{
+    moth_lang_error e;
+    moth_chunk *c;
+    moth_exec x;
+    uint64_t r;
+
+    /* zeros where it is declared, and a constant index */
+    EVAL("let a: u64[4]\nreturn a[0] + a[3]", 0);
+    EVAL("let a: u64[4]\na[0] = 7\na[3] = 11\nreturn a[0] * 100 + a[3]", 711);
+    EVAL("let a: u64[4]\na[2] = 5\na[2] += 3\na[2] -= 1\nreturn a[2]", 7);
+    EVAL("let a: u64[4]\na[1] = 6\na[1] |= 9\nreturn a[1]", 15);
+    /* an index that is a value, and one worked out */
+    EVAL("let a: u64[4]\nlet i = 2\na[i] = 9\nreturn a[i]", 9);
+    EVAL("let a: u64[4]\nlet i = 1\na[i + 1] = 4\nreturn a[2]", 4);
+    EVAL("let a: u64[4]\nlet i = 0\nwhile i < 4 max 4 { a[i] = i * i; i += 1 }\nreturn a[3]", 9);
+    /* each width stores its own bytes, and a load widens as declared */
+    EVAL("let a: u8[4]\na[0] = 0x1ff\nreturn a[0]", 0xff);
+    EVAL("let a: u16[4]\na[0] = 0x1ffff\nreturn a[0]", 0xffff);
+    EVAL("let a: u32[4]\na[0] = 0x1ffffffff\nreturn a[0]", 0xffffffffull);
+    EVAL("let a: u64[2]\na[0] = 0 - 1\nreturn a[0]", (uint64_t)-1);
+    EVAL("let a: s8[4]\na[0] = 0x80\nreturn a[0]", (uint64_t)-128);
+    EVAL("let a: s16[4]\na[1] = 0xffff\nreturn a[1]", (uint64_t)-1);
+    EVAL("let a: s32[4]\na[2] = 0xffffffff\nreturn a[2]", (uint64_t)-1);
+    EVAL("let a: s8[4]\nlet i = 0\na[i] = 0 - 5\nreturn a[i]", (uint64_t)-5);
+    /* a signed element compares as one; an unsigned one does not */
+    EVAL("let a: s8[2]\na[0] = 0 - 1\nreturn a[0] < 0", 1);
+    EVAL("let a: u8[2]\na[0] = 0 - 1\nreturn a[0] < 0", 0);
+    /* its elements do not run into each other, whatever the width */
+    EVAL("let a: u8[8]\nlet i = 0\nwhile i < 8 max 8 { a[i] = i + 1; i += 1 }\n"
+         "return a[0] + a[7] * 10", 81);
+    EVAL("let a: u16[4]\na[0] = 0xffff\na[1] = 1\nreturn a[0] + a[1]", 0x10000);
+    EVAL("let a: u32[4]\na[3] = 0xffffffff\na[2] = 0\nreturn a[3]", 0xffffffffull);
+    /* a loop over one: a histogram, then its sum */
+    EVAL("let h: u64[4]\nlet s = 0\n"
+         "for v in 0..12 max 12 { h[v % 4] += v }\n"
+         "for i in 0..4 max 4 { s = s * 100 + h[i] }\nreturn s", 12*1000000 + 15*10000 + 18*100 + 21);
+    /* and one a host function fills, by index */
+    EVAL("let b: u8[16]\nlet n = host.cstr(0, b) else 0\nreturn b[0] * 1000 + b[1] + n", 47*1000 + 115 + 14);
+    /* two arrays, and one next to other lets */
+    EVAL("let x = 1\nlet a: u64[2]\nlet b: u8[8]\nlet y = 2\n"
+         "a[1] = 5\nb[7] = 9\nreturn x + y + a[1] + b[7] + a[0] + b[0]", 1+2+5+9);
+    /* the whole of the 256 bytes an array may take */
+    EVAL("let a: u64[32]\na[31] = 4\nreturn a[31]", 4);
+    EVAL("let a: s16[128]\na[127] = 0 - 2\nreturn a[127]", (uint64_t)-2);
+
+    /* an index past the end ends the run */
+    c = compile("let a: u64[4]\nlet i = 4\nreturn a[i]", &e);
+    CHECK(c != 0);
+    if (c != 0) {
+        CHECK(moth_chunk_run(c, &x, 0, &r) < 0);
+        CHECK_EQ(moth_lang_fault_of(&x), MOTH_LANG_RANGE);
+        release(c);
+    }
+    c = compile("let a: u64[4]\nlet i = 0 - 1\nreturn a[i]", &e);
+    CHECK(c != 0);
+    if (c != 0) {
+        CHECK(moth_chunk_run(c, &x, 0, &r) < 0);
+        CHECK_EQ(moth_lang_fault_of(&x), MOTH_LANG_RANGE);     /* read as unsigned */
+        release(c);
+    }
+    c = compile("let a: u64[4]\nlet i = 3\na[i] = 1\nreturn a[3]", &e);
+    CHECK(c != 0);
+    if (c != 0) {
+        CHECK_EQ(moth_chunk_run(c, &x, 0, &r), 0);
+        CHECK_EQ(moth_lang_fault_of(&x), MOTH_LANG_NONE);
+        release(c);
+    }
+
+    /* what a loop's body takes is one copy's: the copies share the bytes,
+       and a name of one is out of scope in the next, so nothing carries */
+    EVAL("let s = 0\nfor i in 0..64 max 64 { let y: u64[8]\ny[7] = i\ns += y[7] }\nreturn s", 2016);
+    EVAL("let keep: u64[4]\nkeep[0] = 11\nkeep[3] = 22\nlet s = 0\n"
+         "for i in 0..16 max 16 { let y: u64[8]\nlet j = 0\n"
+         "while j < 8 max 8 { y[j] = 99; j += 1 }\ns += y[0] }\n"
+         "return keep[0] * 1000 + keep[3] * 10 + s / 99", 11*1000 + 220 + 16);
+    EVAL("let s = 0\nfor i in 0..8 max 8 { let y: u64[4]\ns += y[0] + y[3]\ny[0] = 5 }\nreturn s", 0);
+    EVAL("let s = 0\nwhile s < 40 max 8 { let b: u8[64]\nb[63] = 5\ns += b[63] }\nreturn s", 40);
+    /* a function's own array, inlined into a loop whose body has one too:
+       three arrays at once, and none of them the others' bytes */
+    EVAL("let keep: u64[4]\nkeep[0] = 7\nkeep[3] = 9\n"
+         "fn weigh(v: u64) -> u64 { let t: u64[4]\nt[0] = v\nt[1] = v * 2\n"
+         "t[3] = t[0] + t[1]\nreturn t[3] }\n"
+         "let s = 0\nfor i in 1..9 max 8 { let local: u64[4]\nlocal[2] = weigh(i)\n"
+         "s += local[2] + local[0] }\nreturn s * 100 + keep[0] * 10 + keep[3]", 108*100 + 79);
+
+    /* and the loop's own count is not the body's to reuse */
+    EVAL("let a: u64[16]\nlet n = 16\nlet i = 0\n"
+         "while i < n max 16 { let t: u64[8]\nt[0] = i\na[i] = t[0] * 2\ni += 1 }\n"
+         "return a[0] + a[15] + i", 0 + 30 + 16);
+
+    /* a constant index past the end is refused instead */
+    REFUSE("let a: u64[4]\nreturn a[4]", 2, 9, "outside the array");
+    REFUSE("let a: u64[4]\na[9] = 1", 2, 2, "outside the array");
+    REFUSE("let a: u64[4]\nreturn a[0 - 1]", 2, 9, "outside the array");
+    /* what is indexed, and with what */
+    REFUSE("let x = 1\nreturn x[0]", 2, 9, "an array of a let is indexed");
+    REFUSE("global g: u64\nreturn g[0]", 2, 9, "an array of a let is indexed");
+    REFUSE("let a: u64[4]\nreturn a[true]", 2, 9, "an index is an integer");
+    REFUSE("let a: u64[4]\nlet b: u64[4]\nreturn a[b]", 3, 10, "an array is indexed");
+    REFUSE("let a: u64[4]\na[0] = true", 2, 6, "an array holds integers");
+    /* 256 bytes of elements, whatever the width */
+    REFUSE("let a: u64[33]", 1, 12, "no more than 256 bytes");
+    REFUSE("let a: u16[129]", 1, 12, "no more than 256 bytes");
+    REFUSE("let a: u64[32]\nlet b: u64[32]\nlet c = 1", 3, 5, "512-byte stack");
+    /* a string and a host function are a u8 array's */
+    REFUSE("let a: u64[4]\nreturn a == \"hi\"", 2, 13, "an array of u8");
+    REFUSE("let a: u16[4]\nreturn starts(a, \"hi\")", 2, 18, "an array of u8");
+    REFUSE("let a: u32[4]\nlet n = host.cstr(0, a) else 0", 2, 22, "an array of u8");
+}
+
 /* A loop, unrolled: `max` bounds it, `else` catches the bound. */
 static void test_loop(void)
 {
@@ -623,7 +735,7 @@ static void test_loop(void)
     REFUSE("for i in 0..4 max 4 { }\nreturn i", 2, 8, "no such name");
     /* a range of integers */
     REFUSE("for i in true..4 max 4 { }", 1, 1, "between two integers");
-    REFUSE("let b: u8[4]\nfor i in 0..b max 4 { }", 2, 13, "an array is compared");
+    REFUSE("let b: u8[4]\nfor i in 0..b max 4 { }", 2, 13, "an array is indexed");
     REFUSE("while 1 max 4 { }", 1, 7, "a condition is a bool");
 }
 
@@ -1296,18 +1408,16 @@ static void test_u8_array(void)
 
     REFUSE("let b: u8[8] = 1", 1, 14, "starts as zeros");
     REFUSE("global b: u8[8]", 1, 16, "lives in a let");
-    REFUSE("let b: u8[0]", 1, 11, "N from 1 to 256");
-    REFUSE("let b: u8[257]", 1, 11, "N from 1 to 256");
+    REFUSE("let b: u8[0]", 1, 11, "no more than 256 bytes");
+    REFUSE("let b: u8[257]", 1, 11, "no more than 256 bytes");
     REFUSE("let a: u8[256]\nlet b: u8[256]\nlet c = 1", 3, 5, "512-byte stack");
     REFUSE("let b: u8[4]\nreturn b == \"hello\"", 2, 13, "longer than the array");
-    REFUSE("let b: u8[4]\nreturn b", 2, 8, "an array is compared");
+    REFUSE("let b: u8[4]\nreturn b", 2, 8, "an array is indexed");
     REFUSE("let x = 1\nreturn x == \"a\"", 2, 8, "compared with a u8 array by name");
     REFUSE("let b: u8[4]\nreturn starts(b)", 2, 8, "starts takes a u8 array and a string");
-    REFUSE("let b: u8[4]\nlet c: u8[4]\nreturn b == c", 3, 8, "an array is compared");
+    REFUSE("let b: u8[4]\nlet c: u8[4]\nreturn b == c", 3, 8, "an array is indexed");
     REFUSE("let n = host.cstr(0, 5) else 0", 1, 22, "a u8 array by name goes here");
     REFUSE("let b: u8[4]\nlet n = host.two(b, b, 1) else 0", 2, 9, "at most 4 registers");
-    REFUSE("let b: u32[4]", 1, 8, "of other widths, not yet");
-    REFUSE("let b: s8[4]", 1, 8, "of other widths, not yet");
     REFUSE("let x: u8 = 1", 1, 8, "widths at a store");
     REFUSE("let b: u8[8]\nhost.idle(fn() { return starts(b, \"a\") })", 2, 32, "capture is not built");
 }
@@ -1324,6 +1434,7 @@ int main(void)
     test_swap_cas();
     test_else();
     test_u8_array();
+    test_index();
     test_named_fn();
     test_loop();
     test_state();

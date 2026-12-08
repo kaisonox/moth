@@ -14,6 +14,8 @@ typedef struct gen_local {
     uint8_t type;
     int slot;                   /* below r10; an array runs up from it. 0 when konst */
     uint32_t count;             /* an array's N */
+    uint8_t elem;               /* its element, in bytes */
+    uint8_t esign;              /* and whether a load of one extends its sign */
     uint8_t fixed;              /* a loop's own name: read, never assigned */
     uint8_t konst;              /* this copy of an unrolled loop knows it: `k` */
     int64_t k;

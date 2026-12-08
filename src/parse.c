@@ -83,29 +83,39 @@ static int parse_is_width(const lang_token *t)
 
 /* `w[N]`, the name of the width read: an array of N, N > 0, of at most 256
    bytes. Only u8 is built. */
-__attribute__((noinline)) static int parse_array(lang_parser *ps, const lang_token *name, uint8_t *type,
-                                                 uint64_t *size)
+/* `w[N]`: N elements of a width, at most 256 bytes of them. */
+__attribute__((noinline)) static int parse_array(lang_parser *ps, const lang_token *name, lang_node *n)
 {
-    if (!lang_eq(name->s, name->len, "u8")) {
-        lang_fail(ps->e, name->line, name->col, "an array of u8 is built; of other widths, not yet", 0, 0);
-        return -1;
-    }
+    static const struct { const char *s; uint8_t elem, sg; } w[] = {
+        { "u8", 1, 0 }, { "u16", 2, 0 }, { "u32", 4, 0 }, { "u64", 8, 0 },
+        { "s8", 1, 1 }, { "s16", 2, 1 }, { "s32", 4, 1 }, { "s64", 8, 1 },
+    };
+    unsigned i;
+
+    for (i = 0; i < sizeof(w) / sizeof(w[0]); i++)
+        if (lang_eq(name->s, name->len, w[i].s)) {
+            n->elem = w[i].elem;
+            n->esign = w[i].sg;
+            break;
+        }
     if (parse_next(ps) != 0)
         return -1;
-    if (PS_TOK(ps).t != T_INT || PS_TOK(ps).ival == 0 || PS_TOK(ps).ival > LANG_MAX_BYTES) {
-        parse_fail(ps, "u8[N], N from 1 to 256");
+    if (PS_TOK(ps).t != T_INT || PS_TOK(ps).ival == 0 ||
+        PS_TOK(ps).ival * n->elem > LANG_MAX_BYTES) {
+        parse_fail(ps, "w[N], N at least 1 and no more than 256 bytes of them");
         return -1;
     }
-    *size = PS_TOK(ps).ival;
-    *type = MOTH_T_U8_ARRAY;
+    n->ival = PS_TOK(ps).ival;
+    n->type = MOTH_T_U8_ARRAY;          /* an array; `elem` says of what */
     if (parse_next(ps) != 0)
         return -1;
-    return parse_expect(ps, T_RBRACK, "] after u8[N");
+    return parse_expect(ps, T_RBRACK, "] after w[N");
 }
 
 /* A type; `size` takes an array's N. */
-__attribute__((noinline)) static int parse_type(lang_parser *ps, uint8_t *type, uint64_t *size)
+__attribute__((noinline)) static int parse_type(lang_parser *ps, lang_node *n)
 {
+    uint8_t *type = &n->type;
     lang_token t = PS_TOK(ps);
 
     if (t.t != T_NAME) {
@@ -116,7 +126,7 @@ __attribute__((noinline)) static int parse_type(lang_parser *ps, uint8_t *type, 
         if (parse_next(ps) != 0)
             return -1;
         if (PS_TOK(ps).t == T_LBRACK)
-            return parse_array(ps, &t, type, size);
+            return parse_array(ps, &t, n);
         if (lang_eq(t.s, t.len, "u64"))
             *type = MOTH_T_U64;
         else if (lang_eq(t.s, t.len, "s64"))
@@ -194,7 +204,7 @@ __attribute__((noinline)) static lang_node *parse_fn(lang_parser *ps, int named)
         if (PS_TOK(ps).t == T_COLON) {
             if (!named)
                 return parse_fail(ps, "a parameter's type is not built: it comes from the library function");
-            if (parse_next(ps) != 0 || parse_type(ps, &p->type, &p->ival) != 0)
+            if (parse_next(ps) != 0 || parse_type(ps, p) != 0)
                 return 0;
             if (p->type == MOTH_T_U8_ARRAY)
                 return parse_fail(ps, "a parameter is one word: an array goes to a host function");
@@ -213,7 +223,7 @@ __attribute__((noinline)) static lang_node *parse_fn(lang_parser *ps, int named)
     if (PS_TOK(ps).t == T_ARROW) {
         if (!named)
             return parse_fail(ps, "a result type is not built");
-        if (parse_next(ps) != 0 || parse_type(ps, &fn->type, &fn->ival) != 0)
+        if (parse_next(ps) != 0 || parse_type(ps, fn) != 0)
             return 0;
         if (fn->type == MOTH_T_U8_ARRAY)
             return parse_fail(ps, "a function answers one word");
@@ -370,7 +380,17 @@ static lang_node *parse_postfix(lang_parser *ps)
                 return 0;
             n = call;
         } else if (t == T_LBRACK) {
-            return parse_fail(ps, "indexing is not built");
+            lang_node *ix = parse_node(ps, N_INDEX, PS_POS(ps)), *e;
+
+            if (ix == 0 || parse_next(ps) != 0 || (e = parse_expr(ps)) == 0)
+                return 0;
+            if (parse_expect(ps, T_RBRACK, "] after an index") != 0)
+                return 0;
+            ix->a = n;
+            ix->b = e;
+            if (parse_over(ps, ix, e, n) == 0)
+                return 0;
+            n = ix;
         } else if (t == T_ELSE) {
             if (n->kind != N_CALL)
                 return parse_fail(ps, "else follows a call");
@@ -519,7 +539,7 @@ __attribute__((noinline)) static lang_node *parse_decl(lang_parser *ps, lang_kin
     if (parse_next(ps) != 0)
         return 0;
     if (PS_TOK(ps).t == T_COLON) {
-        if (parse_next(ps) != 0 || parse_type(ps, &n->type, &n->ival) != 0)
+        if (parse_next(ps) != 0 || parse_type(ps, n) != 0)
             return 0;
     }
     if (n->type == MOTH_T_U8_ARRAY && kind != N_LET)

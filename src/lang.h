@@ -80,7 +80,7 @@ uint32_t lex_string(const lang_token *t, uint8_t *out);
 typedef enum lang_kind {
     N_INT, N_BOOL, N_STRING, N_NAME, N_UNARY, N_BINARY, N_CALL, N_DOT, N_FN,
     N_LET, N_GLOBAL, N_PERCPU, N_ASSIGN, N_IF, N_RETURN, N_EXPR, N_BLOCK,
-    N_FOR, N_WHILE, N_BREAK, N_CONTINUE,
+    N_FOR, N_WHILE, N_BREAK, N_CONTINUE, N_INDEX,
 } lang_kind;
 
 typedef struct lang_node {
@@ -89,6 +89,8 @@ typedef struct lang_node {
     uint8_t type;               /* a declared type, moth_type */
     uint8_t arrow;              /* N_FN: `=> expr` rather than a block */
     uint8_t depth;              /* of an expression's tree, which code generation recurses */
+    uint8_t elem;               /* an array's element, in bytes */
+    uint8_t esign;              /* and whether a load of one extends its sign */
     uint32_t line, col;
     uint64_t ival;
     const char *name;

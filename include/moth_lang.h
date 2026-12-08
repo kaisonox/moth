@@ -162,6 +162,7 @@ void moth_chunk_free(moth_chunk *c, const moth_alloc *a);
 typedef enum moth_lang_fault {
     MOTH_LANG_NONE = 0,
     MOTH_LANG_DIV0,             /* `x / 0`, `x % 0` */
+    MOTH_LANG_RANGE,            /* `a[i]` with i past the array's last element */
 } moth_lang_fault;
 
 moth_lang_fault moth_lang_fault_of(const moth_exec *x);

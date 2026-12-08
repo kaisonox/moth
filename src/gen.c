@@ -879,6 +879,8 @@ static int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
             args[nargs].type = MOTH_T_U64;
             nargs++;
             args[nargs].is_const = 1;
+            if (bl->elem != 1)
+                return gen_fail_start(g, arg, "a host function takes an array of u8");
             args[nargs].k = bl->count;
             args[nargs].type = MOTH_T_U64;
             args[nargs].reg = GEN_NOREG;
@@ -954,7 +956,7 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
         return gen_fail(g, n, "the context is not a value: read one of its fields");
     if ((l = gen_local_find(c, n->name, n->nlen)) != 0) {
         if (gen_array_width(l->type) != 0)
-            return gen_fail(g, n, "an array is compared with a string, or passed to starts or a host function");
+            return gen_fail(g, n, "an array is indexed, compared with a string, or passed to a host function");
         if (l->konst) {
             v->is_const = 1;
             v->k = l->k;
@@ -1060,6 +1062,85 @@ static int gen_is_compare(int op)
     return op == T_EQ || op == T_NE || op == T_LT || op == T_LE || op == T_GT || op == T_GE;
 }
 
+static uint8_t gen_size_of(uint8_t elem)
+{
+    return elem == 8 ? ISA_DW : elem == 4 ? ISA_W : elem == 2 ? ISA_H : ISA_B;
+}
+
+/* The load an element needs: a narrow signed one extends its sign. */
+static uint8_t gen_elem_load(const gen_local *l)
+{
+    return (uint8_t)(ISA_LDX | (l->esign && l->elem < 8 ? ISA_MEMSX : ISA_MEM) | gen_size_of(l->elem));
+}
+
+/* Where `a[i]` is: `*reg` a register holding its address, or -1 and `*off`
+   an offset off the frame when the index is a constant. An index that is not
+   ends the run with MOTH_LANG_RANGE when it is past the last element; it is
+   read as unsigned, so a negative one is past it too. */
+__attribute__((noinline)) static int gen_index_at(gen_comp *g, gen_code *c, const lang_node *n,
+                                                  const gen_local **out, int *reg, int *off)
+{
+    const lang_node *an = n->a;
+    const gen_local *l;
+    gen_val iv;
+    int r;
+
+    if (an->kind != N_NAME || (l = gen_local_find(c, an->name, an->nlen)) == 0 ||
+        gen_array_width(l->type) == 0)
+        return gen_fail_plain(g, n, "an array of a let is indexed, by name: a let a: w[N]");
+    *out = l;
+    if (gen_expr(g, c, n->b, &iv) != 0)
+        return -1;
+    if (!gen_is_int(iv.type))
+        return gen_fail_plain(g, n, "an index is an integer");
+    if (iv.is_const) {
+        if (iv.k < 0 || (uint64_t)iv.k >= l->count)
+            return gen_fail_plain(g, n, "an index outside the array");
+        *reg = -1;
+        *off = l->slot + (int)(iv.k * (int64_t)l->elem);
+        return 0;
+    }
+    if (gen_inreg(g, c, &iv, n) != 0)
+        return -1;
+    if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_K | ISA_JLT, iv.reg, 0, 2, (int32_t)l->count)) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 1, 0, 0, MOTH_LANG_RANGE)) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, 0, 0, LANG_H_FAULT)) != 0)
+        return -1;
+    if ((r = gen_reg(g, c, n)) < 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, r, iv.reg, 0, 0)) != 0)
+        return -1;
+    if (l->elem > 1 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MUL, r, 0, 0, l->elem)) != 0)
+        return -1;
+    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_ADD, r, GEN_FP, 0, 0)) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_ADD, r, 0, 0, l->slot)) != 0)
+        return -1;
+    gen_free(c, &iv);
+    *reg = r;
+    *off = 0;
+    return 0;
+}
+
+/* `a[i]`: the element, widened as its width is declared. */
+__attribute__((noinline)) static int gen_index(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+{
+    const gen_local *l;
+    int reg, off, dst;
+
+    if (gen_index_at(g, c, n, &l, &reg, &off) != 0)
+        return -1;
+    if (reg >= 0) {
+        dst = reg;                      /* the address is done with: its register holds the value */
+    } else if ((dst = gen_reg(g, c, n)) < 0) {
+        return -1;
+    }
+    if (gen_emit(g, c, GEN_INSN(gen_elem_load(l), dst, reg < 0 ? GEN_FP : reg, off, 0)) != 0)
+        return -1;
+    v->is_const = 0;
+    v->reg = dst;
+    v->type = l->esign ? MOTH_T_S64 : MOTH_T_U64;
+    return 0;
+}
+
 /* A divisor that is 0 ends the run with MOTH_LANG_DIV0. */
 static int gen_div_check(gen_comp *g, gen_code *c, int reg)
 {
@@ -1151,6 +1232,8 @@ static int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
         return gen_name(g, c, n, v);
     case N_STRING:
         return gen_fail_plain(g, n, "a string is compared with a u8 array, b == \"…\", or passed to starts");
+    case N_INDEX:
+        return gen_index(g, c, n, v);
     case N_DOT: {
         const moth_field *f = 0;
         uint32_t i;
@@ -1235,6 +1318,8 @@ __attribute__((noinline)) static int gen_string_test(gen_comp *g, gen_code *c, c
     gen_label *miss = l;
     int rv, rk;
 
+    if (b->elem != 1)
+        return gen_fail_plain(g, str, "a string is compared with an array of u8");
     if (str->nlen > b->count)
         return gen_fail_plain(g, str, "a string longer than the array it is compared with");
     if (whole && m < b->count)
@@ -1468,6 +1553,44 @@ __attribute__((noinline)) static int gen_assign_percpu(gen_comp *g, gen_code *c,
     return 0;
 }
 
+/* `a[i] = e`, and `a[i] += e` and the rest: the element's address is worked
+   out once, so what the index does happens once. */
+__attribute__((noinline)) static int gen_assign_index(gen_comp *g, gen_code *c, const lang_node *n)
+{
+    const gen_local *l;
+    gen_val v;
+    int reg, off, base, t;
+    uint8_t code;
+
+    if (gen_index_at(g, c, n->a, &l, &reg, &off) != 0)
+        return -1;
+    base = reg < 0 ? GEN_FP : reg;
+    if (gen_expr(g, c, n->b, &v) != 0)
+        return -1;
+    if (!gen_is_int(v.type))
+        return gen_fail_plain(g, n, "an array holds integers");
+    if (n->op != T_ASSIGN) {
+        if ((t = gen_reg(g, c, n)) < 0 ||
+            gen_emit(g, c, GEN_INSN(gen_elem_load(l), t, base, off, 0)) != 0 ||
+            gen_inreg(g, c, &v, n) != 0)
+            return -1;
+        code = n->op == T_ADDEQ ? ISA_ADD : n->op == T_SUBEQ ? ISA_SUB :
+               n->op == T_OREQ ? ISA_OR : n->op == T_ANDEQ ? ISA_AND : ISA_XOR;
+        if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | code, t, v.reg, 0, 0)) != 0)
+            return -1;
+        gen_free(c, &v);
+        v.is_const = 0;
+        v.reg = t;
+    }
+    if (gen_inreg(g, c, &v, n) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | gen_size_of(l->elem), base, v.reg, off, 0)) != 0)
+        return -1;
+    gen_free(c, &v);
+    if (reg >= 0)
+        c->busy &= (uint16_t)~(1u << reg);
+    return 0;
+}
+
 __attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const lang_node *n)
 {
     const lang_node *lv = n->a;
@@ -1478,6 +1601,8 @@ __attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const 
 
     if (lv->kind == N_DOT && gen_is_ctx(c, lv->a))
         return gen_fail(g, lv, "the context is read only");
+    if (lv->kind == N_INDEX)
+        return gen_assign_index(g, c, n);
     if (lv->kind != N_NAME)
         return gen_fail_plain(g, lv, "only a name is assigned to");
     if (gen_is_ctx(c, lv))
@@ -1568,7 +1693,7 @@ __attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const 
    zeroed: a slot given back by a call may hold what was spilled there. */
 static int gen_let_array(gen_comp *g, gen_code *c, const lang_node *n)
 {
-    uint32_t size = ((uint32_t)n->ival * gen_array_width(n->type) + 7u) & ~7u, i;
+    uint32_t size = ((uint32_t)n->ival * n->elem + 7u) & ~7u, i;
     gen_local *l;
 
     if (c->frame + size > MOTH_STACK)
@@ -1580,6 +1705,8 @@ static int gen_let_array(gen_comp *g, gen_code *c, const lang_node *n)
     l->nlen = n->nlen;
     l->type = n->type;
     l->count = (uint32_t)n->ival;
+    l->elem = n->elem;
+    l->esign = n->esign;
     l->slot = -(int)c->frame;
     for (i = 0; i < size; i += 8)
         if (gen_emit(g, c, GEN_INSN(ISA_ST | ISA_MEM | ISA_DW, GEN_FP, 0, l->slot + (int)i, 0)) != 0)
@@ -1810,7 +1937,7 @@ __attribute__((noinline)) static int gen_loop(gen_comp *g, gen_code *c, const la
     const lang_node *body = n->b, *els = n->c;
     gen_local *scope = c->locals, var;
     gen_label *out, *nxt, *brk = c->brk, *cont = c->cont;
-    uint32_t frame = c->frame, start = c->n, per = 0;
+    uint32_t frame = c->frame, inner, start = c->n, per = 0;
     uint64_t trips = n->ival, i;
     int ivar = 0, ilim = 0, konst = 0, test = 1, cut = 1, r;
     gen_val a, b;
@@ -1860,6 +1987,10 @@ __attribute__((noinline)) static int gen_loop(gen_comp *g, gen_code *c, const la
     if ((out = gen_label_new(g)) == 0 || (nxt = gen_label_new(g)) == 0)
         return -1;
 
+    /* What the body takes is one copy's, not every copy's: a name of one is
+       out of scope in the next, so they share the bytes. Without this a
+       `let` of an array in a loop would cost its size times the `max`. */
+    inner = c->frame;
     for (i = 0; i < trips; i++) {
         if (n->kind == N_WHILE) {
             if (gen_branch(g, c, n->a, 0, out) != 0)       /* false: out of the loop */
@@ -1897,6 +2028,7 @@ __attribute__((noinline)) static int gen_loop(gen_comp *g, gen_code *c, const la
         if (gen_block(g, c, body) != 0)
             return -1;
         c->locals = scope;
+        c->frame = inner;
         gen_place(c, nxt);
         if (n->kind == N_FOR && !konst) {
             if ((r = gen_reg(g, c, n)) < 0 ||

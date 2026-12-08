@@ -242,7 +242,7 @@ host reports, per function or per table.
 | `u8` … `s32` | a width at a store. A load widens, signed or not as declared |
 | `bool` | `true`, `false`. `if n` is refused; `if n != 0` is not |
 | `handle` | what a host function answers to name what it made. Compared with `==`; nothing else is done to it in the language |
-| `w[N]` | an array of N elements of width `w`, at most 256 bytes: `let b: u8[N]`, on one run's stack, zeros until a host function fills it. Only `u8` is built. `b == "s"` holds when `b` is `s` and then a 0, or `s` fills `b`; `starts(b, "s")` when `b` begins with `s`. A string longer than N is refused. It has no length of its own: the host function that fills it answers how many |
+| `w[N]` | an array of N elements of width `w`, at most 256 bytes of them: `let a: u64[8]`, on one run's stack, zeros where it is declared. `a[i]` reads one and `a[i] = e` writes one, with `+=` and the rest; a store keeps the low bits of `w` and a load widens, signed as `w` is, so `s8[N]` holds −128 and reads it back. An index is an integer, and reading one the array does not hold ends the run. It has no length of its own in the language: a `for` over it says the bound. A `u8[N]` is the one a string and a host function take: `b == "s"` holds when `b` is `s` and then a 0, or `s` fills `b`; `starts(b, "s")` when `b` begins with `s`. A string longer than N is refused |
 | `[a, b, c]` | an array whose length is a constant. `for x in` it, or index it |
 
 `u8(e)` … `s64(e)` convert: keep the low bits of the width, then extend, with
@@ -256,7 +256,7 @@ Signedness follows C: a comparison or a shift is unsigned when either side is.
 | Operation | Answers |
 |---|---|
 | `x / 0`, `x % 0` | a fault: the run ends, and the host is told `div0`. The ISA's 0 is not used, because 0 would be an answer |
-| `b[i]` with `i ≥ len(b)` | a fault, `range` |
+| `a[i]` with `i` past the last element | a fault, `range`. The index is read as unsigned, so a negative one is past it too. A constant one is refused where it is written instead |
 | overflow | wraps |
 | a shift by 64 or more | masked to 63 |
 
@@ -422,7 +422,7 @@ hash table.
 |---|---|
 | a bounded loop instruction against unrolling | unrolling is built; whether an instruction is worth it is the size of real chunks' loops against `MOTH_MAX_INSNS`, now that they can be written |
 | per-thread storage | a host that names a thread, and a key it gives the language |
-| an array of a width other than `u8`, past 256 bytes, indexed, built from others, or outside a `let` | a chunk that needs it, against the 512-byte stack |
+| an array past 256 bytes, built from others, walked by `for x in`, or outside a `let` | a chunk that needs it, against the 512-byte stack. Every width is built, and indexing: a constant index is an offset and costs nothing, while one that is not costs 8 instructions — the test, the fault it jumps over, and working the address out — and 256 bytes is a third of the stack |
 | whether `x / 0` is worth an instruction on every division | the count of divisions by something not a constant in real chunks |
 | a percpu value read in a function | a use that needs this CPU's partial sum, and not the total |
 | a section that changes several globals as one, `atomic { … }` | an invariant over two globals a chunk cannot keep with `cas`. It would be a try-lock, a few instructions long, with no call inside, and a CPU that does not get it counted |
