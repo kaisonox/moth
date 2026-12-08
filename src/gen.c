@@ -648,6 +648,7 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
 {
     gen_local *l;
     gen_global *gl;
+    gen_percpu *pc;
     const moth_const *k;
 
     if (gen_is_ctx(c, n))
@@ -661,9 +662,17 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
     }
     if (c->outer != 0 && gen_local_find(c->outer, n->name, n->nlen) != 0)
         return gen_fail(g, n, "a function cannot read a let of the code around it: a capture is not built");
-    if (gen_percpu_find(g, n->name, n->nlen) != 0)
-        return gen_fail(g, n, "a percpu value is added to here and read summed by the host; "
-                              "reading it in code is not built");
+    if ((pc = gen_percpu_find(g, n->name, n->nlen)) != 0) {
+        gen_val slot;
+
+        if (c->in_fn)
+            return gen_fail(g, n, "a percpu value is read summed at top level; "
+                                  "reading one in a function is not built");
+        slot.is_const = 1;
+        slot.k = pc->idx;
+        slot.type = MOTH_T_U64;
+        return gen_call_helper(g, c, LANG_H_SUM, &slot, 1, pc->type, v, n);
+    }
     if ((gl = gen_global_find(g, n->name, n->nlen)) != 0) {
         if (gen_touch_global(g, c, gl, 0, n) != 0)
             return -1;

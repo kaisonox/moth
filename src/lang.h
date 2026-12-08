@@ -122,6 +122,7 @@ int lang_same(const char *a, const char *b, uint32_t n);    /* memcmp(a, b, n) =
 /* ---- the language's own helpers ------------------------------------------- */
 
 #define LANG_H_FAULT    (MOTH_LANG_HELPERS + 1)     /* r1: a moth_lang_fault */
+#define LANG_H_SUM      (MOTH_LANG_HELPERS + 2)     /* r1: a percpu slot; r0: its sum */
 #define LANG_FAULT_TAG  0x6d6f7468ull               /* "moth", the top half of fault_addr */
 
 #endif

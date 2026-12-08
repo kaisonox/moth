@@ -219,8 +219,10 @@ CPU's alone only while the run holds that CPU: a host runs a function that
 writes one with the CPU held, and names the CPU. A CPU past the copies the
 host asked for ends the run before its first instruction.
 
-At top level, `x` reads a percpu value summed over every CPU, and `return
-m` answers a percpu table merged. `for k, v in m` walks a table at top
+At top level, `x` reads a percpu value summed over every CPU: each copy
+read whole, one after another, while functions may still be adding. The sum
+is a moment's, as a host's own read is; it costs a run as many steps as the
+state has CPUs. `return m` answers a percpu table merged. `for k, v in m` walks a table at top
 level, bounded by its `max`.
 
 A key is a tuple of integers, `bool` and `bytes[N]` with N ≤ 64, at most 128

@@ -401,6 +401,9 @@ static void test_functions(void)
     CHECK_EQ(run_fn(c, 3, &ctx, 0, &r), 0);
     CHECK_EQ(r, 0);
     CHECK_EQ(run_fn(c, 4, 0, 0, &r), 0);
+    /* a later chunk reads them summed over every CPU, in an expression */
+    EVAL("return n * 100 + s", NCPU * 100 + 10 + 11 + 12 + 13);
+    EVAL("let a = 1\nreturn a + (low + host.add3(n, s, 1))", 1 + 1 + NCPU + 46 + 1);
     release(c);
 }
 
@@ -477,7 +480,8 @@ static void test_refusals(void)
     REFUSE("let x = 1\nx + 1\nreturn 1", 2, 1, "nothing uses");
     REFUSE("return 1\nreturn true", 2, 1, "another type");
     REFUSE("percpu n: u64\nn += 1", 2, 1, "inside a function");
-    REFUSE("percpu n: u64\nreturn n", 2, 8, "not built");
+    EVAL("percpu n: u64\nreturn n", 0);                    /* summed at top level */
+    REFUSE("percpu n: u64\nhost.idle(fn() { let x = n })", 2, 26, "in a function");
     REFUSE("percpu n: u64\nhost.idle(fn() { n = 1 })", 2, 18, "only adds");
     REFUSE("percpu n: bool", 1, 15, "u64 or an s64");
     REFUSE("percpu n: u64 = 3", 1, 15, "starts at 0");
@@ -755,6 +759,7 @@ static void test_state(void)
 
     /* a later chunk names them without declaring them */
     CHECK_EQ(RUN_IN(s, "return n"), 24);
+    CHECK_EQ(RUN_IN(s, "return p"), 6);     /* the copies of four CPUs */
     CHECK_EQ(RUN_IN(s, "n += 1\nreturn n"), 25);
     CHECK_EQ(RUN_IN(s, "global n = 5\nreturn n"), 5);       /* kept, assigned */
     CHECK_EQ(RUN_IN(s, "global n: u64 = n + 1\nreturn n"), 6);

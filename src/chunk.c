@@ -58,8 +58,30 @@ static uint64_t chunk_fault(moth_exec *x, uint64_t code, uint64_t a2, uint64_t a
     return 0;
 }
 
+/* Every CPU's copy of a percpu slot, each read whole, while functions may
+   still be adding to them. */
+static uint64_t chunk_sum(moth_exec *x, uint64_t slot, uint64_t a2, uint64_t a3,
+                          uint64_t a4, uint64_t a5)
+{
+    const moth_env *env = x->prog->env;
+    const moth_map *m;
+    uint64_t v = 0;
+    uint32_t cpu;
+
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    if (env->nmaps <= GEN_MAP_PERCPU || slot >= env->maps[GEN_MAP_PERCPU]->value_size / 8) {
+        x->fault = MOTH_FAULT_HELPER;
+        return 0;
+    }
+    m = env->maps[GEN_MAP_PERCPU];
+    for (cpu = 0; cpu < m->ncpu; cpu++)
+        v += __atomic_load_n((const uint64_t *)moth_map_value(m, cpu, 0) + slot, __ATOMIC_RELAXED);
+    return v;
+}
+
 static const moth_helper chunk_lang_helpers[] = {
     { LANG_H_FAULT, 1, chunk_fault, "fault" },
+    { LANG_H_SUM, 1, chunk_sum, "sum" },        /* its cost is the state's CPUs */
 };
 #define CHUNK_NLANG (sizeof(chunk_lang_helpers) / sizeof(chunk_lang_helpers[0]))
 
@@ -101,8 +123,11 @@ int moth_state_new(moth_state **out, const moth_provider *pv, uint32_t nglobals,
     s->nhelpers = (uint32_t)CHUNK_NLANG + pv->nhelpers;
     if ((s->helpers = a->alloc(a->ud, s->nhelpers * sizeof(*s->helpers))) == 0)
         goto fail;
-    for (i = 0; i < CHUNK_NLANG; i++)
+    for (i = 0; i < CHUNK_NLANG; i++) {
         s->helpers[i] = chunk_lang_helpers[i];
+        if (s->helpers[i].id == LANG_H_SUM && ncpu > 1)
+            s->helpers[i].cost = ncpu;
+    }
     for (i = 0; i < pv->nhelpers; i++)
         s->helpers[CHUNK_NLANG + i] = pv->helpers[i];
     if (nglobals + npercpu != 0 &&
