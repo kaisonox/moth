@@ -127,7 +127,7 @@ taken reads a global.
 | comment | `//` to the end of the line, `/* */` not nested |
 | a statement ends | at a newline or `;`. Inside `( )` and `[ ]`, and after a binary operator, a newline is not an end |
 | integer | decimal, `0x` hex, `'c'`. A literal is `s64` until context narrows it |
-| string | `"..."` with `\n \t \\ \" \0 \xNN`. It is `bytes[N]`, N its length |
+| string | `"..."` with `\n \t \\ \" \0 \xNN`, up to 256 bytes. It is compared with a `u8` array, or passed to `starts` |
 | keyword | `fn let global percpu drop if else for in while max break continue return true false` |
 
 ---
@@ -162,8 +162,8 @@ primary   = INT | STRING | "true" | "false" | NAME
           | "(" expr ")" | "[" exprs "]"
           | "fn" "(" params ")" [ "->" type ] ( block | "=>" expr )
 
-type      = "u8" | "u16" | "u32" | "u64" | "s8" | "s16" | "s32" | "s64"
-          | "bool" | "handle" | "bytes" "[" INT "]"
+width     = "u8" | "u16" | "u32" | "u64" | "s8" | "s16" | "s32" | "s64"
+type      = width | "bool" | "handle" | width "[" INT "]"
           | "map" "[" type { "," type } "]" type "max" INT
 ```
 
@@ -225,7 +225,7 @@ is a moment's, as a host's own read is; it costs a run as many steps as the
 state has CPUs. `return m` answers a percpu table merged. `for k, v in m` walks a table at top
 level, bounded by its `max`.
 
-A key is a tuple of integers, `bool` and `bytes[N]` with N ≤ 64, at most 128
+A key is a tuple of integers, `bool` and `u8[N]` with N ≤ 64, at most 128
 bytes. A table declared without `max` holds 1024 keys.
 
 **Every loss has a count.** A full table, a fault: each lands in a count the
@@ -241,7 +241,7 @@ host reports, per function or per table.
 | `u8` … `s32` | a width at a store. A load widens, signed or not as declared |
 | `bool` | `true`, `false`. `if n` is refused; `if n != 0` is not |
 | `handle` | what a host function answers to name what it made. Compared with `==`; nothing else is done to it in the language |
-| `bytes[N]` | N bytes and a length ≤ N, N ≤ 256. Compared with `==`; indexed with `[i]` |
+| `w[N]` | an array of N elements of width `w`, at most 256 bytes: `let b: u8[N]`, on one run's stack, zeros until a host function fills it. Only `u8` is built. `b == "s"` holds when `b` is `s` and then a 0, or `s` fills `b`; `starts(b, "s")` when `b` begins with `s`. A string longer than N is refused. It has no length of its own: the host function that fills it answers how many |
 | `[a, b, c]` | an array whose length is a constant. `for x in` it, or index it |
 
 `u8(e)` … `s64(e)` convert: keep the low bits of the width, then extend, with
@@ -288,6 +288,10 @@ let s = host.read(u) else { lost += 1; return }
 A block that does something and then goes on with a value is not built: `let
 n = f(x) else -1` and a test of `n` after it is the way, where -1 is never an
 answer.
+
+A host function that takes `u8[N]` gets its address and N in two registers,
+and writes at most N elements. One that fills it with a string writes a 0
+after it when there is room, so `==` sees where it ends.
 
 The host marks a function that can fail. Its helper takes, after its
 parameters, the address of 8 bytes that hold 0, and writes a nonzero error
@@ -416,7 +420,7 @@ hash table.
 |---|---|
 | a bounded loop instruction against unrolling | the size of real functions' loops after unrolling, against `MOTH_MAX_INSNS` |
 | per-thread storage | a host that names a thread, and a key it gives the language |
-| `bytes[N]` past 256, and building one from others | a chunk that needs it, against the 512-byte stack |
+| an array of a width other than `u8`, past 256 bytes, indexed, built from others, or outside a `let` | a chunk that needs it, against the 512-byte stack |
 | whether `x / 0` is worth an instruction on every division | the count of divisions by something not a constant in real chunks |
 | a percpu value read in a function | a use that needs this CPU's partial sum, and not the total |
 | a section that changes several globals as one, `atomic { … }` | an invariant over two globals a chunk cannot keep with `cas`. It would be a try-lock, a few instructions long, with no call inside, and a CPU that does not get it counted |

@@ -315,6 +315,14 @@ static int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 static int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label *l);
 static int gen_block(gen_comp *g, gen_code *c, const lang_node *b);
 static int gen_return(gen_comp *g, gen_code *c, const lang_node *n);
+static int gen_bool_value(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
+static const gen_local *gen_array_arg(gen_comp *g, gen_code *c, const lang_node *n, const char *what);
+
+/* An array type's element width in bytes, or 0. */
+static uint32_t gen_array_width(uint8_t t)
+{
+    return t == MOTH_T_U8_ARRAY ? 1 : 0;
+}
 
 static int gen_is_int(uint8_t t)
 {
@@ -511,6 +519,16 @@ __attribute__((noinline)) static int gen_cas(gen_comp *g, gen_code *c, const lan
     return 0;
 }
 
+/* The registers a host function's parameters take: an array takes two. */
+static int gen_fn_regs(const moth_libfn *fn)
+{
+    int p, r = 0;
+
+    for (p = 0; p < fn->nparams && p < 5; p++)
+        r += gen_array_width(fn->param[p]) != 0 ? 2 : 1;
+    return r;
+}
+
 /* Whether every path through a block ends by leaving it. */
 static int gen_leaves(const lang_node *b)
 {
@@ -549,13 +567,13 @@ __attribute__((noinline)) static int gen_fallible(gen_comp *g, gen_code *c, cons
     gen_val e;
     int slot, r;
 
-    if (fn->nparams > 4)
-        return gen_fail_start(g, n->a, "a host function that fails takes at most 4 parameters");
+    if (gen_fn_regs(fn) > 4)
+        return gen_fail_start(g, n->a, "a host function that fails takes at most 4 registers of parameters");
     if (alt->kind != N_RETURN && alt->kind != N_BLOCK && fn->result == MOTH_T_VOID)
         return gen_fail_start(g, alt, "a call that answers nothing takes else return or else { … }");
     if (alt->kind == N_BLOCK && !gen_leaves(alt))
         return gen_fail_plain(g, alt, "this else must leave: its every path ends in return");
-    while (nargs < fn->nparams) {
+    while (nargs < gen_fn_regs(fn)) {
         args[nargs].is_const = 1;
         args[nargs].k = 0;
         args[nargs].type = MOTH_T_U64;
@@ -622,6 +640,8 @@ static int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 
     if (n->c != 0 && ((fn = gen_libfn_find(g, callee)) == 0 || !fn->fails))
         return gen_fail_start(g, n->c, "else follows only a call that can fail");
+    if (callee->kind == N_NAME && lang_eq(callee->name, callee->nlen, "starts"))
+        return gen_bool_value(g, c, n, v);
 
     /* e.field(i), on the context */
     if (callee->kind == N_DOT && gen_is_ctx(c, callee->a)) {
@@ -692,9 +712,31 @@ static int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     if (argc > fn->nparams || argc < fn->nparams - fn->nopt)
         return gen_fail_start(g, callee, "the wrong number of arguments");
 
+    if (gen_fn_regs(fn) > 5)
+        return gen_fail_start(g, callee, "this host function takes more than five registers");
     arg = n->b;
     for (p = 0; p < fn->nparams && arg != 0; p++, arg = arg->next) {
         uint8_t want = fn->param[p];
+
+        if (gen_array_width(want) != 0) {
+            const gen_local *bl = gen_array_arg(g, c, arg, "a u8 array by name goes here: a let b: u8[N]");
+            int r;
+
+            if (bl == 0 || (r = gen_reg(g, c, arg)) < 0 ||
+                gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, r, GEN_FP, 0, 0)) != 0 ||
+                gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_ADD, r, 0, 0, bl->slot)) != 0)
+                return -1;
+            args[nargs].is_const = 0;
+            args[nargs].reg = r;
+            args[nargs].type = MOTH_T_U64;
+            nargs++;
+            args[nargs].is_const = 1;
+            args[nargs].k = bl->count;
+            args[nargs].type = MOTH_T_U64;
+            args[nargs].reg = GEN_NOREG;
+            nargs++;
+            continue;
+        }
 
         if (want == MOTH_T_FN) {
             uint32_t idx;
@@ -764,6 +806,8 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
     if (gen_is_ctx(c, n))
         return gen_fail(g, n, "the context is not a value: read one of its fields");
     if ((l = gen_local_find(c, n->name, n->nlen)) != 0) {
+        if (gen_array_width(l->type) != 0)
+            return gen_fail(g, n, "an array is compared with a string, or passed to starts or a host function");
         if ((v->reg = gen_reg(g, c, n)) < 0)
             return -1;
         v->is_const = 0;
@@ -949,6 +993,8 @@ static int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
         return 0;
     case N_NAME:
         return gen_name(g, c, n, v);
+    case N_STRING:
+        return gen_fail_plain(g, n, "a string is compared with a u8 array, b == \"…\", or passed to starts");
     case N_DOT: {
         const moth_field *f = 0;
         uint32_t i;
@@ -999,6 +1045,73 @@ static int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 }
 
 /* Jumps to `l` when the condition is `when`, and falls through otherwise. */
+/* A `let b: u8[N]` of this code, named where an array goes. */
+static const gen_local *gen_array_arg(gen_comp *g, gen_code *c, const lang_node *n, const char *what)
+{
+    const gen_local *l;
+
+    if (n->kind != N_NAME)
+        return gen_fail_start(g, n, what), (const gen_local *)0;
+    if ((l = gen_local_find(c, n->name, n->nlen)) == 0) {
+        if (c->outer != 0 && gen_local_find(c->outer, n->name, n->nlen) != 0)
+            gen_fail(g, n, "a function cannot read a let of the code around it: a capture is not built");
+        else
+            gen_fail(g, n, what);
+        return 0;
+    }
+    if (l->type != MOTH_T_U8_ARRAY)
+        return gen_fail(g, n, what), (const gen_local *)0;
+    return l;
+}
+
+/* Jumps to `l` when a u8 array matches the string as `when` says: `whole`,
+   the string and then a 0 unless it fills the array; otherwise only its
+   bytes, as a prefix. Eight bytes at a time, the last word shifted to the
+   length. */
+__attribute__((noinline)) static int gen_string_test(gen_comp *g, gen_code *c, const lang_node *at,
+                                                    const gen_local *b, const lang_node *str,
+                                                    int whole, int when, gen_label *l)
+{
+    const uint8_t *lit = (const uint8_t *)str->name;
+    uint32_t m = str->nlen, i, j;
+    gen_label *miss = l;
+    int rv, rk;
+
+    if (str->nlen > b->count)
+        return gen_fail_plain(g, str, "a string longer than the array it is compared with");
+    if (whole && m < b->count)
+        m++;                        /* the 0 after it */
+    if (m == 0)
+        return when ? gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, l) : 0;
+    if (when && (miss = gen_label_new(g)) == 0)
+        return -1;
+    if ((rv = gen_reg(g, c, at)) < 0 || (rk = gen_reg(g, c, at)) < 0)
+        return -1;
+    for (i = 0; i < m; i += 8) {
+        uint32_t k = m - i < 8 ? m - i : 8;
+        uint64_t w = 0;
+
+        for (j = 0; j < k; j++)
+            w |= (uint64_t)(j + i < str->nlen ? lit[i + j] : 0) << (8 * j);
+        if (gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, rv, GEN_FP, b->slot + (int)i, 0)) != 0)
+            return -1;
+        if (k < 8 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_LSH, rv, 0, 0, 64 - 8 * (int)k)) != 0)
+            return -1;
+        if (k < 8)
+            w <<= 64 - 8 * k;
+        if (gen_mov_k(g, c, rk, (int64_t)w) != 0 ||
+            gen_jump(g, c, ISA_JMP | ISA_X | ISA_JNE, rv, rk, 0, miss) != 0)
+            return -1;
+    }
+    c->busy &= (uint16_t)~((1u << rv) | (1u << rk));
+    if (!when)
+        return 0;
+    if (gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, l) != 0)
+        return -1;
+    gen_place(c, miss);
+    return 0;
+}
+
 static int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label *l)
 {
     gen_val a, b;
@@ -1025,6 +1138,23 @@ static int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, ge
             gen_place(c, skip);
             return 0;
         }
+    }
+    if (n->kind == N_BINARY && (n->op == T_EQ || n->op == T_NE) &&
+        (n->a->kind == N_STRING || n->b->kind == N_STRING)) {
+        const lang_node *b = n->a->kind == N_STRING ? n->b : n->a, *s = n->a->kind == N_STRING ? n->a : n->b;
+        const gen_local *bl = gen_array_arg(g, c, b, "a string is compared with a u8 array by name: b == \"…\"");
+
+        return bl == 0 ? -1 : gen_string_test(g, c, n, bl, s, 1, n->op == T_EQ ? when : !when, l);
+    }
+    if (n->kind == N_CALL && n->a->kind == N_NAME && lang_eq(n->a->name, n->a->nlen, "starts")) {
+        const lang_node *b = n->b, *s = b != 0 ? b->next : 0;
+        const gen_local *bl;
+
+        if (b == 0 || s == 0 || s->next != 0 || s->kind != N_STRING)
+            return gen_fail_start(g, n, "starts takes a u8 array and a string: starts(b, \"…\")");
+        if ((bl = gen_array_arg(g, c, b, "starts takes a u8 array by name: starts(b, \"…\")")) == 0)
+            return -1;
+        return gen_string_test(g, c, n, bl, s, 0, when, l);
     }
     if (n->kind == N_BINARY && gen_is_compare(n->op)) {
         static const struct { int op; uint8_t u, s, inv; } cmp[] = {
@@ -1275,6 +1405,31 @@ __attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const 
     return gen_store_global(g, c, gl, &v, n);
 }
 
+/* `let b: u8[N]`: N elements, their bytes rounded up to 8, on the stack,
+   zeroed: a slot given back by a call may hold what was spilled there. */
+static int gen_let_array(gen_comp *g, gen_code *c, const lang_node *n)
+{
+    uint32_t size = ((uint32_t)n->ival * gen_array_width(n->type) + 7u) & ~7u, i;
+    gen_local *l;
+
+    if (c->frame + size > MOTH_STACK)
+        return gen_fail(g, n, "a program's values past its 512-byte stack");
+    if ((l = lang_new(g->ar, sizeof(*l))) == 0)
+        return lang_fail(g->e, n->line, n->col, "the chunk is past the compile arena", 0, 0);
+    c->frame += size;
+    l->name = n->name;
+    l->nlen = n->nlen;
+    l->type = n->type;
+    l->count = (uint32_t)n->ival;
+    l->slot = -(int)c->frame;
+    for (i = 0; i < size; i += 8)
+        if (gen_emit(g, c, GEN_INSN(ISA_ST | ISA_MEM | ISA_DW, GEN_FP, 0, l->slot + (int)i, 0)) != 0)
+            return -1;
+    l->next = c->locals;
+    c->locals = l;
+    return 0;
+}
+
 __attribute__((noinline)) static int gen_let(gen_comp *g, gen_code *c, const lang_node *n)
 {
     gen_local *l;
@@ -1282,6 +1437,8 @@ __attribute__((noinline)) static int gen_let(gen_comp *g, gen_code *c, const lan
 
     if (gen_local_find(c, n->name, n->nlen) != 0)
         return gen_fail(g, n, "a let by this name is already in scope");
+    if (gen_array_width(n->type) != 0)
+        return gen_let_array(g, c, n);
     if (gen_expr(g, c, n->a, &v) != 0)
         return -1;
     if (v.type == MOTH_T_VOID)

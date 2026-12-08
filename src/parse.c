@@ -70,24 +70,68 @@ static int parse_expect(lang_parser *ps, lang_tok t, const char *what)
 }
 
 /* The types a declaration may name. */
-__attribute__((noinline)) static int parse_type(lang_parser *ps, uint8_t *type)
+static int parse_is_width(const lang_token *t)
 {
-    const lang_token *t = &PS_TOK(ps);
+    static const char *const w[] = { "u8", "u16", "u32", "u64", "s8", "s16", "s32", "s64" };
+    unsigned i;
 
-    if (t->t != T_NAME) {
+    for (i = 0; i < sizeof(w) / sizeof(w[0]); i++)
+        if (lang_eq(t->s, t->len, w[i]))
+            return 1;
+    return 0;
+}
+
+/* `w[N]`, the name of the width read: an array of N, N > 0, of at most 256
+   bytes. Only u8 is built. */
+__attribute__((noinline)) static int parse_array(lang_parser *ps, const lang_token *name, uint8_t *type,
+                                                 uint64_t *size)
+{
+    if (!lang_eq(name->s, name->len, "u8")) {
+        lang_fail(ps->e, name->line, name->col, "an array of u8 is built; of other widths, not yet", 0, 0);
+        return -1;
+    }
+    if (parse_next(ps) != 0)
+        return -1;
+    if (PS_TOK(ps).t != T_INT || PS_TOK(ps).ival == 0 || PS_TOK(ps).ival > LANG_MAX_BYTES) {
+        parse_fail(ps, "u8[N], N from 1 to 256");
+        return -1;
+    }
+    *size = PS_TOK(ps).ival;
+    *type = MOTH_T_U8_ARRAY;
+    if (parse_next(ps) != 0)
+        return -1;
+    return parse_expect(ps, T_RBRACK, "] after u8[N");
+}
+
+/* A type; `size` takes an array's N. */
+__attribute__((noinline)) static int parse_type(lang_parser *ps, uint8_t *type, uint64_t *size)
+{
+    lang_token t = PS_TOK(ps);
+
+    if (t.t != T_NAME) {
         parse_fail(ps, "a type");
         return -1;
     }
-    if (lang_eq(t->s, t->len, "u64"))
-        *type = MOTH_T_U64;
-    else if (lang_eq(t->s, t->len, "s64"))
-        *type = MOTH_T_S64;
-    else if (lang_eq(t->s, t->len, "bool"))
+    if (parse_is_width(&t)) {
+        if (parse_next(ps) != 0)
+            return -1;
+        if (PS_TOK(ps).t == T_LBRACK)
+            return parse_array(ps, &t, type, size);
+        if (lang_eq(t.s, t.len, "u64"))
+            *type = MOTH_T_U64;
+        else if (lang_eq(t.s, t.len, "s64"))
+            *type = MOTH_T_S64;
+        else
+            return lang_fail(ps->e, t.line, t.col, "u8 … s32 are widths at a store: a value is a u64 or "
+                                                   "an s64, and u8[N] an array", 0, 0);
+        return 0;
+    }
+    if (lang_eq(t.s, t.len, "bool"))
         *type = MOTH_T_BOOL;
-    else if (lang_eq(t->s, t->len, "handle"))
+    else if (lang_eq(t.s, t.len, "handle"))
         *type = MOTH_T_HANDLE;
     else {
-        parse_fail(ps, "a type this compiler builds: u64, s64, bool or handle");
+        parse_fail(ps, "a type this compiler builds: u64, s64, bool, handle or u8[N]");
         return -1;
     }
     return parse_next(ps);
@@ -194,8 +238,19 @@ static lang_node *parse_primary(lang_parser *ps)
         return parse_expect(ps, T_RPAREN, ")") == 0 ? n : 0;
     case T_FN:
         return parse_fn(ps);
-    case T_STRING:
-        return parse_fail(ps, "a string is not built");
+    case T_STRING: {
+        uint8_t *b;
+
+        if ((n = parse_node(ps, N_STRING, PS_POS(ps))) == 0)
+            return 0;
+        if ((b = lang_new(ps->ar, PS_TOK(ps).len)) == 0)
+            return parse_fail(ps, "the chunk is past the compile arena");
+        n->nlen = lex_string(&PS_TOK(ps), b);
+        n->name = (const char *)b;
+        if (n->nlen > LANG_MAX_BYTES)
+            return parse_fail(ps, "a string longer than 256 bytes");
+        return parse_next(ps) == 0 ? n : 0;
+    }
     case T_LBRACK:
         return parse_fail(ps, "an array is not built");
     case T_AT:
@@ -435,8 +490,15 @@ __attribute__((noinline)) static lang_node *parse_decl(lang_parser *ps, lang_kin
     if (parse_next(ps) != 0)
         return 0;
     if (PS_TOK(ps).t == T_COLON) {
-        if (parse_next(ps) != 0 || parse_type(ps, &n->type) != 0)
+        if (parse_next(ps) != 0 || parse_type(ps, &n->type, &n->ival) != 0)
             return 0;
+    }
+    if (n->type == MOTH_T_U8_ARRAY && kind != N_LET)
+        return parse_fail(ps, "an array lives in a let, on one run's stack");
+    if (n->type == MOTH_T_U8_ARRAY) {
+        if (PS_TOK(ps).t == T_ASSIGN)
+            return parse_fail(ps, "an array starts as zeros; a host function fills it");
+        return n;
     }
     if (kind == N_PERCPU) {
         if (n->type != MOTH_T_U64 && n->type != MOTH_T_S64)

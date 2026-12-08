@@ -16,10 +16,10 @@ builds the part below.
 | runs | RFC 9669 base32, base64, divmul32, divmul64, atomic32, atomic64 |
 | refuses | backward jumps, program-local calls, the legacy packet loads, every 64-bit immediate but an integer and a map value |
 | maps | array, per-CPU array |
-| compiles | `s64` `u64` `bool` `handle`, `let`, `if`/`else`, arithmetic, comparison, `&&` `||`, `u8`…`s64()`, `global` with `=` and `+=` `-=` `\|=` `&=` `^=` (a function may not both read one and set it with `=`), `swap(g, v)` and `cas(g, old, new)`, `percpu` with `+=` `-=` in a function and read summed at top level, a state cut into spaces, where a later chunk in one sees its names and a name declared again keeps its value, a call to a host function, `else` on one that can fail (a value, `return`, or a block that leaves, with `err`), a function literal passed to one, `fn(e) { … }` or `fn(e) => …`, the fields of its parameter, `return`, a chunk that is one expression |
+| compiles | `s64` `u64` `bool` `handle`, `let`, `if`/`else`, arithmetic, comparison, `&&` `||`, `u8`…`s64()`, `global` with `=` and `+=` `-=` `\|=` `&=` `^=` (a function may not both read one and set it with `=`), `swap(g, v)` and `cas(g, old, new)`, `percpu` with `+=` `-=` in a function and read summed at top level, a state cut into spaces, where a later chunk in one sees its names and a name declared again keeps its value, a call to a host function, `else` on one that can fail (a value, `return`, or a block that leaves, with `err`), `let b: u8[N]` passed to one and tested with `b == "…"` and `starts(b, "…")`, a function literal passed to one, `fn(e) { … }` or `fn(e) => …`, the fields of its parameter, `return`, a chunk that is one expression |
 | refuses | the rest of the language, at its line and column |
 | exercised | host: every class, every refusal, every fault; the language's forms and refusals, under ASan and UBSan. libFuzzer: any bytes as a program, any bytes as a chunk |
-| not built | a hash map, a loop; a keyed percpu value, reading a percpu value in a function, a table, a string, a named function, a capture, `drop` |
+| not built | a hash map, a loop; a keyed percpu value, reading a percpu value in a function, a table, an array of another width than `u8`, indexing one or building one, a named function, a capture, `drop` |
 
 ## Build
 

@@ -10,7 +10,8 @@ typedef struct gen_local {
     const char *name;
     uint32_t nlen;
     uint8_t type;
-    int slot;                   /* below r10 */
+    int slot;                   /* below r10; an array runs up from it */
+    uint32_t count;             /* an array's N */
     struct gen_local *next;
 } gen_local;
 

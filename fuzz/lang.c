@@ -33,6 +33,25 @@ static uint64_t fz_read(moth_exec *x, uint64_t a, uint64_t err, uint64_t a3, uin
     return a * 3;
 }
 
+/* Up to n bytes of a fixed text, a 0 after if there is room; fails on odd i. */
+static uint64_t fz_cstr(moth_exec *x, uint64_t i, uint64_t at, uint64_t n, uint64_t err, uint64_t a5)
+{
+    static const char text[] = "/data/local/tmp/fuzz/a/very/long/path/name/that/runs/past/eight/words";
+    uint8_t *b = (uint8_t *)(uintptr_t)at;
+    uint64_t len = (sizeof(text) - 1) - (i % 16);
+
+    if (i & 1) {
+        *(uint64_t *)(uintptr_t)err = 2;
+        return 0;
+    }
+    if (len > n)
+        len = n;
+    memcpy(b, text, len);
+    if (len < n)
+        b[len] = 0;
+    return len;
+}
+
 static const moth_field fields[] = {
     { "x", 0, 0, MOTH_T_U64 },
     { "v", 8, 6, MOTH_T_U64 },
@@ -45,15 +64,17 @@ static const moth_libfn fns[] = {
     { "host.add3", 2, 3, 0, { MOTH_T_U64, MOTH_T_U64, MOTH_T_U64 }, MOTH_T_U64,
       MOTH_AT_TOP | MOTH_AT_FN, 0, 0 },
     { "host.read", 4, 1, 0, { MOTH_T_U64 }, MOTH_T_U64, MOTH_AT_TOP | MOTH_AT_FN, 0, 1 },
+    { "host.cstr", 5, 2, 0, { MOTH_T_U64, MOTH_T_U8_ARRAY }, MOTH_T_U64, MOTH_AT_TOP | MOTH_AT_FN, 0, 1 },
 };
 static const moth_helper helpers[] = {
     { 1, 10, fz_later, "host.later" },
     { 2, 1, fz_add3, "host.add3" },
     { 3, 10, fz_idle, "host.idle" },
     { 4, 2, fz_read, "host.read" },
+    { 5, 4, fz_cstr, "host.cstr" },
 };
 static const moth_const consts[] = { { "K", 56 } };
-static const moth_provider pv = { fns, 4, helpers, 4, consts, 1 };
+static const moth_provider pv = { fns, 5, helpers, 5, consts, 1 };
 
 /* Compiles and runs `src` against `s`: 0 if it compiled. */
 static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size)

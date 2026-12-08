@@ -110,6 +110,28 @@ static uint64_t t_check(moth_exec *x, uint64_t v, uint64_t bad, uint64_t err, ui
     return 0;
 }
 
+/* host.cstr(i, b): string i of a table into b, a 0 after it if there is
+   room; how many bytes of it. Past the table, no answer, and the error 2. */
+static const char *const strs[] = { "/system/bin/sh", "/data/local/tmp/x", "" };
+
+static uint64_t t_cstr(moth_exec *x, uint64_t i, uint64_t at, uint64_t n, uint64_t err, uint64_t a5)
+{
+    uint8_t *b = (uint8_t *)(uintptr_t)at;
+    size_t len;
+
+    if (i >= 3) {
+        *(uint64_t *)(uintptr_t)err = 2;
+        return 0;
+    }
+    len = strlen(strs[i]);
+    if (len > n)
+        len = n;
+    memcpy(b, strs[i], len);
+    if (len < n)
+        b[len] = 0;
+    return len;
+}
+
 static const moth_libfn fns[] = {
     { "host.later", 100, 2, 0, { MOTH_T_U64, MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, &rec, 0 },
     { "host.idle", 101, 1, 0, { MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, 0, 0 },
@@ -118,6 +140,8 @@ static const moth_libfn fns[] = {
       MOTH_AT_TOP | MOTH_AT_FN, 0, 0 },
     { "host.read", 104, 1, 0, { MOTH_T_U64 }, MOTH_T_U64, MOTH_AT_TOP | MOTH_AT_FN, 0, 1 },
     { "host.check", 105, 2, 1, { MOTH_T_U64, MOTH_T_U64 }, MOTH_T_VOID, MOTH_AT_TOP | MOTH_AT_FN, 0, 1 },
+    { "host.cstr", 106, 2, 0, { MOTH_T_U64, MOTH_T_U8_ARRAY }, MOTH_T_U64, MOTH_AT_TOP | MOTH_AT_FN, 0, 1 },
+    { "host.two", 106, 3, 0, { MOTH_T_U8_ARRAY, MOTH_T_U8_ARRAY, MOTH_T_U64 }, MOTH_T_U64, MOTH_AT_TOP, 0, 1 },
     { "host.wide", 103, 5, 0, { MOTH_T_U64, MOTH_T_U64, MOTH_T_U64, MOTH_T_U64, MOTH_T_U64 },
       MOTH_T_U64, MOTH_AT_TOP, 0, 1 },
 };
@@ -128,9 +152,10 @@ static const moth_helper helpers[] = {
     { 103, 1, t_add3, "host.add3" },
     { 104, 2, t_read, "host.read" },
     { 105, 1, t_check, "host.check" },
+    { 106, 4, t_cstr, "host.cstr" },
 };
 static const moth_const consts[] = { { "K", 56 }, { "BIG", -5000000000LL } };
-static const moth_provider pv = { fns, 7, helpers, 6, consts, 2 };
+static const moth_provider pv = { fns, 9, helpers, 7, consts, 2 };
 static const moth_lang_limits lim = { 0, 0 };
 
 /* ---- harness -------------------------------------------------------------- */
@@ -500,7 +525,7 @@ static void test_refusals(void)
     REFUSE("let x = 1\nlet x = 2", 2, 5, "already in scope");
     REFUSE("for i in x {}", 1, 1, "loop is not built");
     REFUSE("x = 1", 1, 1, "no such name");
-    REFUSE("return \"s\"", 1, 8, "string is not built");
+    REFUSE("return \"s\"", 1, 8, "a string is compared with a u8 array");
     REFUSE("/* open", 1, 1, "does not end");
     REFUSE("5 / 0", 1, 3, "constant 0");
     REFUSE("let x = 1\nx + 1\nreturn 1", 2, 1, "nothing uses");
@@ -972,6 +997,83 @@ static void test_else(void)
     REFUSE("let n = host.read(9) else { global g: u64; return }", 1, 29, "top level");
 }
 
+static void test_u8_array(void)
+{
+    const char *src =
+        "global hits: u64\n"
+        "global misses: u64\n"
+        "host.later(1, fn(e) {\n"
+        "    let p: u8[32]\n"
+        "    host.cstr(e.x, p) else { misses += 1; return }\n"
+        "    if starts(p, \"/data/\") || p == \"/system/bin/sh\" { hits += 1 }\n"
+        "})\n";
+    moth_lang_error e;
+    moth_chunk *c;
+    tuser u = { 0 };
+    moth_exec x;
+    trec ctx;
+    uint64_t r;
+    int i;
+
+    /* a whole string, and a prefix, across the 8-byte words */
+    EVAL("let b: u8[32]\nlet n = host.cstr(0, b) else 0\nif b == \"/system/bin/sh\" { return n }\nreturn 0", 14);
+    EVAL("let b: u8[32]\nhost.cstr(0, b) else return false\nreturn b != \"/system/bin/s\"", 1);
+    EVAL("let b: u8[32]\nhost.cstr(0, b) else return false\nreturn b == \"/system/bin/shx\"", 0);
+    EVAL("let b: u8[32]\nhost.cstr(0, b) else return false\nreturn starts(b, \"/system\")", 1);
+    EVAL("let b: u8[32]\nhost.cstr(0, b) else return false\nreturn starts(b, \"/system/\")", 1);
+    EVAL("let b: u8[32]\nhost.cstr(0, b) else return false\nreturn starts(b, \"/system/bin/sh/\")", 0);
+    EVAL("let b: u8[32]\nhost.cstr(0, b) else return false\nreturn starts(b, \"/data\")", 0);
+    EVAL("let b: u8[32]\nhost.cstr(0, b) else return false\nreturn starts(b, \"\\x2fsys\")", 1);
+    /* a string that fills the array has no 0 after it; one cut short is a prefix */
+    EVAL("let b: u8[17]\nhost.cstr(1, b) else return false\nreturn b == \"/data/local/tmp/x\"", 1);
+    EVAL("let b: u8[8]\nlet n = host.cstr(1, b) else 0\nif b == \"/data/lo\" { return n * 10 + 1 }\nreturn n * 10", 81);
+    EVAL("let b: u8[8]\nhost.cstr(1, b) else return false\nreturn starts(b, \"/data\")", 1);
+    /* filled again, shorter: the 0 ends it */
+    EVAL("let b: u8[32]\nhost.cstr(1, b) else return false\nhost.cstr(0, b) else return false\nreturn b == \"/system/bin/sh\"", 1);
+    EVAL("let b: u8[32]\nhost.cstr(2, b) else return false\nreturn (b == \"\") && starts(b, \"\")", 1);
+    EVAL("let b: u8[32]\nreturn b == \"\"", 1);                          /* zeros */
+    EVAL("let b: u8[16]\nhost.cstr(7, b) else { return err }\nreturn 0", 2);
+    EVAL("let a = 1; let b = 2; let s: u8[16]\nhost.cstr(0, s) else return 9\n"
+         "if starts(s, \"/sys\") { return a + b + 1 }\nreturn 0", 4);
+    /* a stack slot a call gave back is zeroed for an array declared on it */
+    EVAL("let a = 1; let b = 2; let c = 3; let d = 4; let e = 5\n"
+         "if a + (b + (c + (d + (e + host.add3(7, 7, 1))))) == 0 { return false }\n"
+         "let s: u8[8]\nreturn s == \"\"", 1);
+
+    c = compile(src, &e);
+    CHECK(c != 0);
+    if (c == 0) {
+        printf("  %u:%u %s %.*s\n", e.line, e.col, e.what, (int)e.namelen, e.name ? e.name : "");
+        return;
+    }
+    CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
+    memset(&ctx, 0, sizeof(ctx));
+    for (i = 0; i < 4; i++) {
+        ctx.x = (uint64_t)i;
+        CHECK_EQ(run_fn(c, 1, &ctx, 0, &r), 0);
+    }
+    CHECK_EQ(value_of(c, "hits"), 2);
+    CHECK_EQ(value_of(c, "misses"), 1);
+    release(c);
+
+    REFUSE("let b: u8[8] = 1", 1, 14, "starts as zeros");
+    REFUSE("global b: u8[8]", 1, 16, "lives in a let");
+    REFUSE("let b: u8[0]", 1, 11, "N from 1 to 256");
+    REFUSE("let b: u8[257]", 1, 11, "N from 1 to 256");
+    REFUSE("let a: u8[256]\nlet b: u8[256]\nlet c = 1", 3, 5, "512-byte stack");
+    REFUSE("let b: u8[4]\nreturn b == \"hello\"", 2, 13, "longer than the array");
+    REFUSE("let b: u8[4]\nreturn b", 2, 8, "an array is compared");
+    REFUSE("let x = 1\nreturn x == \"a\"", 2, 8, "compared with a u8 array by name");
+    REFUSE("let b: u8[4]\nreturn starts(b)", 2, 8, "starts takes a u8 array and a string");
+    REFUSE("let b: u8[4]\nlet c: u8[4]\nreturn b == c", 3, 8, "an array is compared");
+    REFUSE("let n = host.cstr(0, 5) else 0", 1, 22, "a u8 array by name goes here");
+    REFUSE("let b: u8[4]\nlet n = host.two(b, b, 1) else 0", 2, 9, "at most 4 registers");
+    REFUSE("let b: u32[4]", 1, 8, "of other widths, not yet");
+    REFUSE("let b: s8[4]", 1, 8, "of other widths, not yet");
+    REFUSE("let x: u8 = 1", 1, 8, "widths at a store");
+    REFUSE("let b: u8[8]\nhost.idle(fn() { return starts(b, \"a\") })", 2, 32, "capture is not built");
+}
+
 int main(void)
 {
     test_expressions();
@@ -983,6 +1085,7 @@ int main(void)
     test_functions();
     test_swap_cas();
     test_else();
+    test_u8_array();
     test_state();
     test_spaces();
     test_refusals();

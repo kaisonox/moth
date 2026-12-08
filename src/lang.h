@@ -8,6 +8,7 @@
 #define LANG_MAX_EXPR       32      /* nested expressions */
 #define LANG_MAX_BLOCK      16      /* nested blocks */
 #define LANG_MAX_SLOTS      65536   /* in each of a state's tables */
+#define LANG_MAX_BYTES      256     /* an array's, and a string's */
 #define LANG_ARENA_BLOCK    8192
 #define LANG_ARENA_DEFAULT  (64u << 10)
 
@@ -69,11 +70,14 @@ typedef struct lang_lexer {
 
 void lex_init(lang_lexer *lx, const char *src, size_t len, moth_lang_error *e);
 int lex_next(lang_lexer *lx);   /* 0, or -1 with e set */
+/* The bytes a string token stands for, its escapes undone, into `out`,
+   which has room for its length; how many. */
+uint32_t lex_string(const lang_token *t, uint8_t *out);
 
 /* ---- syntax tree ---------------------------------------------------------- */
 
 typedef enum lang_kind {
-    N_INT, N_BOOL, N_NAME, N_UNARY, N_BINARY, N_CALL, N_DOT, N_FN,
+    N_INT, N_BOOL, N_STRING, N_NAME, N_UNARY, N_BINARY, N_CALL, N_DOT, N_FN,
     N_LET, N_GLOBAL, N_PERCPU, N_ASSIGN, N_IF, N_RETURN, N_EXPR, N_BLOCK,
 } lang_kind;
 

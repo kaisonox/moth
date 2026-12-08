@@ -298,3 +298,17 @@ int lex_next(lang_lexer *lx)
     lx->tok.len = (uint32_t)(lx->p - at);
     return 0;
 }
+
+uint32_t lex_string(const lang_token *t, uint8_t *out)
+{
+    lang_lexer lx;
+    uint64_t v;
+    uint32_t n = 0;
+
+    __builtin_memset(&lx, 0, sizeof(lx));
+    lx.p = t->s + 1;
+    lx.end = t->s + t->len - 1;
+    while (lx.p < lx.end && lex_char(&lx, &v) == 0)
+        out[n++] = (uint8_t)v;
+    return n;
+}

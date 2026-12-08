@@ -15,6 +15,8 @@ typedef enum moth_type {
     MOTH_T_BOOL,
     MOTH_T_HANDLE,      /* what a host function answers to name something it made */
     MOTH_T_FN,          /* a parameter only: a function literal, compiled to a program */
+    MOTH_T_U8_ARRAY,    /* a parameter only: a `let b: u8[N]` by name, in two registers:
+                           its address, then N. The helper writes at most N elements there */
 } moth_type;
 
 /* One field of a context. `e.name` reads 8 bytes at `off`; with `count` n,
