@@ -520,6 +520,120 @@ static void test_swap_cas(void)
     REFUSE("global g: u64\nswap(g, true)", 2, 9, "another type");
 }
 
+/* A function the chunk declares: its body compiled where it is called. */
+static void test_named_fn(void)
+{
+    const char *src =
+        "global g: u64\n"
+        "percpu n: u64\n"
+        "fn large(v: u64) -> bool { return v > 4096 }\n"
+        "global seen: u64\n"
+        "fn note(v: u64) { seen += v }\n"
+        "host.later(1, fn(e) {\n"
+        "    if large(e.x) { g += 1 }\n"
+        "    n += 1\n"
+        "    note(e.x)\n"
+        "})\n";
+    moth_lang_error e;
+    moth_chunk *c;
+    tuser u = { 0 };
+    moth_exec x;
+    trec ctx;
+    uint64_t r;
+
+    /* a call, a block body and an arrow body */
+    EVAL("fn add(a: u64, b: u64) -> u64 { return a + b }\nreturn add(2, 3)", 5);
+    EVAL("fn dbl(x: u64) -> u64 => x * 2\nreturn dbl(21)", 42);
+    EVAL("fn add(a: u64, b: u64) -> u64 => a + b\nreturn add(add(1, 2), add(3, 4))", 10);
+    EVAL("fn one() -> u64 => 1\nreturn one() + one()", 2);
+    /* the result type inferred from what it returns, and a bool answer */
+    EVAL("fn inc(x: u64) { return x + 1 }\nreturn inc(41)", 42);
+    EVAL("fn big(x: u64) -> bool => x > 10\nif big(11) { return 7 }\nreturn 0", 7);
+    EVAL("fn neg(x: s64) -> s64 => -x\nreturn neg(5)", (uint64_t)-5);
+    /* a body that can fall off its end answers 0 */
+    EVAL("fn f(x: u64) -> u64 { if x > 0 { return 9 } }\nreturn f(0)", 0);
+    EVAL("fn f(x: u64) -> u64 { if x > 0 { return 9 } }\nreturn f(1)", 9);
+    /* a call that answers nothing is a statement */
+    EVAL("global g: u64\nfn bump() { g += 1 }\nbump()\nbump()\nreturn g", 2);
+    /* the body reads a global and a constant, not a let of the caller */
+    EVAL("global g: u64 = 5\nfn get() -> u64 => g\nreturn get()", 5);
+    EVAL("fn k() -> s64 => BIG\nreturn k() == BIG", 1);
+    /* its own lets, and a let of the caller by the same name, are two things */
+    EVAL("fn f(x: u64) -> u64 { let t = x * 2; return t }\nlet t = 100\nreturn f(3) + t", 106);
+    /* an argument read where the call is, and a call inside an argument */
+    EVAL("fn add(a: u64, b: u64) -> u64 => a + b\nlet q = 4\nreturn add(q, add(q, 1))", 9);
+    /* r0 live across a call: the body leaves its answer there */
+    EVAL("fn dbl(x: u64) -> u64 => x * 2\nreturn host.add3(1, 2, 3) + dbl(10)", 26);
+    EVAL("fn dbl(x: u64) -> u64 => x * 2\nreturn dbl(host.add3(1, 2, 3))", 12);
+    /* a fallible call inside a body, with its else */
+    EVAL("fn rd(a: u64) -> u64 { return host.read(a) else 0 }\nreturn rd(3) + rd(9)", 13);
+    /* nesting to the limit, and past it */
+    EVAL("fn a(x: u64) -> u64 => x + 1\nfn b(x: u64) -> u64 => a(x) + 1\n"
+         "fn c(x: u64) -> u64 => b(x) + 1\nreturn c(0)", 3);
+
+    /* the same function, checked against each place it is called */
+    EVAL("percpu n: u64\nfn total() -> u64 => n\nreturn total()", 0);
+    REFUSE("percpu n: u64\nfn total() -> u64 => n\nhost.idle(fn() { let t = total() })",
+           2, 22, "summed at top level");
+    EVAL("global g: u64\nfn rd() -> u64 => g\nfn wr() { g = 1 }\nwr()\nreturn rd()", 1);
+    REFUSE("global g: u64\nfn rd() -> u64 => g\nfn wr() { g = 1 }\n"
+           "host.later(1, fn(e) { let t = rd(); wr() })", 3, 11, "is not whole");
+
+    /* in a function the host runs: checked for where it is called */
+    c = compile(src, &e);
+    CHECK(c != 0);
+    if (c == 0) {
+        printf("  %u:%u %s %.*s\n", e.line, e.col, e.what, (int)e.namelen, e.name ? e.name : "");
+        return;
+    }
+    CHECK_EQ(moth_chunk_nprogs(c), 2);          /* no program of its own */
+    CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.x = 5000;
+    CHECK_EQ(run_fn(c, 1, &ctx, 0, &r), 0);
+    ctx.x = 3;
+    CHECK_EQ(run_fn(c, 1, &ctx, 1, &r), 0);
+    CHECK_EQ(value_of(c, "g"), 1);              /* one over 4096 */
+    CHECK_EQ(value_of(c, "n"), 2);
+    CHECK_EQ(value_of(c, "seen"), 5003);        /* the void function ran, twice */
+    release(c);
+
+    /* a cycle: a function reached from inside itself */
+    REFUSE("fn f(x: u64) -> u64 => f(x)\nreturn f(1)", 1, 24, "a cycle");
+    REFUSE("fn f(x: u64) -> u64 { let t = f(x); return t }\nreturn f(1)", 1, 31, "a cycle");
+    /* a name is visible from its declaration on, so a call before it is none */
+    REFUSE("return f(1)\nfn f(x: u64) -> u64 => x", 1, 8, "no such function");
+    /* the caller's lets and context stay the caller's */
+    REFUSE("let z = 1\nfn f() -> u64 => z\nreturn f()", 2, 18, "no such name");
+    REFUSE("fn f() -> u64 => e.x\nhost.later(1, fn(e) { f() })", 1, 18,
+           "does not see the context");
+    /* declared at top level, with typed parameters and one word each */
+    REFUSE("host.idle(fn() { fn f() -> u64 => 1 })", 1, 37, "declared at top level");
+    REFUSE("fn f(a) -> u64 => 1", 1, 7, "says its type");
+    REFUSE("fn f(b: u8[4]) -> u64 => 1", 1, 14, "a parameter is one word");
+    REFUSE("fn f() -> u8[4] => 1", 1, 17, "answers one word");
+    REFUSE("fn f(a: u64, a: u64) -> u64 => a", 1, 14, "two parameters by one name");
+    /* a name one thing already has */
+    REFUSE("fn f() -> u64 => 1\nfn f() -> u64 => 2", 2, 1, "already in the chunk");
+    REFUSE("fn K() -> u64 => 1", 1, 1, "name of a constant");
+    REFUSE("global v: u64\nfn v() -> u64 => 1", 2, 1, "name of a value in the state");
+    /* the arguments */
+    REFUSE("fn f(a: u64) -> u64 => a\nreturn f(1, 2)", 2, 8, "number of arguments");
+    REFUSE("fn f(a: u64, b: u64) -> u64 => a\nreturn f(1)", 2, 8, "number of arguments");
+    REFUSE("fn f(a: bool) -> u64 => 1\nreturn f(1)", 2, 10, "another type than the parameter");
+    REFUSE("fn f(a: u64) -> u64 => a\nreturn f(host.check(2) else return 0)", 2, 10,
+           "this call answers nothing");
+    /* its returns answer one type, and its declared one */
+    REFUSE("fn f(x: u64) -> bool { return x }\nreturn f(1)", 1, 24, "another type");
+    REFUSE("fn f(x: u64) { if x > 0 { return 1 }\nreturn true }\nreturn f(1)", 2, 1, "another type");
+    /* a value nothing answers */
+    REFUSE("fn f() { host.put(1) }\nreturn f()", 2, 8, "answers nothing");
+    /* a function is not a value */
+    REFUSE("fn f() -> u64 => 1\nreturn f", 2, 8, "no such name");
+    REFUSE("fn f() -> u64 => 1\nlet g = f\nreturn g()", 2, 9, "no such name");
+    REFUSE("fn f() -> u64 => 1\nhost.later(1, f)", 2, 15, "a function literal goes here");
+}
+
 static void test_refusals(void)
 {
     REFUSE("let x = 1\nlet x = 2", 2, 5, "already in scope");
@@ -557,7 +671,6 @@ static void test_refusals(void)
     REFUSE("let f = fn() {}", 1, 9, "straight to a host function");
     REFUSE("let x = 1\nif x { return 1 }", 2, 4, "bool");
     REFUSE("let b = true; return b + 1", 1, 24, "not an integer");
-    REFUSE("fn f() {}", 1, 4, "a name is not built");
     REFUSE("}", 1, 1, "none open");
     REFUSE("let x = (1", 1, 11, ")");
     REFUSE("global g = 1\nglobal g = 2", 2, 8, "twice");
@@ -1105,6 +1218,7 @@ int main(void)
     test_swap_cas();
     test_else();
     test_u8_array();
+    test_named_fn();
     test_state();
     test_spaces();
     test_refusals();

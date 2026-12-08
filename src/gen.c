@@ -232,6 +232,17 @@ static gen_sym *gen_sym_of(gen_comp *g, const char *s, uint32_t n, uint8_t kind)
     return v != 0 && v->kind == kind ? v : 0;
 }
 
+/* A function the chunk declared before this point; 0 if none has the name. */
+static gen_fn *gen_fn_find(gen_comp *g, const char *s, uint32_t n)
+{
+    gen_fn *f;
+
+    for (f = g->fns; f != 0; f = f->next)
+        if (f->nlen == n && lang_same(f->name, s, n))
+            return f;
+    return 0;
+}
+
 static const moth_const *gen_const_find(gen_comp *g, const char *s, uint32_t n)
 {
     uint32_t i;
@@ -304,6 +315,16 @@ static int gen_block(gen_comp *g, gen_code *c, const lang_node *b);
 static int gen_return(gen_comp *g, gen_code *c, const lang_node *n);
 static int gen_bool_value(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 static const gen_local *gen_array_arg(gen_comp *g, gen_code *c, const lang_node *n, const char *what);
+
+/* The context of the function a `fn` with a name is called inside: named
+   there, it is not in scope, and that is what to say. */
+static int gen_is_hidden(const gen_code *c, const lang_node *n)
+{
+    return c->hidden != 0 && n->kind == N_NAME && n->nlen == c->hiddenlen &&
+           lang_same(n->name, c->hidden, c->hiddenlen);
+}
+
+#define GEN_NO_CTX "a function with a name does not see the context of the function it is called inside"
 
 /* An array type's element width in bytes, or 0. */
 static uint32_t gen_array_width(uint8_t t)
@@ -619,6 +640,133 @@ __attribute__((noinline)) static int gen_fallible(gen_comp *g, gen_code *c, cons
     return 0;
 }
 
+/* A function's body where it is called: like gen_body, but what follows is
+   the caller's code, so it ends at a label rather than at EXIT. A body that
+   can fall off its end answers 0, as one the host runs does. */
+static int gen_body_inline(gen_comp *g, gen_code *c, const lang_node *lit)
+{
+    if (lit->arrow) {
+        lang_node ret;
+
+        __builtin_memset(&ret, 0, sizeof(ret));
+        ret.kind = N_RETURN;
+        ret.line = lit->b->line;
+        ret.col = lit->b->col;
+        ret.a = (lang_node *)lit->b;
+        if (gen_return(g, c, &ret) != 0)
+            return -1;
+    } else if (gen_block(g, c, lit->b) != 0) {
+        return -1;
+    }
+    if (!lit->arrow && !gen_leaves(lit->b) &&
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 0, 0, 0, 0)) != 0)
+        return -1;
+    gen_place(c, c->exit);
+    return 0;
+}
+
+/* A call to one of the chunk's own functions: its body, compiled here. The
+   arguments land in slots of their own, and the body sees those and nothing
+   else of the caller's, so a name it does not declare is a global, a percpu
+   value or a constant, never a let or a context around it. `return` inside
+   it leaves the body and not the program: it moves its value to r0 and jumps
+   to a label at the end of what is compiled here. The place of the call is
+   the place the body is checked against, so one function called at top level
+   and inside a host's function is checked once for each. */
+__attribute__((noinline)) static int gen_inline(gen_comp *g, gen_code *c, const lang_node *n,
+                                                gen_fn *f, gen_val *v)
+{
+    const lang_node *lit = f->node, *p, *arg;
+    gen_local *params = 0, *l, *scope = c->locals;
+    gen_label *exit = c->exit, *done;
+    const char *cname = c->cname;
+    uint32_t cnlen = c->cnlen, frame = c->frame;
+    const char *hidden = c->hidden;
+    uint32_t hiddenlen = c->hiddenlen;
+    uint8_t answer = c->answer, voids = c->returns_void, result;
+    gen_val av;
+    int slot[GEN_MAX_PARAMS], np = 0, i, s0 = 0, t, rc;
+
+    if (f->inlining)
+        return gen_fail_start(g, n->a, "a call to a function the call is inside: a cycle");
+    if (g->inlining == GEN_MAX_INLINE)
+        return gen_fail_start(g, n->a, "calls inside calls past what a chunk holds");
+    for (p = lit->a; p != 0; p = p->next)
+        np++;
+    for (arg = n->b, i = 0; arg != 0; arg = arg->next)
+        i++;
+    if (i != np)
+        return gen_fail_start(g, n->a, "the wrong number of arguments");
+
+    /* the arguments, read where the call is, each into a slot of its own */
+    for (arg = n->b, p = lit->a, i = 0; arg != 0; arg = arg->next, p = p->next, i++) {
+        if (gen_expr(g, c, arg, &av) != 0)
+            return -1;
+        if (av.type == MOTH_T_VOID || !gen_compatible(p->type, av.type))
+            return gen_fail_start(g, arg, "an argument of another type than the parameter");
+        if ((slot[i] = gen_slot(g, c, arg)) == 0 || gen_inreg(g, c, &av, arg) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, av.reg, slot[i], 0)) != 0)
+            return -1;
+        gen_free(c, &av);
+    }
+    for (p = lit->a, i = 0; p != 0; p = p->next, i++) {
+        if ((l = lang_new(g->ar, sizeof(*l))) == 0)
+            return lang_fail(g->e, n->line, n->col, "the chunk is past the compile arena", 0, 0);
+        l->name = p->name;
+        l->nlen = p->nlen;
+        l->type = p->type;
+        l->slot = slot[i];
+        l->next = params;
+        params = l;
+    }
+    /* r0 is where the body leaves its answer: what the caller holds there waits */
+    if ((c->busy & 1u) &&
+        ((s0 = gen_slot(g, c, n)) == 0 ||
+         gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, 0, s0, 0)) != 0))
+        return -1;
+    if ((done = gen_label_new(g)) == 0)
+        return -1;
+
+    c->locals = params;
+    c->cname = 0;                       /* nor the context of a function around it */
+    c->cnlen = 0;
+    c->hidden = cname;
+    c->hiddenlen = cnlen;
+    c->exit = done;
+    c->answer = lit->type;
+    c->returns_void = 0;
+    f->inlining = 1;
+    g->inlining++;
+    rc = gen_body_inline(g, c, lit);
+    g->inlining--;
+    f->inlining = 0;
+    result = c->answer;                 /* declared, or what its returns answered */
+    c->locals = scope;
+    c->cname = cname;
+    c->cnlen = cnlen;
+    c->hidden = hidden;
+    c->hiddenlen = hiddenlen;
+    c->exit = exit;
+    c->answer = answer;
+    c->returns_void = voids;
+    if (rc != 0)
+        return -1;
+
+    v->is_const = 0;
+    v->type = result;
+    v->reg = GEN_NOREG;
+    if (result != MOTH_T_VOID) {
+        if ((t = gen_reg(g, c, n)) < 0 ||
+            (t != 0 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, t, 0, 0, 0)) != 0))
+            return -1;
+        v->reg = t;
+    }
+    if (s0 != 0 && gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, 0, GEN_FP, s0, 0)) != 0)
+        return -1;
+    c->frame = frame;
+    return 0;
+}
+
 static int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 {
     const lang_node *callee = n->a, *arg;
@@ -688,6 +836,13 @@ static int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
         if (conv == 32)
             return gen_emit(g, c, GEN_INSN(ISA_ALU | ISA_X | ISA_MOV, v->reg, v->reg, 0, 0));
         return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_AND, v->reg, 0, 0, (1 << conv) - 1));
+    }
+
+    if (callee->kind == N_NAME) {
+        gen_fn *own = gen_fn_find(g, callee->name, callee->nlen);
+
+        if (own != 0)
+            return gen_inline(g, c, n, own, v);
     }
 
     if ((fn = gen_libfn_find(g, callee)) == 0)
@@ -830,6 +985,8 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
         v->reg = GEN_NOREG;
         return 0;
     }
+    if (gen_is_hidden(c, n))
+        return gen_fail(g, n, GEN_NO_CTX);
     return gen_fail(g, n, "no such name");
 }
 
@@ -986,6 +1143,8 @@ static int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
         const moth_field *f = 0;
         uint32_t i;
 
+        if (gen_is_hidden(c, n->a))
+            return gen_fail(g, n->a, GEN_NO_CTX);
         if (!gen_is_ctx(c, n->a))
             return gen_fail_plain(g, n, "a name with a dot is a library function, and this one is not called");
         for (i = 0; i < c->ctx->nfields; i++)
@@ -1521,6 +1680,49 @@ __attribute__((noinline)) static int gen_global_decl(gen_comp *g, gen_code *c, c
     return n->a != 0 ? gen_store_global(g, c, sym, &v, n) : 0;
 }
 
+/* `fn name(p: T, …) -> T …` at top level: the chunk's own, which its code
+   from here on may call. One namespace with the state's names, the
+   provider's functions and its constants. It is not in the state, so a
+   later chunk does not see it. */
+__attribute__((noinline)) static int gen_fn_decl(gen_comp *g, const lang_node *n)
+{
+    lang_node as_name;
+    const lang_node *p, *q;
+    gen_fn *f;
+    int np = 0;
+
+    __builtin_memset(&as_name, 0, sizeof(as_name));
+    as_name.kind = N_NAME;
+    as_name.name = n->name;
+    as_name.nlen = n->nlen;
+    if (gen_fn_find(g, n->name, n->nlen) != 0)
+        return gen_fail(g, n, "a function by this name is already in the chunk");
+    if (gen_const_find(g, n->name, n->nlen) != 0)
+        return gen_fail(g, n, "a declaration by the name of a constant");
+    if (gen_libfn_find(g, &as_name) != 0)
+        return gen_fail(g, n, "a declaration by the name of a host function");
+    if (gen_sym_find(g, n->name, n->nlen) != 0)
+        return gen_fail(g, n, "a declaration by the name of a value in the state");
+    if (g->e->what != 0)
+        return -1;
+    for (p = n->a; p != 0; p = p->next) {
+        np++;
+        for (q = n->a; q != p; q = q->next)
+            if (q->nlen == p->nlen && lang_same(q->name, p->name, p->nlen))
+                return gen_fail(g, p, "two parameters by one name");
+    }
+    if (np > GEN_MAX_PARAMS)
+        return gen_fail(g, n, "a function of more parameters than a chunk holds");
+    if ((f = lang_new(g->ar, sizeof(*f))) == 0)
+        return lang_fail(g->e, n->line, n->col, "the chunk is past the compile arena", 0, 0);
+    f->name = n->name;
+    f->nlen = n->nlen;
+    f->node = n;
+    f->next = g->fns;
+    g->fns = f;
+    return 0;
+}
+
 __attribute__((noinline)) static int gen_percpu_decl(gen_comp *g, const lang_node *n)
 {
     gen_sym *sym;
@@ -1596,6 +1798,10 @@ static int gen_stmt(gen_comp *g, gen_code *c, const lang_node *n)
         if (c->in_fn)
             return gen_fail(g, n, "a percpu value is declared at top level");
         return gen_percpu_decl(g, n);
+    case N_FN:
+        if (c->in_fn)
+            return gen_fail(g, n, "a function with a name is declared at top level");
+        return gen_fn_decl(g, n);
     case N_ASSIGN:
         return gen_assign(g, c, n);
     case N_IF: {

@@ -110,6 +110,7 @@ host.later(1, fn(e) { … })
 | a parameter's type | written, except where the literal is passed straight to a host function, which gives its parameter the host's context type |
 | what it answers | what its `return`s answer, one type; `=> e` answers `e`. A function the host runs that answers nothing answers 0 |
 | a call | inlined. A call graph with a cycle is refused, so there is no recursion |
+| what a named function sees | its parameters, and the state's names and the provider's: not a `let` of the code around the call, and not the context of a function it is called inside — those are a capture, which is the literal's. So the same function called in two places reads the same names in both, and is checked against each place it is called |
 | a function as a value | held in a `let`, passed to a function or a host function. Not stored in a global or a table: it is a program, not data |
 | a capture | a literal may read a `let` of the code around it. It reads the value **at the moment the host function took the function**, and may not write it |
 

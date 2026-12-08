@@ -5,6 +5,8 @@
 #include "lang.h"
 
 #define GEN_MAX_PROGS   16      /* the top level and fifteen functions */
+#define GEN_MAX_INLINE  8       /* calls to a chunk's own functions, one inside another */
+#define GEN_MAX_PARAMS  5       /* a chunk's own function takes this many */
 
 typedef struct gen_local {
     const char *name;
@@ -57,6 +59,17 @@ typedef struct gen_sym {
     struct gen_sym *next;
 } gen_sym;
 
+/* A function the chunk declares by name. It is not data: a call to it is
+   its body, compiled again where the call is, so the place it is called
+   from is the place it is checked against. */
+typedef struct gen_fn {
+    const char *name;
+    uint32_t nlen;
+    const lang_node *node;      /* its N_FN: parameters, body, result type */
+    uint8_t inlining;           /* on the way into its own body: a cycle */
+    struct gen_fn *next;
+} gen_fn;
+
 struct gen_label;
 
 /* A global a function reads, or sets with `=`: one that does both is refused. */
@@ -78,6 +91,9 @@ typedef struct gen_code {
     struct gen_code *outer;
     const char *cname;          /* the name its context parameter goes by */
     uint32_t cnlen;
+    const char *hidden;         /* that name, while a function with a name is
+                                   compiled here: out of scope, and said so */
+    uint32_t hiddenlen;
     gen_local *locals;
     gen_touch *touched;
     struct gen_label *exit;
@@ -95,6 +111,8 @@ typedef struct gen_comp {
     uint32_t nprogs;
     gen_sym *syms;
     uint32_t ndecl[GEN_NKINDS]; /* new to the state, by moth_kind */
+    gen_fn *fns;                /* the chunk's own functions, latest first */
+    uint32_t inlining;          /* calls open at once */
     uint32_t ctx_size;
     uintptr_t floor;
 } gen_comp;

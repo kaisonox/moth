@@ -154,16 +154,28 @@ static int parse_prec(lang_tok t)
     }
 }
 
-__attribute__((noinline)) static lang_node *parse_fn(lang_parser *ps)
+/* `fn` already read. With `named`, a name may follow, and then the function
+   is one the chunk calls: its parameters are typed, and so is its result.
+   Without, it is a literal, whose types come from the host function it goes
+   to. The name, if there is one, is the node's. */
+__attribute__((noinline)) static lang_node *parse_fn(lang_parser *ps, int named)
 {
     lang_pos at = PS_POS(ps);
     lang_node *fn = parse_node(ps, N_FN, at), **tail;
 
     if (fn == 0 || parse_next(ps) != 0)
         return 0;
-    if (PS_TOK(ps).t == T_NAME)
-        return parse_fail(ps, "a function with a name is not built; pass a literal fn(c) { … }");
-    if (parse_expect(ps, T_LPAREN, "( after fn") != 0)
+    if (PS_TOK(ps).t == T_NAME) {
+        if (!named)
+            return parse_fail(ps, "a function with a name is declared at top level, "
+                                  "not where a value goes");
+        fn->name = PS_TOK(ps).s;
+        fn->nlen = PS_TOK(ps).len;
+        if (parse_next(ps) != 0)
+            return 0;
+    }
+    named = fn->name != 0;
+    if (parse_expect(ps, T_LPAREN, named ? "( after a function's name" : "( after fn") != 0)
         return 0;
     tail = &fn->a;
     while (PS_TOK(ps).t != T_RPAREN) {
@@ -179,8 +191,16 @@ __attribute__((noinline)) static lang_node *parse_fn(lang_parser *ps)
         tail = &p->next;
         if (parse_next(ps) != 0)
             return 0;
-        if (PS_TOK(ps).t == T_COLON)
-            return parse_fail(ps, "a parameter's type is not built: it comes from the library function");
+        if (PS_TOK(ps).t == T_COLON) {
+            if (!named)
+                return parse_fail(ps, "a parameter's type is not built: it comes from the library function");
+            if (parse_next(ps) != 0 || parse_type(ps, &p->type, &p->ival) != 0)
+                return 0;
+            if (p->type == MOTH_T_U8_ARRAY)
+                return parse_fail(ps, "a parameter is one word: an array goes to a host function");
+        } else if (named) {
+            return parse_fail(ps, "a parameter of a function with a name says its type: n: u64");
+        }
         if (PS_TOK(ps).t == T_COMMA) {
             if (parse_next(ps) != 0)
                 return 0;
@@ -190,8 +210,14 @@ __attribute__((noinline)) static lang_node *parse_fn(lang_parser *ps)
     }
     if (parse_next(ps) != 0)
         return 0;
-    if (PS_TOK(ps).t == T_ARROW)
-        return parse_fail(ps, "a result type is not built");
+    if (PS_TOK(ps).t == T_ARROW) {
+        if (!named)
+            return parse_fail(ps, "a result type is not built");
+        if (parse_next(ps) != 0 || parse_type(ps, &fn->type, &fn->ival) != 0)
+            return 0;
+        if (fn->type == MOTH_T_U8_ARRAY)
+            return parse_fail(ps, "a function answers one word");
+    }
     if (PS_TOK(ps).t == T_FATARROW) {
         int ok = 1;
 
@@ -237,7 +263,7 @@ static lang_node *parse_primary(lang_parser *ps)
             return 0;
         return parse_expect(ps, T_RPAREN, ")") == 0 ? n : 0;
     case T_FN:
-        return parse_fn(ps);
+        return parse_fn(ps, 0);
     case T_STRING: {
         uint8_t *b;
 
@@ -543,6 +569,21 @@ static lang_node *parse_stmt(lang_parser *ps)
         if (!parse_is_end(PS_TOK(ps).t) && (n->a = parse_expr(ps)) == 0)
             return 0;
         return n;
+    case T_FN: {
+        lang_node *fn = parse_fn(ps, 1);
+
+        if (fn == 0)
+            return 0;
+        if (fn->name != 0) {
+            if (ps->block_depth > 0)
+                return parse_fail(ps, "a function with a name is declared at top level");
+            return fn;
+        }
+        if ((n = parse_node(ps, N_EXPR, at)) == 0)      /* a literal: not a statement */
+            return 0;
+        n->a = fn;
+        return n;
+    }
     case T_FOR: case T_WHILE: case T_BREAK: case T_CONTINUE:
         return parse_fail(ps, "a loop is not built");
     case T_DROP:

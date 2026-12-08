@@ -19,7 +19,7 @@ FUZZ_SECONDS ?= 60
 HOST_CFLAGS  := -std=gnu99 -O1 -g -Iinclude $(WARN) \
                 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 
-# What a KernelPatch module builds with: no FPSIMD, x18 kept for the shadow
+# The flags a kernel module builds with: no FPSIMD, x18 kept for the shadow
 # call stack, no libc, atomics inline, and a frame small enough for a kernel stack.
 CROSS_CFLAGS := --target=aarch64-linux-gnu -std=gnu99 -O2 -Iinclude $(WARN) \
                 -ffreestanding -nostdlibinc -fno-stack-protector \
