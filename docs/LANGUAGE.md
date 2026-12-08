@@ -329,7 +329,8 @@ its context in `r1`, when it chooses. What it answers is in `r0`.
 | memory | one arena for the compile, freed when it ends; programs allocated when the chunk is built; the state's tables when the host makes it. Nothing is allocated while a function runs |
 | recursion | the parser's depth, counted — §6; and the stack below the compiler, if the host bounds it |
 | output | one program for the top level, and one per function a host function takes |
-| loops | unrolled: the VM has no backward jump. A program past `MOTH_MAX_INSNS` is refused with the size it would have had |
+| loops | unrolled: the VM has no backward jump, so `max` is not a hint but what lets a loop be written, and a loop that unrolls past `MOTH_MAX_INSNS` is refused with what it would have taken. A range of two constants costs no test and gives each copy its name as a constant; one that ends at a value is tested once a copy |
+| a loop's `else` | runs when the loop used up its `max` with its test still true: that is the loss a bound can cause, and the `else` is where a chunk counts it. A loop its range or its condition ended, or that left by `break`, steps over it. It is compiled either way |
 | cost | the VM's, per program: the longest path, a call at its declared cost. A host may refuse a function above a ceiling |
 | failure | `line:col: what`, and nothing run |
 
@@ -419,7 +420,7 @@ hash table.
 
 | | What would settle it |
 |---|---|
-| a bounded loop instruction against unrolling | the size of real functions' loops after unrolling, against `MOTH_MAX_INSNS` |
+| a bounded loop instruction against unrolling | unrolling is built; whether an instruction is worth it is the size of real chunks' loops against `MOTH_MAX_INSNS`, now that they can be written |
 | per-thread storage | a host that names a thread, and a key it gives the language |
 | an array of a width other than `u8`, past 256 bytes, indexed, built from others, or outside a `let` | a chunk that needs it, against the 512-byte stack |
 | whether `x / 0` is worth an instruction on every division | the count of divisions by something not a constant in real chunks |

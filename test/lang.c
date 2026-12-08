@@ -520,6 +520,113 @@ static void test_swap_cas(void)
     REFUSE("global g: u64\nswap(g, true)", 2, 9, "another type");
 }
 
+/* A loop, unrolled: `max` bounds it, `else` catches the bound. */
+static void test_loop(void)
+{
+    const char *src =
+        "global sum: u64\n"
+        "global cut: u64\n"
+        "host.later(1, fn(e) {\n"
+        "    for i in 0..e.x max 4 {\n"
+        "        sum += e.v(i)\n"
+        "    } else { cut += 1 }\n"
+        "})\n";
+    moth_lang_error e;
+    moth_chunk *c;
+    tuser u = { 0 };
+    moth_exec x;
+    trec ctx;
+    uint64_t r;
+
+    /* a range of constants: the name folds into the body */
+    EVAL("let s = 0\nfor i in 0..5 max 8 { s += i }\nreturn s", 10);
+    EVAL("let s = 0\nfor i in 1..4 max 8 { s = s * 10 + i }\nreturn s", 123);
+    EVAL("let s = 0\nfor i in 0..0 max 8 { s += 1 }\nreturn s", 0);
+    EVAL("let s = 0\nfor i in 5..0 max 8 { s += 1 }\nreturn s", 0);
+    EVAL("let s = 0\nfor i in -2..2 max 8 { s += 1 }\nreturn s", 4);
+    /* max cuts the range short, and the else says it did */
+    EVAL("let s = 0\nfor i in 0..100 max 3 { s += 1 }\nreturn s", 3);
+    EVAL("let s = 0\nfor i in 0..100 max 3 { s += 1 } else { s += 100 }\nreturn s", 103);
+    EVAL("let s = 0\nfor i in 0..2 max 3 { s += 1 } else { s += 100 }\nreturn s", 2);
+    /* a limit that is a value: the test runs each copy */
+    EVAL("let n = 3\nlet s = 0\nfor i in 0..n max 8 { s += i }\nreturn s", 3);
+    EVAL("let n = 9\nlet s = 0\nfor i in 0..n max 4 { s += 1 } else { s += 100 }\nreturn s", 104);
+    EVAL("let n = 2\nlet s = 0\nfor i in 0..n max 4 { s += 1 } else { s += 100 }\nreturn s", 2);
+    EVAL("let n = 0\nlet s = 7\nfor i in 0..n max 4 { s += 1 }\nreturn s", 7);
+    /* a start that is a value: the name lives in a slot and counts up */
+    EVAL("let a = 2\nlet b = 6\nlet s = 0\nfor i in a..b max 8 { s += i }\nreturn s", 2+3+4+5);
+    EVAL("let a = 2\nlet s = 0\nfor i in a..9 max 3 { s += i } else { s += 100 }\nreturn s", 2+3+4+100);
+    /* break and continue */
+    EVAL("let s = 0\nfor i in 0..10 max 10 { if i == 4 { break }\n s += 1 }\nreturn s", 4);
+    EVAL("let s = 0\nfor i in 0..6 max 8 { if i == 2 { continue }\n s += i }\nreturn s", 0+1+3+4+5);
+    /* break steps over the else; running out of max falls into it */
+    EVAL("let s = 0\nfor i in 0..9 max 4 { break } else { s = 1 }\nreturn s", 0);
+    EVAL("let s = 0\nfor i in 0..9 max 4 { s += 1 } else { s = 99 }\nreturn s", 99);
+    /* while */
+    EVAL("let n = 0\nwhile n < 5 max 8 { n += 1 }\nreturn n", 5);
+    EVAL("let n = 0\nwhile n < 100 max 3 { n += 1 }\nreturn n", 3);
+    EVAL("let n = 0\nlet c = 0\nwhile n < 100 max 3 { n += 1 } else { c = 1 }\nreturn c", 1);
+    EVAL("let n = 0\nwhile false max 3 { n += 1 }\nreturn n", 0);
+    EVAL("let n = 7\nwhile n > 0 max 8 { n -= 1; if n == 3 { break } }\nreturn n", 3);
+    /* a loop inside a loop, and a return out of both */
+    EVAL("let s = 0\nfor i in 0..3 max 4 { for j in 0..3 max 4 { s += 1 } }\nreturn s", 9);
+    EVAL("for i in 0..4 max 4 { for j in 0..4 max 4 { if i * j == 6 { return 6 } } }\nreturn 0", 6);
+    /* a loop in a function the chunk declares, and one around a call */
+    EVAL("fn tri(n: u64) -> u64 { let s = 0\nfor i in 0..n max 8 { s += i }\nreturn s }\n"
+         "return tri(4) + tri(3)", 6 + 3);
+    EVAL("fn one() -> u64 => 1\nlet s = 0\nfor i in 0..4 max 4 { s += one() }\nreturn s", 4);
+    /* a fallible call in a loop, with else */
+    EVAL("let s = 0\nfor i in 0..4 max 4 { s += host.read(i) else 0 }\nreturn s", 10+11+12+13);
+    EVAL("let s = 0\nfor i in 6..12 max 8 { s += host.read(i) else break }\nreturn s", 16+17);
+    EVAL("let s = 0\nfor i in 0..12 max 16 { let v = host.read(i) else continue\n s += 1 }\nreturn s", 8);
+    /* the loop's name, in a function the host runs, over a context field */
+    c = compile(src, &e);
+    CHECK(c != 0);
+    if (c == 0) {
+        printf("  %u:%u %s %.*s\n", e.line, e.col, e.what, (int)e.namelen, e.name ? e.name : "");
+        return;
+    }
+    CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.v[0] = 5; ctx.v[1] = 6; ctx.v[2] = 7; ctx.v[3] = 8;
+    ctx.x = 3;
+    CHECK_EQ(run_fn(c, 1, &ctx, 0, &r), 0);
+    CHECK_EQ(value_of(c, "sum"), 18);           /* three of them */
+    CHECK_EQ(value_of(c, "cut"), 0);
+    ctx.x = 9;
+    CHECK_EQ(run_fn(c, 1, &ctx, 0, &r), 0);
+    CHECK_EQ(value_of(c, "sum"), 18 + 5 + 6 + 7 + 8);
+    CHECK_EQ(value_of(c, "cut"), 1);            /* it ran out of max */
+    release(c);
+
+    /* max is required, and bounded */
+    REFUSE("for i in 0..4 { }", 1, 15, "max N after a loop");
+    REFUSE("while true { }", 1, 12, "max N after a loop");
+    REFUSE("for i in 0..4 max 0 { }", 1, 19, "max is from 1 to 4096");
+    REFUSE("for i in 0..4 max 4097 { }", 1, 19, "max is from 1 to 4096");
+    REFUSE("for i in 0..4 max n { }", 1, 19, "max takes a number");
+    /* a loop that would not fit */
+    REFUSE("global g: u64\nfor i in 0..4000 max 4000 { g += 1\ng += 2\ng += 3 }", 2, 1,
+           "unrolls past 4096");
+    /* what is not built */
+    REFUSE("for k, v in m max 4 { }", 1, 6, "walk a table");
+    REFUSE("for x in m max 4 { }", 1, 12, "a range, a .. b");
+    /* break and continue need a loop */
+    REFUSE("break", 1, 1, "break is inside a loop");
+    REFUSE("continue", 1, 1, "continue is inside a loop");
+    REFUSE("for i in 0..2 max 2 { }\nbreak", 2, 1, "break is inside a loop");
+    REFUSE("fn f() { break }\nfor i in 0..2 max 2 { f() }", 1, 10, "break is inside a loop");
+    /* the loop's own name */
+    REFUSE("for i in 0..4 max 4 { i = 1 }", 1, 23, "read, not assigned");
+    REFUSE("for i in 0..4 max 4 { i += 1 }", 1, 23, "read, not assigned");
+    REFUSE("let i = 1\nfor i in 0..4 max 4 { }", 2, 1, "already in scope");
+    REFUSE("for i in 0..4 max 4 { }\nreturn i", 2, 8, "no such name");
+    /* a range of integers */
+    REFUSE("for i in true..4 max 4 { }", 1, 1, "between two integers");
+    REFUSE("let b: u8[4]\nfor i in 0..b max 4 { }", 2, 13, "an array is compared");
+    REFUSE("while 1 max 4 { }", 1, 7, "a condition is a bool");
+}
+
 /* A function the chunk declares: its body compiled where it is called. */
 static void test_named_fn(void)
 {
@@ -637,7 +744,6 @@ static void test_named_fn(void)
 static void test_refusals(void)
 {
     REFUSE("let x = 1\nlet x = 2", 2, 5, "already in scope");
-    REFUSE("for i in x {}", 1, 1, "loop is not built");
     REFUSE("x = 1", 1, 1, "no such name");
     REFUSE("return \"s\"", 1, 8, "a string is compared with a u8 array");
     REFUSE("/* open", 1, 1, "does not end");
@@ -1124,7 +1230,7 @@ static void test_else(void)
     REFUSE("host.check(1) else 0", 1, 20, "answers nothing");
     REFUSE("let n = host.read(9) else true", 1, 27, "another type");
     REFUSE("let n = host.wide(1, 2, 3, 4, 5) else 0", 1, 9, "at most 4");
-    REFUSE("let n = host.read(9) else break", 1, 27, "loop");
+    REFUSE("let n = host.read(9) else break", 1, 27, "break is inside a loop");
     REFUSE("let x = 1\nlet y = x else 0", 2, 11, "else follows a call");
     REFUSE("let n = host.read(9) else { global g: u64; return }", 1, 29, "top level");
 }
@@ -1219,6 +1325,7 @@ int main(void)
     test_else();
     test_u8_array();
     test_named_fn();
+    test_loop();
     test_state();
     test_spaces();
     test_refusals();

@@ -16,10 +16,10 @@ builds the part below.
 | runs | RFC 9669 base32, base64, divmul32, divmul64, atomic32, atomic64 |
 | refuses | backward jumps, program-local calls, the legacy packet loads, every 64-bit immediate but an integer and a map value |
 | maps | array, per-CPU array |
-| compiles | `s64` `u64` `bool` `handle`, `let`, `if`/`else`, arithmetic, comparison, `&&` `||`, `u8`…`s64()`, `global` with `=` and `+=` `-=` `\|=` `&=` `^=` (a function may not both read one and set it with `=`), `swap(g, v)` and `cas(g, old, new)`, `percpu` with `+=` `-=` in a function and read summed at top level, a state cut into spaces, where a later chunk in one sees its names and a name declared again keeps its value, a call to a host function, `else` on one that can fail (a value, `return`, or a block that leaves, with `err`), `let b: u8[N]` passed to one and tested with `b == "…"` and `starts(b, "…")`, a function literal passed to one, `fn(e) { … }` or `fn(e) => …`, the fields of its parameter, `fn` with a name at top level, its parameters and result typed, called at top level or inside a function the host runs with its body compiled at the call, `return`, a chunk that is one expression |
+| compiles | `s64` `u64` `bool` `handle`, `let`, `if`/`else`, arithmetic, comparison, `&&` `||`, `u8`…`s64()`, `global` with `=` and `+=` `-=` `\|=` `&=` `^=` (a function may not both read one and set it with `=`), `swap(g, v)` and `cas(g, old, new)`, `percpu` with `+=` `-=` in a function and read summed at top level, a state cut into spaces, where a later chunk in one sees its names and a name declared again keeps its value, a call to a host function, `else` on one that can fail (a value, `return`, or a block that leaves, with `err`), `let b: u8[N]` passed to one and tested with `b == "…"` and `starts(b, "…")`, a function literal passed to one, `fn(e) { … }` or `fn(e) => …`, the fields of its parameter, `fn` with a name at top level, its parameters and result typed, called at top level or inside a function the host runs with its body compiled at the call, `for i in a..b max N` and `while e max N` unrolled, with `break`, `continue` and an `else` the bound falls into, `return`, a chunk that is one expression |
 | refuses | the rest of the language, at its line and column |
 | exercised | host: every class, every refusal, every fault; the language's forms and refusals, under ASan and UBSan. libFuzzer: any bytes as a program, any bytes as a chunk |
-| not built | a hash map, a loop; a keyed percpu value, reading a percpu value in a function, a table, an array of another width than `u8`, indexing one or building one, a function as a value or kept in the state for a later chunk, a capture, `drop` |
+| not built | a hash map; a keyed percpu value, reading a percpu value in a function, a table, walking one or an array with `for`, an array of another width than `u8`, indexing one or building one, a function as a value or kept in the state for a later chunk, a capture, `drop` |
 
 ## Build
 
@@ -48,6 +48,6 @@ make fuzz-lang # libFuzzer on text
 
 | | |
 |---|---|
-| a loop | no jump goes backward, so a program that needs one cannot be written |
+| a loop that is not unrolled | no jump goes backward, so a loop is as many copies as its `max`: one a chunk cannot bound, or whose copies pass `MOTH_MAX_INSNS`, cannot be written |
 | the cost of a memory check | every load and store scans the stack, the context and each map. A pass at load could prove most of them; it is not written |
 | a long chain | `a + b + c …` is compiled by recursing once per operator, so it is a nesting like any other: past 32 operators it is refused, and the stack an embedder gives may refuse it sooner |

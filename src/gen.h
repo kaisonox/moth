@@ -12,8 +12,11 @@ typedef struct gen_local {
     const char *name;
     uint32_t nlen;
     uint8_t type;
-    int slot;                   /* below r10; an array runs up from it */
+    int slot;                   /* below r10; an array runs up from it. 0 when konst */
     uint32_t count;             /* an array's N */
+    uint8_t fixed;              /* a loop's own name: read, never assigned */
+    uint8_t konst;              /* this copy of an unrolled loop knows it: `k` */
+    int64_t k;
     struct gen_local *next;
 } gen_local;
 
@@ -97,6 +100,8 @@ typedef struct gen_code {
     gen_local *locals;
     gen_touch *touched;
     struct gen_label *exit;
+    struct gen_label *brk;      /* where `break` goes; 0 outside a loop */
+    struct gen_label *cont;     /* where `continue` goes: this copy's end */
 } gen_code;
 
 typedef struct gen_comp {

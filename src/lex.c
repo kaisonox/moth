@@ -168,6 +168,7 @@ static const struct { char a, b; lang_tok t; } lex_ops[] = {
     { '-', '=', T_SUBEQ }, { '|', '=', T_OREQ }, { '&', '=', T_ANDEQ }, { '^', '=', T_XOREQ },
     { '=', '=', T_EQ }, { '!', '=', T_NE }, { '<', '=', T_LE }, { '>', '=', T_GE },
     { '<', '<', T_SHL }, { '>', '>', T_SHR }, { '&', '&', T_ANDAND }, { '|', '|', T_OROR },
+    { '.', '.', T_DOTDOT },
     { ',', 0, T_COMMA }, { '.', 0, T_DOT }, { ':', 0, T_COLON }, { ';', 0, T_SEMI },
     { '@', 0, T_AT }, { '$', 0, T_DOLLAR }, { '=', 0, T_ASSIGN }, { '<', 0, T_LT },
     { '>', 0, T_GT }, { '+', 0, T_PLUS }, { '-', 0, T_MINUS }, { '*', 0, T_STAR },

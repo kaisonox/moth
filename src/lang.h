@@ -34,15 +34,16 @@ void lang_arena_free(lang_arena *ar);
 typedef enum lang_tok {
     T_EOF = 0, T_NL, T_INT, T_NAME, T_STRING,
     T_LPAREN, T_RPAREN, T_LBRACE, T_RBRACE, T_LBRACK, T_RBRACK,
-    T_COMMA, T_DOT, T_COLON, T_SEMI, T_AT, T_DOLLAR, T_ARROW, T_FATARROW,
+    T_COMMA, T_DOT, T_DOTDOT, T_COLON, T_SEMI, T_AT, T_DOLLAR, T_ARROW, T_FATARROW,
     T_ASSIGN, T_ADDEQ, T_SUBEQ, T_OREQ, T_ANDEQ, T_XOREQ,
     T_EQ, T_NE, T_LT, T_LE, T_GT, T_GE, T_SHL, T_SHR,
     T_PLUS, T_MINUS, T_STAR, T_SLASH, T_PERCENT, T_AMP, T_PIPE, T_CARET,
     T_BANG, T_TILDE, T_ANDAND, T_OROR,
     /* keywords */
     T_FN, T_LET, T_GLOBAL, T_PERCPU, T_IF, T_ELSE, T_RETURN, T_TRUE, T_FALSE,
+    T_FOR, T_IN, T_WHILE, T_MAX, T_BREAK, T_CONTINUE,
     /* keywords of the language that this compiler does not build */
-    T_FOR, T_IN, T_WHILE, T_MAX, T_BREAK, T_CONTINUE, T_DROP,
+    T_DROP,
     T_BAD,
 } lang_tok;
 
@@ -79,6 +80,7 @@ uint32_t lex_string(const lang_token *t, uint8_t *out);
 typedef enum lang_kind {
     N_INT, N_BOOL, N_STRING, N_NAME, N_UNARY, N_BINARY, N_CALL, N_DOT, N_FN,
     N_LET, N_GLOBAL, N_PERCPU, N_ASSIGN, N_IF, N_RETURN, N_EXPR, N_BLOCK,
+    N_FOR, N_WHILE, N_BREAK, N_CONTINUE,
 } lang_kind;
 
 typedef struct lang_node {

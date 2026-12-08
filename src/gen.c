@@ -312,6 +312,7 @@ __attribute__((noinline)) static int gen_conv(const lang_node *callee, int *is_s
 static int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 static int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label *l);
 static int gen_block(gen_comp *g, gen_code *c, const lang_node *b);
+static int gen_stmt(gen_comp *g, gen_code *c, const lang_node *n);
 static int gen_return(gen_comp *g, gen_code *c, const lang_node *n);
 static int gen_bool_value(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 static const gen_local *gen_array_arg(gen_comp *g, gen_code *c, const lang_node *n, const char *what);
@@ -606,8 +607,8 @@ __attribute__((noinline)) static int gen_fallible(gen_comp *g, gen_code *c, cons
         gen_jump(g, c, ISA_JMP | ISA_K | ISA_JEQ, r, -1, 0, ok) != 0)
         return -1;
     c->busy &= (uint16_t)~(1u << r);
-    if (alt->kind == N_RETURN) {
-        if (gen_return(g, c, alt) != 0)
+    if (alt->kind == N_RETURN || alt->kind == N_BREAK || alt->kind == N_CONTINUE) {
+        if (gen_stmt(g, c, alt) != 0)
             return -1;
     } else if (alt->kind == N_BLOCK) {
         gen_local *scope = c->locals, *err = lang_new(g->ar, sizeof(*err));
@@ -678,7 +679,7 @@ __attribute__((noinline)) static int gen_inline(gen_comp *g, gen_code *c, const 
 {
     const lang_node *lit = f->node, *p, *arg;
     gen_local *params = 0, *l, *scope = c->locals;
-    gen_label *exit = c->exit, *done;
+    gen_label *exit = c->exit, *brk = c->brk, *cont = c->cont, *done;
     const char *cname = c->cname;
     uint32_t cnlen = c->cnlen, frame = c->frame;
     const char *hidden = c->hidden;
@@ -733,6 +734,8 @@ __attribute__((noinline)) static int gen_inline(gen_comp *g, gen_code *c, const 
     c->hidden = cname;
     c->hiddenlen = cnlen;
     c->exit = done;
+    c->brk = 0;                         /* a loop around the call is not its own */
+    c->cont = 0;
     c->answer = lit->type;
     c->returns_void = 0;
     f->inlining = 1;
@@ -747,6 +750,8 @@ __attribute__((noinline)) static int gen_inline(gen_comp *g, gen_code *c, const 
     c->hidden = hidden;
     c->hiddenlen = hiddenlen;
     c->exit = exit;
+    c->brk = brk;
+    c->cont = cont;
     c->answer = answer;
     c->returns_void = voids;
     if (rc != 0)
@@ -950,6 +955,13 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
     if ((l = gen_local_find(c, n->name, n->nlen)) != 0) {
         if (gen_array_width(l->type) != 0)
             return gen_fail(g, n, "an array is compared with a string, or passed to starts or a host function");
+        if (l->konst) {
+            v->is_const = 1;
+            v->k = l->k;
+            v->type = l->type;
+            v->reg = GEN_NOREG;
+            return 0;
+        }
         if ((v->reg = gen_reg(g, c, n)) < 0)
             return -1;
         v->is_const = 0;
@@ -1480,6 +1492,8 @@ __attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const 
                                                                            : "no such name");
         }
     }
+    if (l != 0 && l->fixed)
+        return gen_fail(g, lv, "a loop's own name is read, not assigned");
     type = l != 0 ? l->type : sym->type;
     if (n->op != T_ASSIGN && !gen_is_int(type))
         return gen_fail(g, lv, "+= and the rest take an integer");
@@ -1780,6 +1794,141 @@ static int gen_return(gen_comp *g, gen_code *c, const lang_node *n)
     return gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, c->exit);
 }
 
+/* A loop, unrolled: the VM has no backward jump, so `max` is not a hint but
+   what lets a loop be written at all, and the chunk says it. The copies run
+   one after another, each behind the test its kind needs; `break` leaves
+   them and `continue` goes on to the next. A loop that runs out of its `max`
+   with its test still true falls into the `else`, where a chunk counts what
+   it did not get to; one that ended because its test said so, or by `break`,
+   steps over it.
+
+   A range whose start is a constant gives each copy its name as a constant,
+   so what the body does with it folds; one that starts at a value keeps it in
+   a slot and adds 1 at the end of each copy. */
+__attribute__((noinline)) static int gen_loop(gen_comp *g, gen_code *c, const lang_node *n)
+{
+    const lang_node *body = n->b, *els = n->c;
+    gen_local *scope = c->locals, var;
+    gen_label *out, *nxt, *brk = c->brk, *cont = c->cont;
+    uint32_t frame = c->frame, start = c->n, per = 0;
+    uint64_t trips = n->ival, i;
+    int ivar = 0, ilim = 0, konst = 0, test = 1, cut = 1, r;
+    gen_val a, b;
+
+    __builtin_memset(&var, 0, sizeof(var));
+    if (n->kind == N_FOR) {
+        const lang_node *from = n->a, *to = n->a->next;
+
+        if (gen_local_find(c, n->name, n->nlen) != 0)
+            return gen_fail(g, n, "a let by this name is already in scope");
+        if (gen_expr(g, c, from, &a) != 0 || gen_expr(g, c, to, &b) != 0)
+            return -1;
+        if (!gen_is_int(a.type) || !gen_is_int(b.type))
+            return gen_fail_plain(g, n, "a range runs between two integers");
+        var.name = n->name;
+        var.nlen = n->nlen;
+        var.type = gen_arith_type(a.type, b.type);
+        var.fixed = 1;
+        konst = a.is_const;
+        if (a.is_const && b.is_const) {
+            int64_t span = b.k - a.k;
+
+            test = 0;
+            if (span < 0)
+                span = 0;
+            cut = (uint64_t)span > trips;       /* the bound, not the range, ended it */
+            if ((uint64_t)span < trips)
+                trips = (uint64_t)span;
+            gen_free(c, &a);
+            gen_free(c, &b);
+        } else {
+            if ((ilim = gen_slot(g, c, n)) == 0 || gen_inreg(g, c, &b, n) != 0 ||
+                gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, b.reg, ilim, 0)) != 0)
+                return -1;
+            gen_free(c, &b);
+            if (konst) {
+                gen_free(c, &a);
+            } else if ((ivar = gen_slot(g, c, n)) == 0 || gen_inreg(g, c, &a, n) != 0 ||
+                       gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, a.reg, ivar, 0)) != 0) {
+                return -1;
+            } else {
+                gen_free(c, &a);
+                var.slot = ivar;
+            }
+        }
+    }
+    if ((out = gen_label_new(g)) == 0 || (nxt = gen_label_new(g)) == 0)
+        return -1;
+
+    for (i = 0; i < trips; i++) {
+        if (n->kind == N_WHILE) {
+            if (gen_branch(g, c, n->a, 0, out) != 0)       /* false: out of the loop */
+                return -1;
+        } else if (test && konst) {
+            /* this copy's name is a constant: the limit alone needs a register */
+            if ((r = gen_reg(g, c, n)) < 0 ||
+                gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, r, GEN_FP, ilim, 0)) != 0 ||
+                !gen_fits32(a.k + (int64_t)i))
+                return r < 0 ? -1 : gen_fail_plain(g, n, "a range past what one instruction holds");
+            if (gen_jump(g, c, ISA_JMP | ISA_K |
+                         (var.type == MOTH_T_S64 ? ISA_JSLE : ISA_JLE),
+                         r, -1, (int32_t)(a.k + (int64_t)i), out) != 0)
+                return -1;
+            c->busy &= (uint16_t)~(1u << r);
+        } else if (test) {
+            int rl;
+
+            if ((r = gen_reg(g, c, n)) < 0 || (rl = gen_reg(g, c, n)) < 0 ||
+                gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, r, GEN_FP, ivar, 0)) != 0 ||
+                gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, rl, GEN_FP, ilim, 0)) != 0 ||
+                gen_jump(g, c, ISA_JMP | ISA_X |
+                         (var.type == MOTH_T_S64 ? ISA_JSGE : ISA_JGE), r, rl, 0, out) != 0)
+                return -1;
+            c->busy &= (uint16_t)~((1u << r) | (1u << rl));
+        }
+        if (n->kind == N_FOR) {
+            var.konst = (uint8_t)konst;
+            var.k = konst ? a.k + (int64_t)i : 0;
+            var.next = scope;
+            c->locals = &var;
+        }
+        c->brk = out;
+        c->cont = nxt;
+        if (gen_block(g, c, body) != 0)
+            return -1;
+        c->locals = scope;
+        gen_place(c, nxt);
+        if (n->kind == N_FOR && !konst) {
+            if ((r = gen_reg(g, c, n)) < 0 ||
+                gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, r, GEN_FP, ivar, 0)) != 0 ||
+                gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_ADD, r, 0, 0, 1)) != 0 ||
+                gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, r, ivar, 0)) != 0)
+                return -1;
+            c->busy &= (uint16_t)~(1u << r);
+        }
+        /* what one copy costs, and so what the rest of them would */
+        if (i == 0) {
+            per = c->n - start;
+            if (per != 0 && (uint64_t)start + (uint64_t)per * trips > MOTH_MAX_INSNS)
+                return lang_fail(g->e, n->line, n->col,
+                                 "a loop that unrolls past 4096 instructions: lower its max", 0, 0);
+        }
+    }
+    c->brk = brk;
+    c->cont = cont;
+    /* falling past the last copy is the bound reached; a range that ended
+       inside it steps over the else, which is still compiled and checked */
+    if (els != 0) {
+        if (!cut && gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, out) != 0)
+            return -1;
+        if (gen_block(g, c, els) != 0)
+            return -1;
+    }
+    gen_place(c, out);
+    c->frame = frame;
+    return 0;
+}
+
 static int gen_stmt(gen_comp *g, gen_code *c, const lang_node *n)
 {
     gen_val v;
@@ -1823,6 +1972,16 @@ static int gen_stmt(gen_comp *g, gen_code *c, const lang_node *n)
     }
     case N_RETURN:
         return gen_return(g, c, n);
+    case N_FOR: case N_WHILE:
+        return gen_loop(g, c, n);
+    case N_BREAK: case N_CONTINUE: {
+        gen_label *l = n->kind == N_BREAK ? c->brk : c->cont;
+
+        if (l == 0)
+            return gen_fail_plain(g, n, n->kind == N_BREAK ? "break is inside a loop"
+                                                           : "continue is inside a loop");
+        return gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, l);
+    }
     case N_EXPR:
         if (n->a->kind != N_CALL)
             return gen_fail_start(g, n->a, "a value nothing uses");

@@ -303,8 +303,11 @@ static lang_node *parse_alt(lang_parser *ps)
 
     if (t == T_LBRACE)
         return parse_block(ps);
-    if (t == T_BREAK || t == T_CONTINUE)
-        return parse_fail(ps, "a loop is not built");
+    if (t == T_BREAK || t == T_CONTINUE) {
+        if ((n = parse_node(ps, t == T_BREAK ? N_BREAK : N_CONTINUE, at)) == 0)
+            return 0;
+        return parse_next(ps) == 0 ? n : 0;
+    }
     if (t != T_RETURN)
         return parse_unary(ps);
     if ((n = parse_node(ps, N_RETURN, at)) == 0 || parse_next(ps) != 0)
@@ -543,6 +546,77 @@ __attribute__((noinline)) static lang_node *parse_decl(lang_parser *ps, lang_kin
     return n;
 }
 
+/* `max INT`: what makes a loop expressible at all, since it is unrolled. */
+static int parse_max(lang_parser *ps, lang_node *n)
+{
+    if (PS_TOK(ps).t != T_MAX)
+        return parse_fail(ps, "max N after a loop, the most times it runs"), -1;
+    if (parse_next(ps) != 0)
+        return -1;
+    if (PS_TOK(ps).t != T_INT)
+        return parse_fail(ps, "max takes a number"), -1;
+    if (PS_TOK(ps).ival == 0 || PS_TOK(ps).ival > MOTH_MAX_INSNS)
+        return parse_fail(ps, "max is from 1 to 4096"), -1;
+    n->ival = PS_TOK(ps).ival;
+    return parse_next(ps);
+}
+
+/* The body, and the `else` a loop that runs out of its `max` falls into. */
+static int parse_loop_tail(lang_parser *ps, lang_node *n)
+{
+    if (PS_TOK(ps).t != T_LBRACE)
+        return parse_fail(ps, "{ after a loop"), -1;
+    if ((n->b = parse_block(ps)) == 0)
+        return -1;
+    if (PS_TOK(ps).t != T_ELSE)
+        return 0;
+    if (parse_next(ps) != 0)
+        return -1;
+    if (PS_TOK(ps).t != T_LBRACE)
+        return parse_fail(ps, "{ after a loop's else"), -1;
+    return (n->c = parse_block(ps)) != 0 ? 0 : -1;
+}
+
+/* `for NAME in a .. b max N { … } [else { … }]`. */
+__attribute__((noinline)) static lang_node *parse_for(lang_parser *ps)
+{
+    lang_node *n = parse_node(ps, N_FOR, PS_POS(ps));
+
+    if (n == 0 || parse_next(ps) != 0)
+        return 0;
+    if (PS_TOK(ps).t != T_NAME)
+        return parse_fail(ps, "a name after for");
+    n->name = PS_TOK(ps).s;
+    n->nlen = PS_TOK(ps).len;
+    if (parse_next(ps) != 0)
+        return 0;
+    if (PS_TOK(ps).t == T_COMMA)
+        return parse_fail(ps, "two names walk a table, which is not built");
+    if (PS_TOK(ps).t != T_IN)
+        return parse_fail(ps, "in after for's name");
+    if (parse_next(ps) != 0 || (n->a = parse_expr(ps)) == 0)
+        return 0;
+    if (PS_TOK(ps).t != T_DOTDOT)
+        return parse_fail(ps, "a range, a .. b: walking anything else is not built");
+    if (parse_next(ps) != 0 || (n->a->next = parse_expr(ps)) == 0)
+        return 0;
+    if (parse_max(ps, n) != 0 || parse_loop_tail(ps, n) != 0)
+        return 0;
+    return n;
+}
+
+/* `while e max N { … } [else { … }]`. */
+__attribute__((noinline)) static lang_node *parse_while(lang_parser *ps)
+{
+    lang_node *n = parse_node(ps, N_WHILE, PS_POS(ps));
+
+    if (n == 0 || parse_next(ps) != 0 || (n->a = parse_expr(ps)) == 0)
+        return 0;
+    if (parse_max(ps, n) != 0 || parse_loop_tail(ps, n) != 0)
+        return 0;
+    return n;
+}
+
 static lang_node *parse_stmt(lang_parser *ps)
 {
     lang_pos at = PS_POS(ps);
@@ -584,8 +658,14 @@ static lang_node *parse_stmt(lang_parser *ps)
         n->a = fn;
         return n;
     }
-    case T_FOR: case T_WHILE: case T_BREAK: case T_CONTINUE:
-        return parse_fail(ps, "a loop is not built");
+    case T_FOR:
+        return parse_for(ps);
+    case T_WHILE:
+        return parse_while(ps);
+    case T_BREAK: case T_CONTINUE:
+        if ((n = parse_node(ps, t == T_BREAK ? N_BREAK : N_CONTINUE, at)) == 0)
+            return 0;
+        return parse_next(ps) == 0 ? n : 0;
     case T_DROP:
         return parse_fail(ps, "drop is not built");
     default:
