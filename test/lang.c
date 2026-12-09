@@ -212,6 +212,7 @@ static uint64_t eval_at(const char *src, int line, int *rc)
         return r;
     }
     *rc = moth_chunk_run(c, &x, &u, &r);
+    CHECK(x.steps <= moth_chunk_prog(c, 0)->cost);
     release(c);
     return r;
 }
@@ -248,12 +249,15 @@ static void refuse_at(const char *src, uint32_t line, uint32_t col, const char *
 static int run_fn(const moth_chunk *c, uint32_t idx, const trec *ctx, uint32_t cpu, uint64_t *r)
 {
     moth_exec x;
+    int rc;
 
     memset(&x, 0, sizeof(x));
     x.prog = moth_chunk_prog(c, idx);
     x.ctx = ctx;
     x.cpu = cpu;
-    return moth_run(&x, r);
+    rc = moth_run(&x, r);
+    CHECK(x.steps <= x.prog->cost);
+    return rc;
 }
 
 /* The value of `want` in `space`, or 0xbad. */

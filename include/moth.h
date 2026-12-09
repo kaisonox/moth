@@ -128,6 +128,8 @@ typedef struct moth_exec {
     moth_fault fault;
     uint32_t fault_pc;
     uint64_t fault_addr;
+    uint64_t steps;             /* what the run took, counted as prog->cost is: no more
+                                   than it, whether the run reached EXIT or a fault */
 } moth_exec;
 
 /* 0 and r0 in *ret, or -fault with x->fault_pc and x->fault_addr set. */

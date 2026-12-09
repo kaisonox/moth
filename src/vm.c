@@ -11,6 +11,7 @@
         x->fault = (f);                 \
         x->fault_pc = pc;               \
         x->fault_addr = (addr);         \
+        x->steps = steps;               \
         return -(int)(f);               \
     } while (0)
 
@@ -89,6 +90,7 @@ int moth_run(moth_exec *x, uint64_t *ret)
     const moth_insn *in;
     uint64_t r[11];
     uint8_t stack[MOTH_STACK] __attribute__((aligned(16)));
+    uint64_t steps = 0;
     uint32_t pc = 0, i;
     void *m;
 
@@ -156,6 +158,7 @@ int moth_run(moth_exec *x, uint64_t *ret)
 
     for (;;) {
         in = &p->insns[pc];
+        steps++;
         switch (in->op) {
         ALU64(ISA_ADD, D += S)
         ALU64(ISA_SUB, D -= S)
@@ -260,14 +263,17 @@ int moth_run(moth_exec *x, uint64_t *ret)
         case ISA_JMP | ISA_K | ISA_CALL: {
             const moth_helper *h = &env->helpers[in->imm];
 
+            steps += h->cost;
             r[0] = h->fn(x, r[1], r[2], r[3], r[4], r[5]);
             if (x->fault != MOTH_FAULT_NONE) {
                 x->fault_pc = pc;
+                x->steps = steps;
                 return -(int)x->fault;
             }
             break;
         }
         case ISA_JMP | ISA_K | ISA_EXIT:
+            x->steps = steps;
             *ret = r[0];
             return 0;
 

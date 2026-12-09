@@ -46,7 +46,7 @@ Running the first chunk again replaces the callback and keeps `seen`,
 
 | | What the host can rely on | Because |
 |---|---|---|
-| **Bounded** | the steps of the longest path, known when the program is loaded; a run executes no more | no jump goes backward: a loop is written `for … max N` or `while … max N` and unrolled |
+| **Bounded** | the steps of the longest path, known when the program is loaded; a run executes no more, and `x->steps` says what it took | no jump goes backward: a loop is written `for … max N` or `while … max N` and unrolled |
 | **Wait-free** | a run finishes in those steps, whatever other threads are doing | no lock, no retry loop: a shared write is one atomic, and `cas` answers whether it won instead of trying again. A host function is as wait-free as the host wrote it |
 | **No heap** | a run allocates nothing and needs nothing from its embedder but `memset` and `memcpy` | a run touches its 512-byte stack, its read-only context and the state, and nothing else; every other address ends it with a fault |
 | **Race-free by declaration** | a callback that writes no `global` writes no memory another thread writes | where a name lives says how it may be written: `let` on the stack, `percpu` one copy per lane, `global` shared and written only by an atomic. Reading a `global` and setting it with `=` in one callback is refused |
@@ -162,6 +162,7 @@ make test      # host tests, ASan and UBSan
 make cross     # aarch64, -mgeneral-regs-only -ffixed-x18, no libc
 make fuzz      # libFuzzer on programs, FUZZ_SECONDS=60
 make fuzz-lang # libFuzzer on text
+make bench     # time per run and per step, -O2, no sanitizer
 ```
 
 `make cross` fails if the object needs anything but `memset` and `memcpy`.
@@ -183,5 +184,5 @@ make fuzz-lang # libFuzzer on text
 | | |
 |---|---|
 | a loop that is not unrolled | no jump goes backward, so a loop is as many copies as its `max`: one a chunk cannot bound, or whose copies pass `MOTH_MAX_INSNS`, cannot be written |
-| the cost of a memory check | every load and store scans the stack, the context and each map. A pass at load could prove most of them; it is not written |
+| the cost of a memory check | every load and store scans the stack, the context and each map. `make bench` puts a load from the fourth map at about 3.5 times an instruction on registers. A pass at load could prove most of them; it is not written |
 | a long chain | `a + b + c …` is compiled by recursing once per operator, so it is a nesting like any other: past 32 operators it is refused, and the stack an embedder gives may refuse it sooner |

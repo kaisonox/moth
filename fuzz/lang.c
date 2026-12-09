@@ -92,6 +92,8 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size)
         return -1;
     }
     (void)moth_chunk_run(c, &x, 0, &r);
+    if (x.steps > moth_chunk_prog(c, 0)->cost)
+        abort();
     for (i = 1; i < moth_chunk_nprogs(c); i++)
         for (cpu = 0; cpu < 2; cpu++) {
             memset(&x, 0, sizeof(x));
@@ -101,6 +103,8 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size)
             x.ctx = ctx;
             x.cpu = cpu;
             (void)moth_run(&x, &r);
+            if (x.steps > x.prog->cost)
+                abort();
         }
     moth_chunk_free(c, &A);
     return 0;

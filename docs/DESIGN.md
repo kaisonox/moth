@@ -94,6 +94,17 @@ plus a helper's declared cost for a `CALL`, plus the larger of its successors'.
 `prog->cost` is that of the first instruction. With no backward jump it is a
 bound on the steps of any run, and a run executes no more.
 
+A run counts its steps the same way, and leaves them in `x->steps` however
+it ends: at `EXIT`, at a fault, or before its first instruction. So the bound
+is checked and not only argued: every run of `make test` and of both fuzzers
+fails if `x->steps` passes `prog->cost`.
+
+A step is not a unit of time. `make bench` times each kind on its own; on
+one laptop an instruction on registers is about 2 ns, a load from the
+stack or the context about 3, and one from a map 4 to 7 ns, more for each
+map before it in the env (§3: an access is checked against each region in
+turn).
+
 ## 8. Invariants
 
 | # | Invariant | Exercised by |
@@ -104,3 +115,4 @@ bound on the steps of any run, and a run executes no more.
 | 4 | A run on one CPU does not reach another's copy of a per-CPU map | `make test` |
 | 5 | The object needs nothing from its embedder but `memset` and `memcpy` | `make cross` |
 | 6 | No FPSIMD register and no `x18` in the aarch64 object | the build flags; and `llvm-objdump` of `make cross`, by hand |
+| 7 | A run takes no more steps than `prog->cost` | `x->steps`, on every run of `make test`, `make fuzz` and `make fuzz-lang` |

@@ -76,6 +76,12 @@ static int run_(const moth_insn *c, uint32_t n, uint32_t cpu, uint64_t *r0, moth
     x.cpu = cpu;
     *r0 = 0;
     rc = moth_run(&x, r0);
+    if (x.steps > p.cost) {     /* every run, whichever way it ends */
+        printf("%s:%d: %llu steps past a cost of %llu\n", __FILE__, line,
+               (unsigned long long)x.steps, (unsigned long long)p.cost);
+        fails++;
+    }
+    checks++;
     if (out)
         *out = x;
     moth_unload(&p, &A);
@@ -367,6 +373,34 @@ static void test_cost(void)
     moth_unload(&p, &A);
 }
 
+/* What a run took, counted as the load counts cost. */
+static void test_steps(void)
+{
+    moth_exec x;
+    uint64_t r0;
+
+    /* the jump taken: MOV, JEQ, CALL and add3's 5, EXIT */
+    CHECK_EQ(run_(PROG(MOV64_K(0, 0), JMP_K(ISA_JEQ, 0, 0, 2), MOV64_K(2, 0), MOV64_K(3, 0),
+                       CALL(1), EXIT()), 0, &r0, &x, __LINE__), 0);
+    CHECK_EQ(x.steps, 9);
+    /* not taken: the longest path, all of the cost */
+    CHECK_EQ(run_(PROG(MOV64_K(0, 1), JMP_K(ISA_JEQ, 0, 0, 2), MOV64_K(2, 0), MOV64_K(3, 0),
+                       CALL(1), EXIT()), 0, &r0, &x, __LINE__), 0);
+    CHECK_EQ(x.steps, 11);
+    /* a wide immediate is one step, as it is one in the cost */
+    CHECK_EQ(run_(PROG(LD64(0, 0x123456789ull), EXIT()), 0, &r0, &x, __LINE__), 0);
+    CHECK_EQ(x.steps, 2);
+    /* a fault counts what ran, the faulting instruction with it */
+    CHECK_EQ(run_(PROG(MOV64_K(0, 0), CALL(2), EXIT()), 0, &r0, &x, __LINE__), -MOTH_FAULT_HELPER);
+    CHECK_EQ(x.steps, 3);
+    CHECK_EQ(run_(PROG(MOV64_K(2, 0), LDX(ISA_DW, 0, 2, 0), EXIT()), 0, &r0, &x, __LINE__),
+             -MOTH_FAULT_ADDR);
+    CHECK_EQ(x.steps, 2);
+    /* a CPU past the per-CPU map's copies: nothing ran */
+    CHECK_EQ(run_(PROG(MOV64_K(0, 0), EXIT()), 9, &r0, &x, __LINE__), -MOTH_FAULT_CPU);
+    CHECK_EQ(x.steps, 0);
+}
+
 int main(void)
 {
     if (moth_map_init(&arr, MOTH_MAP_ARRAY, 8, 4, 0, &A) != 0 ||
@@ -383,6 +417,7 @@ int main(void)
     test_call();
     test_refusals();
     test_cost();
+    test_steps();
     moth_map_fini(&arr, &A);
     moth_map_fini(&pcpu, &A);
     printf("%d checks, %d failed\n", checks, fails);
