@@ -184,5 +184,5 @@ make bench     # time per run and per step, -O2, no sanitizer
 | | |
 |---|---|
 | a loop that is not unrolled | no jump goes backward, so a loop is as many copies as its `max`: one a chunk cannot bound, or whose copies pass `MOTH_MAX_INSNS`, cannot be written |
-| the cost of a memory check | the load proves an access through `r10` or a map's value at a constant offset, and a run makes it unchecked. One through the context, or at an index that is not a constant, still scans the stack, the context and each map: `make bench` puts a load from the context at 1.5 to 2 times a proved one |
+| the cost of a memory check | the load proves an access through `r10`, a map's value or the context at a constant offset, and a run makes it unchecked. One at an index that is not a constant still scans the stack, the context and each map, at 1.5 to 2 times a proved one |
 | a long chain | `a + b + c …` is compiled by recursing once per operator, so it is a nesting like any other: past 32 operators it is refused, and the stack an embedder gives may refuse it sooner |

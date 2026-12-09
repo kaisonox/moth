@@ -104,6 +104,8 @@ typedef struct moth_prog {
     const moth_env *env;
     uint64_t cost;              /* steps on the longest path, helpers at their cost */
     int uses_stack;
+    int needs_ctx;              /* the load proved a read of the context: a run given none
+                                   ends before its first instruction */
 } moth_prog;
 
 moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,

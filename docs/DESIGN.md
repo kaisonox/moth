@@ -46,8 +46,9 @@ also needs its address aligned to its size, or the run ends with
 Most accesses are proved at load instead, and a run does not look for their
 region. No jump goes backward, so one walk from the first instruction to the
 last sees each after every path into it, and knows which registers hold the
-stack's top plus a constant or a map's value plus a constant: `r10`, a copy of
-it, `LD_IMM64` of a map value, either moved by `ADD` or `SUB` of a constant.
+stack's top, a map's value or the context, plus a constant: `r10`, `LD_IMM64`
+of a map value, `r1` on entry, a copy of any of them, moved by `ADD` or `SUB`
+of a constant.
 Paths that meet keep what they agree on; anything else claims nothing. An
 access through such a register at its constant offset is inside its region
 on every run or on none, and one inside is marked in the load's own copy of
@@ -57,7 +58,12 @@ above, so a proof changes how fast a run is and never what it does.
 
 | Proved | Left to the run |
 |---|---|
-| the stack through `r10` and its copies, a map through its value, at a constant offset | the context, which `x->ctx` may leave out; an address an index or a load made; one that paths into it disagree on |
+| the stack through `r10` and its copies, a map through its value, a read of the context through `r1` as it was on entry, at a constant offset | a write to the context, which faults; an address an index or a load made; one that paths into it disagree on |
+
+A proved read of the context reads `x->ctx` as it is. So a program with one,
+run with no context, ends with `MOTH_FAULT_ADDR` at address 0 before its first
+instruction, with no step taken, and not at the read, which its path might
+never have reached. `prog->needs_ctx` says which programs these are.
 
 The proof reads each map's size at load: a map keeps the size it had when a
 program was loaded against it, for as long as that program lives. An atomic's
@@ -122,8 +128,8 @@ fails if `x->steps` passes `prog->cost`.
 
 A step is not a unit of time. `make bench` times each kind on its own; on
 one laptop an instruction on registers is about 1.5 to 2 ns, and so is a load
-or store the load proved, to the stack or to any map; one from the context,
-which is checked at run time, about 3, and an atomic about 4.
+or store the load proved, to the stack, the context or any map; one it did
+not prove about 3, and an atomic about 3 to 4.
 
 ## 8. Invariants
 

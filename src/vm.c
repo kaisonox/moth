@@ -100,6 +100,8 @@ int moth_run(moth_exec *x, uint64_t *ret)
     for (i = 0; i < env->nmaps; i++)
         if (env->maps[i]->type == MOTH_MAP_PERCPU_ARRAY && x->cpu >= env->maps[i]->ncpu)
             VM_FAULT(MOTH_FAULT_CPU, x->cpu);
+    if (p->needs_ctx && x->ctx == 0)    /* a proved read would find nothing there */
+        VM_FAULT(MOTH_FAULT_ADDR, 0);
     if (p->uses_stack)
         __builtin_memset(stack, 0, sizeof(stack));
     __builtin_memset(r, 0, sizeof(r));

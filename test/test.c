@@ -447,7 +447,6 @@ static void test_prove(void)
     CHECK_EQ(PROVEN(2, MOV64_X(2, 10), MOVSX64(2, 2, 32), STX(ISA_W, 2, 1, -8)), 0);
     CHECK_EQ(PROVEN(2, MOV64_X(2, 10), LDX(ISA_DW, 2, 10, -8), STX(ISA_DW, 2, 1, -8)), 0);
     CHECK_EQ(PROVEN(2, LD64(2, 0x1000), STX(ISA_DW, 2, 1, 0)), 0);
-    CHECK_EQ(PROVEN(1, MOV64_X(2, 1), LDX(ISA_B, 0, 2, 0)), 0);     /* the context: not proved */
     /* a call takes r0 to r5, and leaves r6 to r9 */
     CHECK_EQ(PROVEN(3, MOV64_X(5, 10), MOV64_X(6, 10), CALL(1), STX(ISA_DW, 5, 1, -8)), 0);
     CHECK_EQ(PROVEN(3, MOV64_X(5, 10), MOV64_X(6, 10), CALL(1), STX(ISA_DW, 6, 1, -8)), 1);
@@ -469,12 +468,57 @@ static void test_prove(void)
     /* reached by nothing: proves nothing */
     CHECK_EQ(PROVEN(3, MOV64_X(2, 10), EXIT(), MOV64_K(0, 0), STX(ISA_DW, 2, 1, -8)), 0);
 
+    /* the context: r1 on entry and its copies, read only, within ctx_size */
+    CHECK_EQ(PROVEN(0, LDX(ISA_DW, 0, 1, 8)), 1);
+    CHECK_EQ(PROVEN(1, MOV64_X(2, 1), LDX(ISA_B, 0, 2, 15)), 1);
+    CHECK_EQ(PROVEN(0, LDX(ISA_DW, 0, 1, 9)), 0);
+    CHECK_EQ(PROVEN(0, LDX(ISA_B, 0, 1, -1)), 0);
+    CHECK_EQ(PROVEN(1, MOV64_K(2, 1), STX(ISA_B, 1, 2, 0)), 0);
+    CHECK_EQ(FAULT(x, MOV64_K(2, 1), STX(ISA_B, 1, 2, 0)), -MOTH_FAULT_ADDR);
+    CHECK_EQ(PROVEN(1, CALL(1), LDX(ISA_B, 0, 1, 0)), 0);
+    CHECK_EQ(PROVEN(2, MOV64_X(6, 1), CALL(1), LDX(ISA_B, 0, 6, 0)), 1);
+    CHECK_EQ(EV(LDX(ISA_B, 0, 1, 3), LDX(ISA_H, 2, 1, 14), ALU64_X(ISA_ADD, 0, 2)), 4 + 0x100f);
+
     /* the modes are the load's own: a program that names one is refused */
     CHECK_EQ(LOADS(I(ISA_LDX | ISA_PROVEN | ISA_DW, 0, 10, -8, 0), EXIT()), MOTH_E_OPCODE);
     CHECK_EQ(LOADS(I(ISA_LDX | ISA_PROVEN_X | ISA_W, 0, 10, -8, 0), EXIT()), MOTH_E_OPCODE);
     CHECK_EQ(LOADS(I(ISA_ST | ISA_PROVEN | ISA_DW, 10, 0, -8, 0), EXIT()), MOTH_E_OPCODE);
     CHECK_EQ(LOADS(I(ISA_STX | ISA_PROVEN | ISA_DW, 10, 1, -8, 0), EXIT()), MOTH_E_OPCODE);
     CHECK_EQ(LOADS(I(ISA_STX | ISA_PROVEN_X | ISA_DW, 10, 1, -8, ISA_ADD), EXIT()), MOTH_E_OPCODE);
+}
+
+/* A program the load proved reads its context, run with none: it ends before
+   its first instruction, where it could not have read one, rather than at
+   the read. One that reads none runs with none. */
+static void test_no_ctx(void)
+{
+    const moth_insn reads[] = { MOV64_K(0, 0), JMP_K(ISA_JEQ, 0, 0, 1), LDX(ISA_B, 0, 1, 0), EXIT() };
+    const moth_insn none[] = { MOV64_K(0, 7), EXIT() };
+    moth_prog p;
+    moth_error e;
+    moth_exec x;
+    uint64_t r0 = 0;
+
+    CHECK_EQ(moth_load(&p, reads, 4, &env, &A, &e), MOTH_OK);
+    CHECK_EQ(p.needs_ctx, 1);
+    memset(&x, 0, sizeof(x));
+    x.prog = &p;
+    CHECK_EQ(moth_run(&x, &r0), -MOTH_FAULT_ADDR);
+    CHECK_EQ(x.fault_pc, 0);
+    CHECK_EQ(x.fault_addr, 0);
+    CHECK_EQ(x.steps, 0);
+    x.ctx = ctx;
+    CHECK_EQ(moth_run(&x, &r0), 0);     /* the read stepped over: 0 */
+    CHECK_EQ(r0, 0);
+    moth_unload(&p, &A);
+
+    CHECK_EQ(moth_load(&p, none, 2, &env, &A, &e), MOTH_OK);
+    CHECK_EQ(p.needs_ctx, 0);
+    memset(&x, 0, sizeof(x));
+    x.prog = &p;
+    CHECK_EQ(moth_run(&x, &r0), 0);
+    CHECK_EQ(r0, 7);
+    moth_unload(&p, &A);
 }
 
 /* What a run took, counted as the load counts cost. */
@@ -523,6 +567,7 @@ int main(void)
     test_cost();
     test_steps();
     test_prove();
+    test_no_ctx();
     moth_map_fini(&arr, &A);
     moth_map_fini(&pcpu, &A);
     printf("%d checks, %d failed\n", checks, fails);
