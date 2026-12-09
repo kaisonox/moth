@@ -24,6 +24,8 @@ jobs:
           sudo apt-get install -yq clang-$LLVM lld-$LLVM llvm-$LLVM libclang-rt-$LLVM-dev
           echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
       - run: make test
+      - name: the bench builds; its times mean nothing on a shared runner
+        run: make build/bench
 
   cross:
     runs-on: ubuntu-24.04

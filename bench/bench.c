@@ -1,0 +1,314 @@
+/* What a run costs in time, beside what it costs in steps. Each case is a
+   program run many times on one thread; a line gives the fastest of several
+   rounds, per run and per step, a step being an instruction or a helper at
+   its declared cost, as moth_load counts them.
+
+   The VM cases isolate one thing each: a run that does nothing, the stack's
+   zeroing, an instruction that touches no memory, a load from each region,
+   and an atomic. The language cases are what a chunk compiles to. */
+#define _POSIX_C_SOURCE 199309L
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "moth_lang.h"
+#include "../test/asm.h"
+
+#define ROUNDS  7
+#define MIN_NS  200e6       /* a round runs at least this long */
+
+static void *b_alloc(void *ud, size_t n) { (void)ud; return malloc(n); }
+static void b_free(void *ud, void *p) { (void)ud; free(p); }
+static const moth_alloc A = { b_alloc, b_free, 0 };
+
+static double now_ns(void)
+{
+    struct timespec t;
+
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec * 1e9 + (double)t.tv_nsec;
+}
+
+static volatile uint64_t sink;
+
+/* Runs `p` with `ctx` on lanes 0..3 in turn: the fastest round's ns per run. */
+static double time_runs(const moth_prog *p, const void *const *ctx, uint32_t nctx)
+{
+    double best = 0;
+    uint64_t n = 1024, i, r = 0, acc = 0;
+    moth_exec x;
+    int round;
+
+    memset(&x, 0, sizeof(x));
+    x.prog = p;
+    /* grow the count until a round is long enough to time */
+    for (;;) {
+        double t0 = now_ns(), t;
+
+        for (i = 0; i < n; i++) {
+            x.ctx = ctx[i % nctx];
+            x.cpu = (uint32_t)(i & 3);
+            if (moth_run(&x, &r) != 0) {
+                printf("a run faulted: %d at %u\n", (int)x.fault, x.fault_pc);
+                exit(1);
+            }
+            acc += r;
+        }
+        t = now_ns() - t0;
+        if (t >= MIN_NS / 8)
+            break;
+        n *= 2;
+    }
+    n *= 8;
+    for (round = 0; round < ROUNDS; round++) {
+        double t0 = now_ns(), t;
+
+        for (i = 0; i < n; i++) {
+            x.ctx = ctx[i % nctx];
+            x.cpu = (uint32_t)(i & 3);
+            (void)moth_run(&x, &r);
+            acc += r;
+        }
+        t = (now_ns() - t0) / (double)n;
+        if (round == 0 || t < best)
+            best = t;
+    }
+    sink = acc;
+    return best;
+}
+
+static void report(const char *name, const char *what, const moth_prog *p, double ns)
+{
+    printf("%-10s %5u %6llu %9.1f %8.2f   %s\n", name, p->n, (unsigned long long)p->cost,
+           ns, ns / (double)p->cost, what);
+}
+
+/* ---- the VM on its own ----------------------------------------------------- */
+
+static uint64_t b_nop(moth_exec *x, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    return a1;
+}
+
+static const moth_helper vm_helpers[] = { { 1, 1, b_nop, "nop" } };
+
+static moth_map maps[4];
+static moth_map *mapp[4] = { &maps[0], &maps[1], &maps[2], &maps[3] };
+static uint64_t vm_ctx[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+
+static const moth_env vm_env = { vm_helpers, 1, mapp, 4, sizeof(vm_ctx) };
+
+static void vm_case(const char *name, const char *what, const moth_insn *code, uint32_t n)
+{
+    static const void *ctx[1] = { vm_ctx };
+    moth_prog p;
+    moth_error e;
+
+    if (moth_load(&p, code, n, &vm_env, &A, &e) != MOTH_OK) {
+        printf("%s: the load refused it at %u: %s\n", name, e.pc, e.what);
+        exit(1);
+    }
+    report(name, what, &p, time_runs(&p, ctx, 1));
+    moth_unload(&p, &A);
+}
+
+#define BODY 64
+
+/* A map's address into `d`: two slots. */
+static uint32_t put_ldmap(moth_insn *code, uint32_t n, int d, int map)
+{
+    moth_insn w[2] = { LDMAP(d, map, 0) };
+
+    code[n] = w[0];
+    code[n + 1] = w[1];
+    return n + 2;
+}
+
+static void vm_cases(void)
+{
+    moth_insn code[2 * BODY + 8];
+    uint32_t n, i;
+
+    for (i = 0; i < 4; i++)
+        if (moth_map_init(&maps[i], i == 3 ? MOTH_MAP_PERCPU_ARRAY : MOTH_MAP_ARRAY,
+                          8 * BODY, 1, 4, &A) != 0)
+            exit(1);
+
+    n = 0;
+    code[n++] = MOV64_K(0, 0);
+    code[n++] = EXIT();
+    vm_case("empty", "MOV, EXIT: what every run pays", code, n);
+
+    n = 0;
+    code[n++] = ST(ISA_DW, 10, -8, 0);
+    code[n++] = MOV64_K(0, 0);
+    code[n++] = EXIT();
+    vm_case("stack0", "one store to the stack: the 512 bytes zeroed", code, n);
+
+    n = 0;
+    code[n++] = MOV64_K(0, 1);
+    for (i = 0; i < BODY; i++)
+        code[n++] = i & 1 ? ALU64_K(ISA_XOR, 0, (int32_t)i) : ALU64_X(ISA_ADD, 0, 0);
+    code[n++] = EXIT();
+    vm_case("alu", "ADD and XOR on registers", code, n);
+
+    n = 0;
+    code[n++] = MOV64_K(0, 0);
+    for (i = 0; i < BODY / 2; i++) {
+        code[n++] = STX(ISA_DW, 10, 0, -8 * (int)(i + 1));
+        code[n++] = LDX(ISA_DW, 2, 10, -8 * (int)(i + 1));
+    }
+    code[n++] = EXIT();
+    vm_case("stack", "a store and a load, the stack", code, n);
+
+    n = 0;
+    code[n++] = MOV64_K(0, 0);
+    for (i = 0; i < BODY; i++)
+        code[n++] = LDX(ISA_DW, 0, 1, 8 * (int)(i & 7));
+    code[n++] = EXIT();
+    vm_case("ctx", "a load, the context: past the stack", code, n);
+
+    n = 0;
+    n = put_ldmap(code, n, 2, 0);
+    code[n++] = MOV64_K(0, 0);
+    for (i = 0; i < BODY - 1; i++)
+        code[n++] = LDX(ISA_DW, 0, 2, 8 * (int)i);
+    code[n++] = EXIT();
+    vm_case("map0", "a load, the first map", code, n);
+
+    n = 0;
+    n = put_ldmap(code, n, 2, 3);
+    code[n++] = MOV64_K(0, 0);
+    for (i = 0; i < BODY - 1; i++)
+        code[n++] = LDX(ISA_DW, 0, 2, 8 * (int)i);
+    code[n++] = EXIT();
+    vm_case("map3", "a load, the fourth map, per lane", code, n);
+
+    n = 0;
+    n = put_ldmap(code, n, 2, 0);
+    code[n++] = MOV64_K(3, 1);
+    for (i = 0; i < BODY - 2; i++)
+        code[n++] = ATOM(ISA_DW, 2, 3, 8 * (int)i, ISA_ADD);
+    code[n++] = MOV64_K(0, 0);
+    code[n++] = EXIT();
+    vm_case("atomic", "an atomic add, one thread", code, n);
+
+    n = 0;
+    code[n++] = MOV64_K(0, 0);
+    for (i = 0; i < BODY / 2; i++)
+        code[n++] = CALL(1);
+    code[n++] = EXIT();
+    vm_case("call", "a helper that answers its argument, at cost 1", code, n);
+
+    for (i = 0; i < 4; i++)
+        moth_map_fini(&maps[i], &A);
+}
+
+/* ---- what the language compiles to ----------------------------------------- */
+
+struct packet { uint64_t len, proto, port, v[6]; };
+
+static const moth_field packet_fields[] = {
+    { "len",   0,  0, MOTH_T_U64 },
+    { "proto", 8,  0, MOTH_T_U64 },
+    { "port",  16, 0, MOTH_T_U64 },
+    { "v",     24, 6, MOTH_T_U64 },
+};
+static const moth_ctx_type packet = { packet_fields, 4, sizeof(struct packet) };
+
+static uint32_t kept;
+
+static uint64_t b_on_packet(moth_exec *x, uint64_t prog, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    kept = (uint32_t)prog;
+    return 1;
+}
+
+static uint64_t b_quota(moth_exec *x, uint64_t port, uint64_t err, uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    if (port == 0) {
+        *(uint64_t *)(uintptr_t)err = 1;
+        return 0;
+    }
+    return 1200;
+}
+
+static const moth_libfn fns[] = {
+    { "net.on_packet", 1, 1, 0, { MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, &packet, 0 },
+    { "net.quota", 2, 1, 0, { MOTH_T_U64 }, MOTH_T_U64, MOTH_AT_FN, 0, 1 },
+};
+static const moth_helper lang_helpers[] = {
+    { 1, 10, b_on_packet, "net.on_packet" },
+    { 2, 4, b_quota, "net.quota" },
+};
+static const moth_const consts[] = { { "TCP", 6 } };
+static const moth_provider net = { fns, 2, lang_helpers, 2, consts, 1 };
+
+/* The README's chunk. */
+static const char hook_src[] =
+    "global seen: u64\n"
+    "percpu bytes: u64\n"
+    "global dropped: u64\n"
+    "fn jumbo(n: u64) -> bool => n > 1500\n"
+    "global hook = net.on_packet(fn(p) {\n"
+    "    seen += 1\n"
+    "    bytes += p.len\n"
+    "    if p.proto != TCP { return 0 }\n"
+    "    let quota = net.quota(p.port) else return 0\n"
+    "    if jumbo(p.len) || p.len > quota {\n"
+    "        dropped += 1\n"
+    "        return 1\n"
+    "    }\n"
+    "    return 0\n"
+    "})\n";
+
+/* A callback with no shared write: a loop over the context into an array on
+   its stack, and the lane's own sum. */
+static const char loop_src[] =
+    "percpu total: u64\n"
+    "net.on_packet(fn(p) {\n"
+    "    let h: u64[4]\n"
+    "    for i in 0..6 max 6 { h[p.v(i) & 3] += p.v(i) }\n"
+    "    let s = 0\n"
+    "    for j in 0..4 max 4 { s = s * 31 + h[j] }\n"
+    "    total += s\n"
+    "    return s\n"
+    "})\n";
+
+static void lang_case(const char *name, const char *what, const char *src)
+{
+    static struct packet pk[4] = {
+        { 100, 6, 80, { 1, 2, 3, 4, 5, 6 } },
+        { 1600, 6, 80, { 7, 8, 9, 10, 11, 12 } },
+        { 300, 17, 53, { 0, 0, 0, 0, 0, 0 } },
+        { 1300, 6, 443, { 3, 1, 4, 1, 5, 9 } },
+    };
+    static const void *ctx[4] = { &pk[0], &pk[1], &pk[2], &pk[3] };
+    moth_state *s;
+    moth_chunk *c;
+    moth_lang_error e;
+    moth_exec x;
+    uint64_t r;
+
+    if (moth_state_new(&s, &net, 16, 16, 4, &A) != 0)
+        exit(1);
+    if (moth_compile(&c, s, 0, src, strlen(src), 0, &A, &e) != 0) {
+        printf("%s: %u:%u: %s\n", name, e.line, e.col, e.what);
+        exit(1);
+    }
+    if (moth_chunk_run(c, &x, 0, &r) != 0)
+        exit(1);
+    report(name, what, moth_chunk_prog(c, kept), time_runs(moth_chunk_prog(c, kept), ctx, 4));
+    moth_chunk_free(c, &A);
+    moth_state_free(s, &A);
+}
+
+int main(void)
+{
+    printf("%-10s %5s %6s %9s %8s\n", "case", "insns", "cost", "ns/run", "ns/step");
+    vm_cases();
+    lang_case("hook", "README's callback: two atomics, a helper", hook_src);
+    lang_case("loop", "two unrolled loops, an array, a percpu add", loop_src);
+    return 0;
+}

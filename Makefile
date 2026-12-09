@@ -5,6 +5,7 @@
 #   make cross      aarch64, freestanding, with the flags of a kernel module
 #   make fuzz       libFuzzer on programs for FUZZ_SECONDS (default 60)
 #   make fuzz-lang  libFuzzer on text
+#   make bench      time per run and per step, -O2, no sanitizer
 
 CC        ?= clang
 ifeq ($(origin CC),default)
@@ -73,7 +74,14 @@ fuzz-lang: $(BUILD)/fuzz-lang
 	$(BUILD)/fuzz-lang -max_total_time=$(FUZZ_SECONDS) -max_len=1024 -dict=fuzz/lang.dict \
 	    $(BUILD)/corpus-lang fuzz/seed
 
+$(BUILD)/bench: $(SRCS) $(HDRS) bench/bench.c test/asm.h
+	@mkdir -p $(BUILD)
+	$(CC) -std=gnu99 -O2 -Iinclude $(WARN) -o $@ $(SRCS) bench/bench.c
+
+bench: $(BUILD)/bench
+	$(BUILD)/bench
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test cross fuzz fuzz-lang clean
+.PHONY: all test cross fuzz fuzz-lang bench clean
