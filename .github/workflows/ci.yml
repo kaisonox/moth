@@ -1,0 +1,63 @@
+# The invariants of DESIGN.md §8 and LANGUAGE.md §13, on every push: the host
+# tests under ASan and UBSan, the freestanding aarch64 object, and a minute of
+# each fuzzer.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  LLVM: 18
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: llvm
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq clang-$LLVM lld-$LLVM llvm-$LLVM libclang-rt-$LLVM-dev
+          echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
+      - run: make test
+
+  cross:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: llvm
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq clang-$LLVM lld-$LLVM llvm-$LLVM
+          echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
+      - run: make cross
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [fuzz, fuzz-lang]
+    steps:
+      - uses: actions/checkout@v4
+      - name: llvm
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq clang-$LLVM llvm-$LLVM libclang-rt-$LLVM-dev
+          echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
+      - run: make ${{ matrix.target }} FUZZ_SECONDS=60
+      - name: keep what it found
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}-findings
+          path: |
+            crash-*
+            leak-*
+            timeout-*
+            oom-*
+          if-no-files-found: ignore
