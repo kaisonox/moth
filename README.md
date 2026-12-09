@@ -1,13 +1,147 @@
 # moth
 
-A subset of the BPF instruction set ([RFC 9669](https://www.rfc-editor.org/rfc/rfc9669)),
-checked when it is loaded and run with no heap. Freestanding C99, for an
-embedder that may not sleep, may not take a lock, and must know what a run
-costs before it starts. GPL-2.0.
+**Scripts for the hot path.**
 
-The design is [`docs/DESIGN.md`](docs/DESIGN.md). The language that
-compiles onto it is [`docs/LANGUAGE.md`](docs/LANGUAGE.md); `moth_lang.h`
-builds the part below.
+moth is a small scripting language that a host embeds to run callbacks
+where scripts normally cannot run: in a kernel, under an interrupt, on a
+packet path, or in a thread that has a deadline. The host takes a chunk of
+text and compiles each callback in it into a program of its own. That
+program's worst-case cost is known before it runs. It allocates nothing,
+takes no lock and cannot hang.
+
+```
+global seen: u64                          // one copy, shared: each write is one atomic
+percpu bytes: u64                         // one copy per lane: written with no atomic
+global dropped: u64
+
+fn jumbo(n: u64) -> bool => n > 1500
+
+global hook = net.on_packet(fn(p) {       // compiled to a program of its own
+    seen += 1
+    bytes += p.len
+    if p.proto != TCP { return 0 }
+    let quota = net.quota(p.port) else return 0   // it may fail, so `else` is required
+    if jumbo(p.len) || p.len > quota {
+        dropped += 1
+        return 1                          // the host's meaning: 1 is drop
+    }
+    return 0
+})
+```
+
+The language owns none of `net.on_packet`, `net.quota`, `p.len` or
+`TCP`. They are this host's: [binding](#binding-your-library) shows the C
+that declares them. The callback compiles to one program whose
+cost the host reads before running it: 47 steps, `net.quota` counted at the
+cost the host declared. A later chunk reads what this one left behind:
+
+```
+return bytes                              // summed over every lane
+```
+
+Running the first chunk again replaces the callback and keeps `seen`,
+`dropped` and `bytes` counting where they were.
+
+## What a run is promised
+
+| | What the host can rely on | Because |
+|---|---|---|
+| **Bounded** | the steps of the longest path, known when the program is loaded; a run executes no more | no jump goes backward: a loop is written `for … max N` or `while … max N` and unrolled |
+| **Wait-free** | a run finishes in those steps, whatever other threads are doing | no lock, no retry loop: a shared write is one atomic, and `cas` answers whether it won instead of trying again. A host function is as wait-free as the host wrote it |
+| **No heap** | a run allocates nothing and needs nothing from its embedder but `memset` and `memcpy` | a run touches its 512-byte stack, its read-only context and the state, and nothing else; every other address ends it with a fault |
+| **Race-free by declaration** | a callback that writes no `global` writes no memory another thread writes | where a name lives says how it may be written: `let` on the stack, `percpu` one copy per lane, `global` shared and written only by an atomic. Reading a `global` and setting it with `=` in one callback is refused |
+| **Checked before anything runs** | a call to the wrong place, a fallible call with no `else` or a field the context does not have is a compile error at its line and column | the host declares every name the language may reach, its types and where it may be called |
+
+A *lane* is whatever index the host holds alone for the length of a run: a
+CPU in a kernel with preemption off, or a worker thread in a process. The
+language calls it `percpu`. `x->cpu` is the index.
+
+## What it is for, and what it is not
+
+moth is for code that runs on someone else's schedule and must not cost
+more than it was given:
+
+- packet and connection rules, in a kernel or a userspace data path
+- probes and counters in a kernel, an RTOS or a runtime that is not Linux
+- policy, admission and rate limits that change without a restart
+- hooks in a storage engine, a scheduler or a game loop with a frame budget
+
+It is not a general-purpose scripting language, and it does not try to be
+one:
+
+- **No floating point.** Integers only: a kernel does not want its FPU touched, and moth builds with `-mgeneral-regs-only`.
+- **No strings to speak of.** A `u8[N]` buffer can be filled by a host function and compared with a literal or a prefix of one. Nothing more.
+- **No heap and no unbounded loop.** That rules out data structures that grow and algorithms that iterate until done.
+
+## Next to what exists
+
+| | Lua | WebAssembly | eBPF in Linux | moth |
+|---|---|---|---|---|
+| memory at run time | a garbage-collected heap | linear memory, which may grow | maps, mostly made before it runs | none allocated |
+| worst-case cost before running | no | no; some runtimes meter fuel as it runs | the verifier proves termination | the longest path, computed at load |
+| where it embeds | a process | a process, with a runtime | the Linux kernel | anywhere C99 compiles freestanding |
+| sharing between threads | one state per thread, or the host's lock | shared memory and atomics | maps, per-CPU maps, atomics, `bpf_spin_lock` | `let`, `percpu`, `global`, checked by the compiler |
+| what a script may call | any function the host registers | imports | the kernel's helpers | the host's functions, with their types, cost, failure and where each may run |
+
+moth is closest in spirit to DTrace's D: a small language with bounded
+clauses and per-CPU aggregation. moth is not tied to tracing or to one
+kernel, and the host decides what the world looks like.
+
+## Binding your library
+
+The language has no standard library: the host's functions are it. A
+*provider* declares each one with its parameter and result types, its cost,
+whether it can fail, and whether it may be called at top level, in a
+callback, or both. It also declares the context record a callback reads
+and any constants:
+
+```c
+struct packet { uint64_t len, proto, port; };
+
+static const moth_field packet_fields[] = {
+    { "len",   0,  0, MOTH_T_U64 },
+    { "proto", 8,  0, MOTH_T_U64 },
+    { "port",  16, 0, MOTH_T_U64 },
+};
+static const moth_ctx_type packet = { packet_fields, 3, sizeof(struct packet) };
+
+static const moth_libfn fns[] = {
+    /* name, helper id, nparams, nopt, params, result, where, ctx, fails */
+    { "net.on_packet", 1, 1, 0, { MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, &packet, 0 },
+    { "net.quota", 2, 1, 0, { MOTH_T_U64 }, MOTH_T_U64, MOTH_AT_FN, 0, 1 },
+};
+static const moth_helper helpers[] = {
+    /* id, cost, fn, name */
+    { 1, 10, on_packet, "net.on_packet" },
+    { 2, 4, quota, "net.quota" },
+};
+static const moth_const consts[] = { { "TCP", 6 } };
+static const moth_provider net = { fns, 2, helpers, 2, consts, 1 };
+```
+
+The host then:
+
+1. makes a state against the provider with `moth_state_new`
+2. compiles a chunk with `moth_compile`
+3. runs its top level once with `moth_chunk_run`
+4. runs a callback with `moth_run`, using the program `moth_chunk_prog` gives for the index the host function was handed, the context in `x->ctx` and the lane in `x->cpu`
+
+[`include/moth_lang.h`](include/moth_lang.h) is the whole API.
+
+A host function is a C function of up to five 64-bit arguments, as a BPF
+helper is. One that can fail takes at most four, and reports its error
+through the register after them. A context field is an 8-byte integer.
+
+## Under the hood
+
+A chunk compiles to BPF: the instruction set of
+[RFC 9669](https://www.rfc-editor.org/rfc/rfc9669), a subset of it, run by
+an interpreter in this repository. Every check a run relies on is made when
+a program is loaded. A run then checks one thing: where each load and store
+lands. The VM is [`docs/DESIGN.md`](docs/DESIGN.md). The language, including
+what is specified and not yet built, is [`docs/LANGUAGE.md`](docs/LANGUAGE.md).
+
+Freestanding C99. GPL-2.0.
 
 ## State
 
