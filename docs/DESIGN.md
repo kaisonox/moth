@@ -25,7 +25,8 @@
 | every `CALL` names a helper | resolves the id into an index in its own copy, or refuses |
 | every map index is in the env | refuses it otherwise |
 
-So a run checks one thing: where a load or a store lands.
+So a run checks one thing: where a load or a store lands, and only where the
+load could not prove it (§3).
 
 ## 3. Memory
 
@@ -41,6 +42,26 @@ An access is checked against each, in that order. One that fits none ends the
 run with `MOTH_FAULT_ADDR`, at the instruction and with the address. An atomic
 also needs its address aligned to its size, or the run ends with
 `MOTH_FAULT_ALIGN`.
+
+Most accesses are proved at load instead, and a run does not look for their
+region. No jump goes backward, so one walk from the first instruction to the
+last sees each after every path into it, and knows which registers hold the
+stack's top plus a constant or a map's value plus a constant: `r10`, a copy of
+it, `LD_IMM64` of a map value, either moved by `ADD` or `SUB` of a constant.
+Paths that meet keep what they agree on; anything else claims nothing. An
+access through such a register at its constant offset is inside its region
+on every run or on none, and one inside is marked in the load's own copy of
+the program, with a mode RFC 9669 leaves unused (`src/isa.h`), which a program
+given to the load may not name. What is not proved is checked at run time as
+above, so a proof changes how fast a run is and never what it does.
+
+| Proved | Left to the run |
+|---|---|
+| the stack through `r10` and its copies, a map through its value, at a constant offset | the context, which `x->ctx` may leave out; an address an index or a load made; one that paths into it disagree on |
+
+The proof reads each map's size at load: a map keeps the size it had when a
+program was loaded against it, for as long as that program lives. An atomic's
+alignment is still checked at run time.
 
 The stack is zeroed when the program names `r10` at all. Registers start at 0,
 but for `r1` and `r10`.
@@ -100,10 +121,9 @@ is checked and not only argued: every run of `make test` and of both fuzzers
 fails if `x->steps` passes `prog->cost`.
 
 A step is not a unit of time. `make bench` times each kind on its own; on
-one laptop an instruction on registers is about 2 ns, a load from the
-stack or the context about 3, and one from a map 4 to 7 ns, more for each
-map before it in the env (§3: an access is checked against each region in
-turn).
+one laptop an instruction on registers is about 1.5 to 2 ns, and so is a load
+or store the load proved, to the stack or to any map; one from the context,
+which is checked at run time, about 3, and an atomic about 4.
 
 ## 8. Invariants
 
@@ -116,3 +136,4 @@ turn).
 | 5 | The object needs nothing from its embedder but `memset` and `memcpy` | `make cross` |
 | 6 | No FPSIMD register and no `x18` in the aarch64 object | the build flags; and `llvm-objdump` of `make cross`, by hand |
 | 7 | A run takes no more steps than `prog->cost` | `x->steps`, on every run of `make test`, `make fuzz` and `make fuzz-lang` |
+| 8 | An access the load proved lands inside its region | `make test`; `make fuzz` under ASan, which sees the unchecked access, and which fails a proved access that faults |

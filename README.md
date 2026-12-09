@@ -137,8 +137,8 @@ through the register after them. A context field is an 8-byte integer.
 A chunk compiles to BPF: the instruction set of
 [RFC 9669](https://www.rfc-editor.org/rfc/rfc9669), a subset of it, run by
 an interpreter in this repository. Every check a run relies on is made when
-a program is loaded. A run then checks one thing: where each load and store
-lands. The VM is [`docs/DESIGN.md`](docs/DESIGN.md). The language, including
+a program is loaded. A run then checks one thing: where a load or a store
+lands, for the ones the load could not prove. The VM is [`docs/DESIGN.md`](docs/DESIGN.md). The language, including
 what is specified and not yet built, is [`docs/LANGUAGE.md`](docs/LANGUAGE.md).
 
 Freestanding C99. GPL-2.0.
@@ -184,5 +184,5 @@ make bench     # time per run and per step, -O2, no sanitizer
 | | |
 |---|---|
 | a loop that is not unrolled | no jump goes backward, so a loop is as many copies as its `max`: one a chunk cannot bound, or whose copies pass `MOTH_MAX_INSNS`, cannot be written |
-| the cost of a memory check | every load and store scans the stack, the context and each map. `make bench` puts a load from the fourth map at about 3.5 times an instruction on registers. A pass at load could prove most of them; it is not written |
+| the cost of a memory check | the load proves an access through `r10` or a map's value at a constant offset, and a run makes it unchecked. One through the context, or at an index that is not a constant, still scans the stack, the context and each map: `make bench` puts a load from the context at 1.5 to 2 times a proved one |
 | a long chain | `a + b + c …` is compiled by recursing once per operator, so it is a nesting like any other: past 32 operators it is refused, and the stack an embedder gives may refuse it sooner |

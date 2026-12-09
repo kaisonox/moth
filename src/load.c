@@ -219,6 +219,225 @@ static moth_load_err load_wide(const moth_insn *in, uint32_t pc, uint32_t n,
     LOAD_FAIL(MOTH_E_OPCODE, "a 64-bit immediate is an integer or a map value");
 }
 
+/* ---- proving where an access lands ----------------------------------------
+
+   What a register holds, where the load can tell: the stack's top plus a
+   constant, or a map's value plus a constant. Anything else is ANY, which
+   claims nothing. A claim is exact: a register said to be STACK(o) holds
+   r10 + o on every path that reaches that point, so an access through it at
+   a constant offset is in bounds or out of them for every run, and one in
+   bounds needs no look at run time.
+
+   No jump goes backward, so every way into an instruction comes from one
+   before it: one walk from the first instruction to the last sees each
+   instruction after everything that reaches it. A state is kept only where
+   jumps land, and paths that meet there keep what they agree on. */
+
+#define LOAD_ANY        0
+#define LOAD_STACK      1
+#define LOAD_MAP        2
+#define LOAD_NREGS      10      /* r0 to r9; r10 is the stack's top, always */
+#define LOAD_NOSLOT     UINT32_MAX
+
+typedef struct load_reg {
+    uint8_t kind;
+    uint8_t map;
+    int32_t off;
+} load_reg;
+
+typedef struct load_state {
+    load_reg r[LOAD_NREGS];
+} load_state;
+
+static const load_state load_any;
+
+static load_reg load_reg_of(const load_state *s, uint32_t reg)
+{
+    load_reg top = { LOAD_STACK, 0, 0 };
+
+    return reg == 10 ? top : s->r[reg];
+}
+
+static void load_meet(load_state *into, const load_state *from)
+{
+    uint32_t i;
+
+    for (i = 0; i < LOAD_NREGS; i++) {
+        load_reg *a = &into->r[i];
+        const load_reg *b = &from->r[i];
+
+        if (a->kind != b->kind || a->map != b->map || a->off != b->off)
+            *a = load_any.r[0];
+    }
+}
+
+/* `r` moved by a constant, or ANY if it leaves what an offset holds. */
+static load_reg load_moved(load_reg r, int64_t by)
+{
+    int64_t off = (int64_t)r.off + by;
+
+    if (r.kind == LOAD_ANY || off < INT32_MIN || off > INT32_MAX)
+        return load_any.r[0];
+    r.off = (int32_t)off;
+    return r;
+}
+
+/* Whether `size` bytes at `base` plus `off` lie inside the region it names. */
+static int load_inside(const moth_env *env, load_reg base, int16_t off, uint32_t size)
+{
+    int64_t at = (int64_t)base.off + off;
+
+    switch (base.kind) {
+    case LOAD_STACK:
+        return at >= -(int64_t)MOTH_STACK && at + (int64_t)size <= 0;
+    case LOAD_MAP:
+        return at >= 0 && (uint64_t)at + size <= env->maps[base.map]->len;
+    default:
+        return 0;
+    }
+}
+
+static uint32_t load_size(uint8_t op)
+{
+    switch (ISA_SIZE(op)) {
+    case ISA_B: return 1;
+    case ISA_H: return 2;
+    case ISA_W: return 4;
+    default: return 8;
+    }
+}
+
+/* Marks in `in` an access that lands inside its region, given `s` before it. */
+static void load_mark(moth_insn *in, const load_state *s, const moth_env *env)
+{
+    uint32_t cls = ISA_CLASS(in->op), mode = ISA_MODE(in->op);
+    uint32_t base = cls == ISA_LDX ? ISA_SRCREG(in) : ISA_DST(in);
+
+    if (!load_inside(env, load_reg_of(s, base), in->off, load_size(in->op)))
+        return;
+    if (mode == ISA_MEM)
+        in->op = (uint8_t)((in->op & ~0xe0) | ISA_PROVEN);
+    else
+        in->op = (uint8_t)((in->op & ~0xe0) | ISA_PROVEN_X);
+}
+
+/* What `in` leaves in the registers. */
+static void load_step(load_state *s, const moth_insn *in)
+{
+    uint32_t cls = ISA_CLASS(in->op), code = ISA_CODE(in->op);
+    uint32_t dst = ISA_DST(in), src = ISA_SRCREG(in), i;
+
+    switch (cls) {
+    case ISA_ALU64:
+        if (code == ISA_MOV && ISA_SRC(in->op) == ISA_X && in->off == 0)
+            s->r[dst] = load_reg_of(s, src);
+        else if (code == ISA_ADD && ISA_SRC(in->op) == ISA_K)
+            s->r[dst] = load_moved(s->r[dst], in->imm);
+        else if (code == ISA_SUB && ISA_SRC(in->op) == ISA_K)
+            s->r[dst] = load_moved(s->r[dst], -(int64_t)in->imm);
+        else
+            s->r[dst] = load_any.r[0];
+        break;
+    case ISA_ALU:
+    case ISA_LDX:
+        s->r[dst] = load_any.r[0];
+        break;
+    case ISA_LD:
+        if (ISA_SRCREG(in) == ISA_PSEUDO_MAP_VALUE) {
+            s->r[dst].kind = LOAD_MAP;
+            s->r[dst].map = (uint8_t)in->imm;
+            s->r[dst].off = in[1].imm;
+        } else {
+            s->r[dst] = load_any.r[0];
+        }
+        break;
+    case ISA_STX:
+        if (ISA_MODE(in->op) == ISA_ATOMIC || ISA_MODE(in->op) == ISA_PROVEN_X) {
+            if (in->imm == ISA_CMPXCHG)
+                s->r[0] = load_any.r[0];
+            else if (in->imm & ISA_FETCH)
+                s->r[src] = load_any.r[0];
+        }
+        break;
+    case ISA_JMP:
+        if (code == ISA_CALL)
+            for (i = 0; i <= 5; i++)
+                s->r[i] = load_any.r[0];
+        break;
+    default:
+        break;
+    }
+}
+
+/* Marks every access the load can prove lands inside its region. `taken` is
+   where each jump lands, or LOAD_NONE; `wide`, the second halves. */
+static moth_load_err load_prove(moth_insn *code, uint32_t n, const uint8_t *wide,
+                                const int64_t *taken, const moth_env *env, const moth_alloc *a)
+{
+    uint32_t *slot, nslot = 0, pc;
+    load_state *at = 0, cur = load_any;
+    uint8_t *seen = 0;
+    int live = 1;
+    moth_load_err r = MOTH_OK;
+
+    if ((slot = a->alloc(a->ud, sizeof(*slot) * n)) == 0)
+        return MOTH_E_NOMEM;
+    for (pc = 0; pc < n; pc++)
+        slot[pc] = LOAD_NOSLOT;
+    for (pc = 0; pc < n; pc++)
+        if (taken[pc] != LOAD_NONE && slot[taken[pc]] == LOAD_NOSLOT)
+            slot[taken[pc]] = nslot++;
+    if (nslot != 0 && ((at = a->alloc(a->ud, sizeof(*at) * nslot)) == 0 ||
+                       (seen = a->alloc(a->ud, nslot)) == 0)) {
+        r = MOTH_E_NOMEM;
+        goto out;
+    }
+    if (seen != 0)
+        __builtin_memset(seen, 0, nslot);
+
+    for (pc = 0; pc < n; pc++) {
+        moth_insn *in = &code[pc];
+        uint32_t cls = ISA_CLASS(in->op), op = ISA_CODE(in->op);
+        uint32_t k = slot[pc];
+
+        if (wide[pc])
+            continue;
+        if (k != LOAD_NOSLOT && seen[k]) {
+            if (live)
+                load_meet(&cur, &at[k]);
+            else
+                cur = at[k];
+            live = 1;
+        } else if (!live) {
+            continue;           /* nothing reaches it: it proves nothing, and brings nothing */
+        }
+
+        if (cls == ISA_LDX || cls == ISA_ST || cls == ISA_STX)
+            load_mark(in, &cur, env);
+        load_step(&cur, in);
+
+        if (taken[pc] != LOAD_NONE) {
+            uint32_t t = slot[taken[pc]];
+
+            if (seen[t]) {
+                load_meet(&at[t], &cur);
+            } else {
+                at[t] = cur;
+                seen[t] = 1;
+            }
+        }
+        if ((cls == ISA_JMP || cls == ISA_JMP32) && (op == ISA_JA || op == ISA_EXIT))
+            live = 0;
+    }
+out:
+    a->free(a->ud, slot);
+    if (at != 0)
+        a->free(a->ud, at);
+    if (seen != 0)
+        a->free(a->ud, seen);
+    return r;
+}
+
 moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
                         const moth_env *env, const moth_alloc *a, moth_error *e)
 {
@@ -316,6 +535,11 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
             goto out;
         }
         cost[pc] = w + (cost[next] > best ? cost[next] : best);
+    }
+
+    if (load_prove(code, n, wide, taken, env, a) != MOTH_OK) {
+        r = load_fail(e, MOTH_E_NOMEM, 0, "the allocator refused");
+        goto out;
     }
 
     p->insns = code;

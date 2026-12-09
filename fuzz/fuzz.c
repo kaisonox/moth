@@ -1,9 +1,11 @@
 /* libFuzzer: any bytes as a program. What the load accepts must run to EXIT or
-   to a fault, inside its regions, under ASan and UBSan. */
+   to a fault, inside its regions, under ASan and UBSan: an access the load
+   proved is made with no check at all, so ASan is what sees one it got wrong. */
 #include <stdlib.h>
 #include <string.h>
 
 #include "moth.h"
+#include "../src/isa.h"
 
 static void *fz_alloc(void *ud, size_t n) { (void)ud; return malloc(n); }
 static void fz_free(void *ud, void *p) { (void)ud; free(p); }
@@ -56,6 +58,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         (void)moth_run(&x, &r0);
         if (x.steps > p.cost)   /* the cost is a bound on every run */
             abort();
+        if (x.fault == MOTH_FAULT_ADDR) {   /* and an access the load proved never misses */
+            uint32_t mode = ISA_MODE(p.insns[x.fault_pc].op);
+
+            if (mode == ISA_PROVEN || mode == ISA_PROVEN_X)
+                abort();
+        }
         moth_unload(&p, &A);
     }
     free(code);

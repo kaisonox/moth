@@ -60,6 +60,12 @@
 #define ISA_B           0x10
 #define ISA_DW          0x18
 
+/* Modes RFC 9669 leaves unused, which only the load writes, in its own copy
+   of a program, and refuses in one it is given: an access it proved lands
+   inside the stack or a map, so a run does not look for its region. */
+#define ISA_PROVEN      0xa0    /* MEM, proved */
+#define ISA_PROVEN_X    0xe0    /* MEMSX for LDX, ATOMIC for STX, proved */
+
 #define ISA_LD_IMM64    (ISA_LD | ISA_IMM | ISA_DW)     /* 0x18 */
 #define ISA_PSEUDO_MAP_VALUE 6                          /* src_reg: map_val(map_by_idx(imm)) + next_imm */
 

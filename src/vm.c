@@ -134,10 +134,9 @@ int moth_run(moth_exec *x, uint64_t *ret)
         uint64_t a = DST + OFF; T v = (T)(VAL);                                 \
         if ((m = vm_at(x, stack, a, sizeof(T), 1)) == 0) VM_FAULT(MOTH_FAULT_ADDR, a); \
         __builtin_memcpy(m, &v, sizeof(v)); } break;
-#define ATOMIC(size, T)                                                         \
-    case ISA_STX | ISA_ATOMIC | size: {                                         \
-        uint64_t a = DST + OFF; T *q, old = 0, s = (T)SRC;                      \
-        if ((m = vm_at(x, stack, a, sizeof(T), 1)) == 0) VM_FAULT(MOTH_FAULT_ADDR, a); \
+/* An atomic at `a`, which `m` points at and is in bounds. */
+#define ATOMIC_AT(T)                                                            \
+        T *q, old = 0, s = (T)SRC;                                              \
         if (a & (sizeof(T) - 1)) VM_FAULT(MOTH_FAULT_ALIGN, a);                 \
         q = (T *)m;                                                             \
         switch (in->imm & ~ISA_FETCH) {                                         \
@@ -153,7 +152,28 @@ int moth_run(moth_exec *x, uint64_t *ret)
             break;                                                              \
         }                                                                       \
         if ((in->imm & ISA_FETCH) && in->imm != ISA_CMPXCHG)                    \
-            SRC = old;                                                          \
+            SRC = old;
+#define ATOMIC(size, T)                                                         \
+    case ISA_STX | ISA_ATOMIC | size: {                                         \
+        uint64_t a = DST + OFF;                                                 \
+        if ((m = vm_at(x, stack, a, sizeof(T), 1)) == 0) VM_FAULT(MOTH_FAULT_ADDR, a); \
+        { ATOMIC_AT(T) }                                                        \
+    } break;
+
+/* The same, where the load proved the access lands inside the stack or a
+   map: no region is looked for. */
+#define PLOAD(mode, size, T, CAST)                                              \
+    case ISA_LDX | mode | size: {                                               \
+        T v; __builtin_memcpy(&v, (const void *)(uintptr_t)(SRC + OFF), sizeof(v)); \
+        DST = CAST v; } break;
+#define PSTORE(cls, size, T, VAL)                                               \
+    case cls | ISA_PROVEN | size: {                                             \
+        T v = (T)(VAL); __builtin_memcpy((void *)(uintptr_t)(DST + OFF), &v, sizeof(v)); } break;
+#define PATOMIC(size, T)                                                        \
+    case ISA_STX | ISA_PROVEN_X | size: {                                       \
+        uint64_t a = DST + OFF;                                                 \
+        m = (void *)(uintptr_t)a;                                               \
+        { ATOMIC_AT(T) }                                                        \
     } break;
 
     for (;;) {
@@ -311,6 +331,24 @@ int moth_run(moth_exec *x, uint64_t *ret)
 
         ATOMIC(ISA_W,  uint32_t)
         ATOMIC(ISA_DW, uint64_t)
+
+        PLOAD(ISA_PROVEN,   ISA_W,  uint32_t, (uint64_t))
+        PLOAD(ISA_PROVEN,   ISA_H,  uint16_t, (uint64_t))
+        PLOAD(ISA_PROVEN,   ISA_B,  uint8_t,  (uint64_t))
+        PLOAD(ISA_PROVEN,   ISA_DW, uint64_t, (uint64_t))
+        PLOAD(ISA_PROVEN_X, ISA_W,  int32_t,  (uint64_t)(int64_t))
+        PLOAD(ISA_PROVEN_X, ISA_H,  int16_t,  (uint64_t)(int64_t))
+        PLOAD(ISA_PROVEN_X, ISA_B,  int8_t,   (uint64_t)(int64_t))
+        PSTORE(ISA_ST,  ISA_W,  uint32_t, in->imm)
+        PSTORE(ISA_ST,  ISA_H,  uint16_t, in->imm)
+        PSTORE(ISA_ST,  ISA_B,  uint8_t,  in->imm)
+        PSTORE(ISA_ST,  ISA_DW, uint64_t, IMM64)
+        PSTORE(ISA_STX, ISA_W,  uint32_t, SRC)
+        PSTORE(ISA_STX, ISA_H,  uint16_t, SRC)
+        PSTORE(ISA_STX, ISA_B,  uint8_t,  SRC)
+        PSTORE(ISA_STX, ISA_DW, uint64_t, SRC)
+        PATOMIC(ISA_W,  uint32_t)
+        PATOMIC(ISA_DW, uint64_t)
 
         case ISA_LD_IMM64:
             if (ISA_SRCREG(in) == ISA_PSEUDO_MAP_VALUE)

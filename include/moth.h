@@ -98,7 +98,8 @@ typedef struct moth_error {
 } moth_error;
 
 typedef struct moth_prog {
-    moth_insn *insns;           /* the program's own copy; CALL imm is an index */
+    moth_insn *insns;           /* the program's own copy: CALL imm is an index, and an
+                                   access the load proved has a mode of its own */
     uint32_t n;
     const moth_env *env;
     uint64_t cost;              /* steps on the longest path, helpers at their cost */

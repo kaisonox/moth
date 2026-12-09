@@ -373,6 +373,110 @@ static void test_cost(void)
     moth_unload(&p, &A);
 }
 
+/* Whether the load proved the access at `pc` lands inside its region. */
+static int proven_(const moth_insn *c, uint32_t n, uint32_t pc, int line)
+{
+    moth_prog p;
+    moth_error e;
+    uint32_t cls, mode;
+
+    if (moth_load(&p, c, n, &env, &A, &e) != MOTH_OK) {
+        printf("%s:%d: load refused at %u: %s\n", __FILE__, line, e.pc, e.what);
+        fails++;
+        return -1;
+    }
+    cls = ISA_CLASS(p.insns[pc].op);
+    mode = ISA_MODE(p.insns[pc].op);
+    moth_unload(&p, &A);
+    if (cls != ISA_LDX && cls != ISA_ST && cls != ISA_STX) {
+        printf("%s:%d: no access at %u\n", __FILE__, line, pc);
+        fails++;
+        return -1;
+    }
+    return mode == ISA_PROVEN || mode == ISA_PROVEN_X;
+}
+
+#define PROVEN(pc, ...) proven_(PROG(__VA_ARGS__, EXIT()), (pc), __LINE__)
+
+static void test_prove(void)
+{
+    moth_exec x;
+    uint64_t r0;
+
+    /* the stack, through r10 and through a copy moved by constants */
+    CHECK_EQ(PROVEN(0, STX(ISA_DW, 10, 1, -8)), 1);
+    CHECK_EQ(PROVEN(0, ST(ISA_DW, 10, -512, 7)), 1);
+    CHECK_EQ(PROVEN(0, LDX(ISA_B, 0, 10, -1)), 1);
+    CHECK_EQ(PROVEN(0, LDXSX(ISA_W, 0, 10, -4)), 1);
+    CHECK_EQ(PROVEN(3, MOV64_X(2, 10), ALU64_K(ISA_ADD, 2, -32), ALU64_K(ISA_SUB, 2, 8),
+                    STX(ISA_DW, 2, 1, 0)), 1);
+    CHECK_EQ(EV(MOV64_X(2, 10), ALU64_K(ISA_ADD, 2, -16), ST(ISA_DW, 2, 0, 41),
+                LDX(ISA_DW, 0, 10, -16), ALU64_K(ISA_ADD, 0, 1)), 42);
+    /* past either end of the stack: left to the run, which faults as before */
+    CHECK_EQ(PROVEN(0, STX(ISA_DW, 10, 1, 0)), 0);
+    CHECK_EQ(PROVEN(0, STX(ISA_DW, 10, 1, -4)), 0);
+    CHECK_EQ(PROVEN(0, STX(ISA_DW, 10, 1, -520)), 0);
+    CHECK_EQ(PROVEN(0, LDX(ISA_W, 0, 10, -514)), 0);
+    CHECK_EQ(FAULT(x, STX(ISA_DW, 10, 1, -4)), -MOTH_FAULT_ADDR);
+
+    /* a map: in bounds of its value, and the next byte past it is not */
+    CHECK_EQ(PROVEN(2, LDMAP(2, 0, 0), LDX(ISA_DW, 0, 2, 24)), 1);
+    CHECK_EQ(PROVEN(2, LDMAP(2, 0, 8), LDX(ISA_DW, 0, 2, 16)), 1);
+    CHECK_EQ(PROVEN(2, LDMAP(2, 0, 8), LDX(ISA_DW, 0, 2, 24)), 0);
+    CHECK_EQ(PROVEN(2, LDMAP(2, 0, 0), LDX(ISA_B, 0, 2, -1)), 0);
+    CHECK_EQ(FAULT(x, LDMAP(2, 0, 8), LDX(ISA_DW, 0, 2, 24)), -MOTH_FAULT_ADDR);
+    /* a per-CPU map: this CPU's copy, proved once for all of them */
+    CHECK_EQ(PROVEN(3, LDMAP(2, 1, 0), MOV64_K(3, 5), STX(ISA_DW, 2, 3, 0)), 1);
+    CHECK_EQ(run_(PROG(LDMAP(2, 1, 0), MOV64_K(3, 5), STX(ISA_DW, 2, 3, 0), LDX(ISA_DW, 0, 2, 0),
+                       EXIT()), 3, &r0, 0, __LINE__), 0);
+    CHECK_EQ(r0, 5);
+    CHECK_EQ(*(uint64_t *)moth_map_value(&pcpu, 3, 0), 5);
+    CHECK_EQ(*(uint64_t *)moth_map_value(&pcpu, 2, 0), 0);
+    *(uint64_t *)moth_map_value(&pcpu, 3, 0) = 0;
+    /* an atomic is proved, and its alignment still checked at the run */
+    CHECK_EQ(PROVEN(3, LDMAP(2, 0, 0), MOV64_K(3, 1), ATOM(ISA_DW, 2, 3, 8, ISA_ADD)), 1);
+    CHECK_EQ(FAULT(x, LDMAP(2, 0, 0), MOV64_K(3, 1), ATOM(ISA_DW, 2, 3, 4, ISA_ADD)),
+             -MOTH_FAULT_ALIGN);
+    CHECK_EQ(EV(LDMAP(2, 0, 0), MOV64_K(0, 3), ATOM(ISA_DW, 2, 0, 16, ISA_XCHG),
+                MOV64_K(0, 9), ATOM(ISA_DW, 2, 0, 16, ISA_XCHG)), 3);
+    *(uint64_t *)moth_map_value(&arr, 0, 2) = 0;
+
+    /* what the registers hold, and what makes it unknown */
+    CHECK_EQ(PROVEN(2, MOV64_X(2, 10), ALU32_K(ISA_ADD, 2, -8), STX(ISA_W, 2, 1, 0)), 0);
+    CHECK_EQ(PROVEN(2, MOV64_X(2, 10), ALU64_X(ISA_ADD, 2, 3), STX(ISA_W, 2, 1, -8)), 0);
+    CHECK_EQ(PROVEN(2, MOV64_X(2, 10), MOVSX64(2, 2, 32), STX(ISA_W, 2, 1, -8)), 0);
+    CHECK_EQ(PROVEN(2, MOV64_X(2, 10), LDX(ISA_DW, 2, 10, -8), STX(ISA_DW, 2, 1, -8)), 0);
+    CHECK_EQ(PROVEN(2, LD64(2, 0x1000), STX(ISA_DW, 2, 1, 0)), 0);
+    CHECK_EQ(PROVEN(1, MOV64_X(2, 1), LDX(ISA_B, 0, 2, 0)), 0);     /* the context: not proved */
+    /* a call takes r0 to r5, and leaves r6 to r9 */
+    CHECK_EQ(PROVEN(3, MOV64_X(5, 10), MOV64_X(6, 10), CALL(1), STX(ISA_DW, 5, 1, -8)), 0);
+    CHECK_EQ(PROVEN(3, MOV64_X(5, 10), MOV64_X(6, 10), CALL(1), STX(ISA_DW, 6, 1, -8)), 1);
+    /* a fetch writes its source, and CMPXCHG writes r0 */
+    CHECK_EQ(PROVEN(4, LDMAP(2, 0, 0), MOV64_X(3, 10), ATOM(ISA_DW, 2, 3, 0, ISA_ADD | ISA_FETCH),
+                    STX(ISA_DW, 3, 1, -8)), 0);
+    CHECK_EQ(PROVEN(4, LDMAP(2, 0, 0), MOV64_X(0, 10), ATOM(ISA_DW, 2, 3, 0, ISA_CMPXCHG),
+                    STX(ISA_DW, 0, 1, -8)), 0);
+
+    /* paths that meet keep what they agree on */
+    CHECK_EQ(PROVEN(5, MOV64_X(2, 10), JMP_K(ISA_JEQ, 1, 0, 1), MOV64_X(2, 10),
+                    ALU64_K(ISA_ADD, 2, 0), MOV64_K(0, 0), STX(ISA_DW, 2, 1, -8)), 1);
+    CHECK_EQ(PROVEN(5, MOV64_X(2, 10), JMP_K(ISA_JEQ, 1, 0, 2), LDMAP(2, 0, 0),
+                    MOV64_K(0, 0), STX(ISA_DW, 2, 1, -8)), 0);
+    CHECK_EQ(PROVEN(4, MOV64_X(2, 10), JMP_K(ISA_JEQ, 1, 0, 1), ALU64_K(ISA_ADD, 2, -8),
+                    MOV64_K(0, 0), STX(ISA_DW, 2, 1, -8)), 0);
+    /* reached only by a jump: what the jump brings */
+    CHECK_EQ(PROVEN(3, MOV64_X(2, 10), JA(1), MOV64_K(2, 0), STX(ISA_DW, 2, 1, -8)), 1);
+    /* reached by nothing: proves nothing */
+    CHECK_EQ(PROVEN(3, MOV64_X(2, 10), EXIT(), MOV64_K(0, 0), STX(ISA_DW, 2, 1, -8)), 0);
+
+    /* the modes are the load's own: a program that names one is refused */
+    CHECK_EQ(LOADS(I(ISA_LDX | ISA_PROVEN | ISA_DW, 0, 10, -8, 0), EXIT()), MOTH_E_OPCODE);
+    CHECK_EQ(LOADS(I(ISA_LDX | ISA_PROVEN_X | ISA_W, 0, 10, -8, 0), EXIT()), MOTH_E_OPCODE);
+    CHECK_EQ(LOADS(I(ISA_ST | ISA_PROVEN | ISA_DW, 10, 0, -8, 0), EXIT()), MOTH_E_OPCODE);
+    CHECK_EQ(LOADS(I(ISA_STX | ISA_PROVEN | ISA_DW, 10, 1, -8, 0), EXIT()), MOTH_E_OPCODE);
+    CHECK_EQ(LOADS(I(ISA_STX | ISA_PROVEN_X | ISA_DW, 10, 1, -8, ISA_ADD), EXIT()), MOTH_E_OPCODE);
+}
+
 /* What a run took, counted as the load counts cost. */
 static void test_steps(void)
 {
@@ -418,6 +522,7 @@ int main(void)
     test_refusals();
     test_cost();
     test_steps();
+    test_prove();
     moth_map_fini(&arr, &A);
     moth_map_fini(&pcpu, &A);
     printf("%d checks, %d failed\n", checks, fails);
