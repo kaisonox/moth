@@ -17,7 +17,7 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: llvm
         run: |
           sudo apt-get update -q
@@ -30,7 +30,7 @@ jobs:
   cross:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: llvm
         run: |
           sudo apt-get update -q
@@ -45,7 +45,7 @@ jobs:
       matrix:
         target: [fuzz, fuzz-lang]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: llvm
         run: |
           sudo apt-get update -q
@@ -54,7 +54,7 @@ jobs:
       - run: make ${{ matrix.target }} FUZZ_SECONDS=60
       - name: keep what it found
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}-findings
           path: |
