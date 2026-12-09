@@ -8,7 +8,8 @@
 #include <stdint.h>
 
 #define MOTH_STACK      512     /* bytes below r10 */
-#define MOTH_MAX_INSNS  4096
+#define MOTH_MAX_INSNS  4096    /* a program's instructions, unless its env allows more */
+#define MOTH_INSNS_LIMIT 32768  /* the most an env may allow: a jump's offset is 16 bits */
 #define MOTH_MAX_MAPS   16
 
 /* One 64-bit slot, laid out as RFC 9669 §3.1 on a little-endian host. */
@@ -63,6 +64,9 @@ typedef struct moth_env {
     moth_map *const *maps;
     uint32_t nmaps;
     uint32_t ctx_size;          /* r1 points at this many bytes, read-only */
+    uint32_t max_insns;         /* the most instructions a program may have: 0 is
+                                   MOTH_MAX_INSNS, and no more than MOTH_INSNS_LIMIT.
+                                   The load takes about 30 bytes for each while it runs */
 } moth_env;
 
 /* ---- maps ---------------------------------------------------------------- */
@@ -78,7 +82,7 @@ void *moth_map_value(const moth_map *m, uint32_t cpu, uint32_t idx);
 
 typedef enum moth_load_err {
     MOTH_OK = 0,
-    MOTH_E_SIZE,        /* no instructions, or more than MOTH_MAX_INSNS */
+    MOTH_E_SIZE,        /* no instructions, or more than the env allows */
     MOTH_E_OPCODE,      /* not an instruction this VM runs */
     MOTH_E_FIELD,       /* a field the instruction does not use is not 0 */
     MOTH_E_REG,         /* a register past r10, or r10 written */

@@ -86,6 +86,8 @@ typedef struct moth_lang_limits {
     uint32_t stack;             /* bytes the compiler may recurse below moth_compile, checked on
                                    entry to each level, so passed by one level's frames, under
                                    1 KiB on arm64; 0 is no bound but the counted ones */
+    uint32_t insns;             /* instructions in one program; 0 is MOTH_MAX_INSNS, and at
+                                   most MOTH_INSNS_LIMIT. The chunk's env allows this many */
 } moth_lang_limits;
 
 typedef struct moth_lang_error {

@@ -52,10 +52,10 @@ static int gen_emit(gen_comp *g, gen_code *c, moth_insn in)
         moth_insn *p;
         uint32_t i;
 
-        if (c->cap >= MOTH_MAX_INSNS)
-            return lang_fail(g->e, g->line, 0, "a program past 4096 instructions", 0, 0);
-        if (cap > MOTH_MAX_INSNS)
-            cap = MOTH_MAX_INSNS;
+        if (c->cap >= g->max_insns)
+            return lang_fail(g->e, g->line, 0, "a program past the instructions it may have", 0, 0);
+        if (cap > g->max_insns)
+            cap = g->max_insns;
         if ((p = g->a->alloc(g->a->ud, (size_t)cap * sizeof(*p))) == 0)
             return lang_fail(g->e, g->line, 0, "no memory for the code", 0, 0);
         for (i = 0; i < c->n; i++)
@@ -2036,9 +2036,10 @@ __attribute__((noinline)) static int gen_loop(gen_comp *g, gen_code *c, const la
         /* what one copy costs, and so what the rest of them would */
         if (i == 0) {
             per = c->n - start;
-            if (per != 0 && (uint64_t)start + (uint64_t)per * trips > MOTH_MAX_INSNS)
+            if (per != 0 && (uint64_t)start + (uint64_t)per * trips > g->max_insns)
                 return lang_fail(g->e, n->line, n->col,
-                                 "a loop that unrolls past 4096 instructions: lower its max", 0, 0);
+                                 "a loop that unrolls past the instructions a program may have: "
+                                 "lower its max", 0, 0);
         }
     }
     c->brk = brk;

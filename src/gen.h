@@ -121,6 +121,7 @@ typedef struct gen_comp {
     gen_fn *fns;                /* the chunk's own functions, latest first */
     uint32_t inlining;          /* calls open at once */
     uint32_t ctx_size;
+    uint32_t max_insns;         /* in one program */
     uintptr_t floor;
 } gen_comp;
 

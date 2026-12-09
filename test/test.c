@@ -51,7 +51,7 @@ static const moth_helper helpers[] = {
 
 static moth_map arr, pcpu;
 static moth_map *maps[] = { &arr, &pcpu };
-static const moth_env env = { helpers, 2, maps, 2, 16 };
+static const moth_env env = { helpers, 2, maps, 2, 16, 0 };
 static uint8_t ctx[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
 
 #define PROG(...) ((const moth_insn[]){ __VA_ARGS__ }), \
@@ -373,6 +373,49 @@ static void test_cost(void)
     moth_unload(&p, &A);
 }
 
+/* The instructions a program may have: the env's, MOTH_MAX_INSNS by default,
+   never past MOTH_INSNS_LIMIT. */
+static void test_insns_limit(void)
+{
+    static moth_insn code[MOTH_INSNS_LIMIT + 1];
+    moth_env big = env, over = env;
+    moth_prog p;
+    moth_error e;
+    moth_exec x;
+    uint64_t r0 = 0;
+    uint32_t i, n = 3 * MOTH_MAX_INSNS;
+
+    for (i = 0; i + 1 < n; i++)
+        code[i] = ALU64_K(ISA_ADD, 0, 1);
+    code[n - 1] = EXIT();
+    big.max_insns = MOTH_INSNS_LIMIT;
+    over.max_insns = MOTH_INSNS_LIMIT + 1;
+    CHECK_EQ(moth_load(&p, code, n, &env, &A, &e), MOTH_E_SIZE);
+    CHECK_EQ(moth_load(&p, code, n, &big, &A, &e), MOTH_OK);
+    memset(&x, 0, sizeof(x));
+    x.prog = &p;
+    CHECK_EQ(moth_run(&x, &r0), 0);
+    CHECK_EQ(r0, n - 1);
+    CHECK_EQ(x.steps, n);
+    CHECK_EQ(p.cost, n);
+    moth_unload(&p, &A);
+    CHECK_EQ(moth_load(&p, code, n, &over, &A, &e), MOTH_E_SIZE);
+
+    /* at the limit, a jump from the first instruction to the last still fits */
+    code[0] = JMP_K(ISA_JEQ, 0, 0, MOTH_INSNS_LIMIT - 2);
+    for (i = 1; i + 1 < MOTH_INSNS_LIMIT; i++)
+        code[i] = ALU64_K(ISA_ADD, 0, 1);
+    code[MOTH_INSNS_LIMIT - 1] = EXIT();
+    CHECK_EQ(moth_load(&p, code, MOTH_INSNS_LIMIT, &big, &A, &e), MOTH_OK);
+    memset(&x, 0, sizeof(x));
+    x.prog = &p;
+    CHECK_EQ(moth_run(&x, &r0), 0);
+    CHECK_EQ(r0, 0);
+    CHECK_EQ(x.steps, 2);
+    moth_unload(&p, &A);
+    CHECK_EQ(moth_load(&p, code, MOTH_INSNS_LIMIT + 1, &big, &A, &e), MOTH_E_SIZE);
+}
+
 /* Whether the load proved the access at `pc` lands inside its region. */
 static int proven_(const moth_insn *c, uint32_t n, uint32_t pc, int line)
 {
@@ -568,6 +611,7 @@ int main(void)
     test_steps();
     test_prove();
     test_no_ctx();
+    test_insns_limit();
     moth_map_fini(&arr, &A);
     moth_map_fini(&pcpu, &A);
     printf("%d checks, %d failed\n", checks, fails);

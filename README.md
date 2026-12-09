@@ -177,12 +177,12 @@ make bench     # time per run and per step, -O2, no sanitizer
 | keeps the env | alive for as long as any program loaded against it |
 | keeps the state | `moth_state_new` fixes its globals, percpu values and CPUs. It outlives every chunk compiled against it. The host numbers its spaces and forgets one with `moth_state_forget`; compiles, forgetting and `moth_state_name` are the host's to serialize |
 | bounds a helper | its `cost` is what the load counts it as; nothing measures it |
-| bounds the compiler | `moth_lang_limits`: the bytes of its tree, and of stack below `moth_compile`. Each nesting is also counted |
+| bounds the compiler | `moth_lang_limits`: the bytes of its tree, of stack below `moth_compile`, and the instructions in one program, 4096 unless it allows up to 32768. Each nesting is also counted |
 
 ## Not solved
 
 | | |
 |---|---|
-| a loop that is not unrolled | no jump goes backward, so a loop is as many copies as its `max`: one a chunk cannot bound, or whose copies pass `MOTH_MAX_INSNS`, cannot be written |
+| a loop that is not unrolled | no jump goes backward, so a loop is as many copies as its `max`: one a chunk cannot bound, or whose copies pass the instructions a program may have, cannot be written |
 | the cost of a memory check | the load proves an access through `r10`, a map's value or the context at a constant offset, and a run makes it unchecked. One at an index that is not a constant still scans the stack, the context and each map, at 1.5 to 2 times a proved one |
 | a long chain | `a + b + c …` is compiled by recursing once per operator, so it is a nesting like any other: past 32 operators it is refused, and the stack an embedder gives may refuse it sooner |

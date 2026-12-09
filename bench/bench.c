@@ -97,7 +97,7 @@ static moth_map maps[4];
 static moth_map *mapp[4] = { &maps[0], &maps[1], &maps[2], &maps[3] };
 static uint64_t vm_ctx[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
 
-static const moth_env vm_env = { vm_helpers, 1, mapp, 4, sizeof(vm_ctx) };
+static const moth_env vm_env = { vm_helpers, 1, mapp, 4, sizeof(vm_ctx), 0 };
 
 static void vm_case(const char *name, const char *what, const moth_insn *code, uint32_t n)
 {

@@ -219,6 +219,7 @@ static int chunk_build(moth_chunk *c, moth_state *s, gen_comp *g, const moth_all
     c->env.maps = s->mapp;
     c->env.nmaps = s->nmaps;
     c->env.ctx_size = g->ctx_size;
+    c->env.max_insns = g->max_insns;
 
     for (i = 0; i < g->nprogs; i++) {
         if (moth_load(&c->progs[i], g->progs[i].insns, g->progs[i].n, &c->env, a, &le) != MOTH_OK) {
@@ -242,6 +243,7 @@ int moth_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *sr
     lang_arena ar = { a, 0, 0, 0 };
     uint32_t arena = lim != 0 ? lim->arena : 0;      /* no limits is every default */
     uint32_t stack = lim != 0 ? lim->stack : 0;
+    uint32_t insns = lim != 0 && lim->insns != 0 ? lim->insns : MOTH_MAX_INSNS;
     lang_parser *ps;
     lang_node *chunk;
     gen_comp *g = 0;
@@ -251,6 +253,8 @@ int moth_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *sr
 
     __builtin_memset(e, 0, sizeof(*e));
     *out = 0;
+    if (insns > MOTH_INSNS_LIMIT)
+        return lang_fail(e, 0, 0, "a program may have at most MOTH_INSNS_LIMIT instructions", 0, 0);
     ar.cap = arena ? arena : LANG_ARENA_DEFAULT;
     if (len > ar.cap)
         return lang_fail(e, 0, 0, "a chunk longer than the compile arena", 0, 0);
@@ -272,6 +276,7 @@ int moth_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *sr
     g->s = s;
     g->space = space;
     g->floor = ps->floor;
+    g->max_insns = insns;
     if (gen_chunk(g, chunk) != 0)
         goto out;
     if ((c = a->alloc(a->ud, sizeof(*c))) == 0) {

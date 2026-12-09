@@ -461,8 +461,10 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
     uint32_t pc;
 
     __builtin_memset(p, 0, sizeof(*p));
-    if (n == 0 || n > MOTH_MAX_INSNS)
-        return load_fail(e, MOTH_E_SIZE, 0, "1 to MOTH_MAX_INSNS instructions");
+    if (env->max_insns > MOTH_INSNS_LIMIT)
+        return load_fail(e, MOTH_E_SIZE, 0, "an env allows at most MOTH_INSNS_LIMIT instructions");
+    if (n == 0 || n > (env->max_insns ? env->max_insns : MOTH_MAX_INSNS))
+        return load_fail(e, MOTH_E_SIZE, 0, "1 to the env's max_insns instructions");
     if (env->nmaps > MOTH_MAX_MAPS)
         return load_fail(e, MOTH_E_MAP, 0, "more maps than MOTH_MAX_MAPS");
 

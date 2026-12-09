@@ -156,7 +156,7 @@ static const moth_helper helpers[] = {
 };
 static const moth_const consts[] = { { "K", 56 }, { "BIG", -5000000000LL } };
 static const moth_provider pv = { fns, 9, helpers, 7, consts, 2 };
-static const moth_lang_limits lim = { 0, 0 };
+static const moth_lang_limits lim = { 0, 0, 0 };
 
 /* ---- harness -------------------------------------------------------------- */
 
@@ -361,6 +361,35 @@ static void test_fold(void)
 
     REFUSE("return 1 / 0", 1, 10, "a constant 0");
     REFUSE("return 1 % (2 - 2)", 1, 10, "a constant 0");
+}
+
+/* A host that allows more instructions than the default gets a loop the
+   default refuses, up to MOTH_INSNS_LIMIT and no further. */
+static void test_insns_limit(void)
+{
+    static const char src[] = "let s = 0\nfor i in 0..3000 max 3000 { s += i }\nreturn s";
+    moth_lang_limits big = { 0, 0, MOTH_INSNS_LIMIT }, over = { 0, 0, MOTH_INSNS_LIMIT + 1 };
+    moth_state *s;
+    moth_chunk *c;
+    moth_lang_error e;
+    moth_exec x;
+    uint64_t r = 0;
+
+    if (moth_state_new(&s, &pv, 4, 0, 1, &A) != 0)
+        return;
+    CHECK(moth_compile(&c, s, 0, src, sizeof(src) - 1, &lim, &A, &e) != 0);
+    CHECK(e.what != 0 && strstr(e.what, "unrolls past") != 0);
+    CHECK_EQ(moth_compile(&c, s, 0, src, sizeof(src) - 1, &big, &A, &e), 0);
+    if (c != 0) {
+        CHECK(moth_chunk_insns(c) > MOTH_MAX_INSNS);
+        CHECK_EQ(moth_chunk_run(c, &x, 0, &r), 0);
+        CHECK_EQ(r, 2999ull * 3000 / 2);
+        CHECK(x.steps <= moth_chunk_prog(c, 0)->cost);
+        moth_chunk_free(c, &A);
+    }
+    CHECK(moth_compile(&c, s, 0, src, sizeof(src) - 1, &over, &A, &e) != 0);
+    CHECK(e.what != 0 && strstr(e.what, "at most MOTH_INSNS_LIMIT") != 0);
+    moth_state_free(s, &A);
 }
 
 static void test_conditions(void)
@@ -787,12 +816,12 @@ static void test_loop(void)
     /* max is required, and bounded */
     REFUSE("for i in 0..4 { }", 1, 15, "max N after a loop");
     REFUSE("while true { }", 1, 12, "max N after a loop");
-    REFUSE("for i in 0..4 max 0 { }", 1, 19, "max is from 1 to 4096");
-    REFUSE("for i in 0..4 max 4097 { }", 1, 19, "max is from 1 to 4096");
+    REFUSE("for i in 0..4 max 0 { }", 1, 19, "max is from 1 to 32768");
+    REFUSE("for i in 0..4 max 32769 { }", 1, 19, "max is from 1 to 32768");
     REFUSE("for i in 0..4 max n { }", 1, 19, "max takes a number");
     /* a loop that would not fit */
     REFUSE("global g: u64\nfor i in 0..4000 max 4000 { g += 1\ng += 2\ng += 3 }", 2, 1,
-           "unrolls past 4096");
+           "unrolls past the instructions");
     /* what is not built */
     REFUSE("for k, v in m max 4 { }", 1, 6, "walk a table");
     REFUSE("for x in m max 4 { }", 1, 12, "a range, a .. b");
@@ -1064,7 +1093,7 @@ static void test_limits(void)
 
     /* the arena */
     {
-        moth_lang_limits small = { 8192, 0 };
+        moth_lang_limits small = { 8192, 0, 0 };
         moth_lang_error e;
         moth_chunk *c;
         moth_state *s;
@@ -1080,7 +1109,7 @@ static void test_limits(void)
 
     /* no limits at all: the defaults, as a zeroed one gives */
     {
-        moth_lang_limits zero = { 0, 0 };
+        moth_lang_limits zero = { 0, 0, 0 };
         moth_lang_error e;
         moth_chunk *c;
         moth_state *s;
@@ -1099,7 +1128,7 @@ static void test_limits(void)
 
     /* the stack: what the counts allow, a small budget refuses, and a larger one takes */
     {
-        moth_lang_limits tight = { 0, 1024 }, roomy = { 0, 64 << 10 };
+        moth_lang_limits tight = { 0, 1024, 0 }, roomy = { 0, 64 << 10, 0 };
         moth_lang_error e;
         moth_chunk *c;
         moth_state *s;
@@ -1500,6 +1529,7 @@ int main(void)
     test_expressions();
     test_arith();
     test_fold();
+    test_insns_limit();
     test_conditions();
     test_calls();
     test_division_fault();

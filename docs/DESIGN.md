@@ -5,7 +5,7 @@
 | Noun | Is |
 |---|---|
 | **program** | RFC 9669 instructions, as `moth_insn` |
-| **env** | what a program may reach: helpers, maps, and the size of the context |
+| **env** | what a program may reach: helpers, maps, and the size of the context; and how many instructions it may have, `MOTH_MAX_INSNS` (4096) unless the env allows up to `MOTH_INSNS_LIMIT` (32768), where a 16-bit jump offset still reaches the last |
 | **load** | `moth_load`: every check a run relies on, and the program's own copy |
 | **run** | `moth_run`: one execution, from the first instruction to `EXIT` or a fault |
 | **context** | what `r1` points at on entry. Read-only |

@@ -575,8 +575,8 @@ static int parse_max(lang_parser *ps, lang_node *n)
         return -1;
     if (PS_TOK(ps).t != T_INT)
         return parse_fail(ps, "max takes a number"), -1;
-    if (PS_TOK(ps).ival == 0 || PS_TOK(ps).ival > MOTH_MAX_INSNS)
-        return parse_fail(ps, "max is from 1 to 4096"), -1;
+    if (PS_TOK(ps).ival == 0 || PS_TOK(ps).ival > MOTH_INSNS_LIMIT)
+        return parse_fail(ps, "max is from 1 to 32768"), -1;
     n->ival = PS_TOK(ps).ival;
     return parse_next(ps);
 }

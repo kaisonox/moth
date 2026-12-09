@@ -24,7 +24,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     static moth_map arr, pcpu;
     static moth_map *maps[] = { &arr, &pcpu };
-    static const moth_env env = { helpers, 1, maps, 2, 24 };
+    static const moth_env env = { helpers, 1, maps, 2, 24, 0 };
     static int ready;
     uint8_t ctx[24] = { 0 };
     moth_insn *code;

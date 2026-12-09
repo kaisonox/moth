@@ -79,7 +79,7 @@ static const moth_provider pv = { fns, 5, helpers, 5, consts, 1 };
 /* Compiles and runs `src` against `s`: 0 if it compiled. */
 static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size)
 {
-    static const moth_lang_limits lim = { 16 << 10, 0 };
+    static const moth_lang_limits lim = { 16 << 10, 0, 0 };
     uint64_t ctx[8], r;
     moth_lang_error e;
     moth_chunk *c;
