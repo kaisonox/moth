@@ -7,6 +7,7 @@
 #define GEN_MAX_PROGS   16      /* the top level and fifteen functions */
 #define GEN_MAX_INLINE  8       /* calls to a chunk's own functions, one inside another */
 #define GEN_MAX_PARAMS  5       /* a chunk's own function takes this many */
+#define GEN_INLINE_NODES 12     /* a function of no loop and at most this many nodes is inlined */
 
 typedef struct gen_local {
     const char *name;
@@ -72,8 +73,11 @@ typedef struct gen_fn {
     uint32_t nlen;
     const lang_node *node;      /* its N_FN: parameters, body, result type */
     uint8_t inlining;           /* on the way into its own body: a cycle */
+    uint8_t inline_ok;          /* small, and no loop: compiled where it is called */
     struct gen_fn *next;
 } gen_fn;
+
+struct gen_ool;
 
 struct gen_label;
 
@@ -88,6 +92,7 @@ typedef struct gen_code {
     moth_insn *insns;
     uint32_t n, cap;
     uint32_t frame;             /* stack bytes in use */
+    uint32_t frame_max;         /* and the most at once */
     uint16_t busy;              /* registers holding a value */
     uint8_t in_fn;              /* a function the host runs, not the top level */
     uint8_t answer;             /* what its returns answer, moth_type */
@@ -104,7 +109,35 @@ typedef struct gen_code {
     struct gen_label *exit;
     struct gen_label *brk;      /* where `break` goes; 0 outside a loop */
     struct gen_label *cont;     /* where `continue` goes: this copy's end */
+    struct gen_code *prog;      /* the program this code is part of: itself, or the one a
+                                   function compiled for it is called from */
+    struct gen_ool *self;       /* the function this code is, or 0 for the program's body */
+    struct gen_ool *ools;       /* a program's functions compiled for it, latest first */
+    struct gen_site *sites;     /* and every call to one */
 } gen_code;
+
+/* A function of the chunk compiled once for one program, which calls it: a
+   buffer of its own until the program is laid out, and then after the
+   program's body, every function after each that calls it. */
+typedef struct gen_ool {
+    gen_fn *f;
+    gen_code code;
+    uint8_t result;
+    uint8_t seen;               /* laid out, or on the way */
+    uint32_t start;             /* where it was laid */
+    uint32_t base;              /* its callers' frames, on the deepest way in */
+    uint32_t depth;             /* calls open while it runs, on the deepest way in */
+    struct gen_ool *next;       /* in its program */
+    struct gen_ool *all;        /* in the chunk: every buffer to free */
+} gen_ool;
+
+/* A call to one: the instruction to patch once the program is laid out. */
+typedef struct gen_site {
+    gen_ool *from;              /* the function it is in, or 0 for the program's body */
+    uint32_t pc;                /* in that code */
+    gen_ool *to;
+    struct gen_site *next;
+} gen_site;
 
 typedef struct gen_comp {
     const moth_alloc *a;
@@ -119,6 +152,7 @@ typedef struct gen_comp {
     gen_sym *syms;
     uint32_t ndecl[GEN_NKINDS]; /* new to the state, by moth_kind */
     gen_fn *fns;                /* the chunk's own functions, latest first */
+    gen_ool *ools;              /* every one compiled for a program, to free */
     uint32_t inlining;          /* calls open at once */
     uint32_t ctx_size;
     uint32_t max_insns;         /* in one program */

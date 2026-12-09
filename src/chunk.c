@@ -291,10 +291,16 @@ int moth_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *sr
     *out = c;
     rc = 0;
 out:
-    if (g != 0)
+    if (g != 0) {
+        gen_ool *o;
+
         for (i = 0; i < GEN_MAX_PROGS; i++)
             if (g->progs[i].insns != 0)
                 a->free(a->ud, g->progs[i].insns);
+        for (o = g->ools; o != 0; o = o->all)
+            if (o->code.insns != 0)
+                a->free(a->ud, o->code.insns);
+    }
     lang_arena_free(&ar);
     return rc;
 }

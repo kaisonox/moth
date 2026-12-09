@@ -955,6 +955,135 @@ static void test_named_fn(void)
     REFUSE("fn f() -> u64 => 1\nhost.later(1, f)", 2, 15, "a function literal goes here");
 }
 
+/* The calls of a program's own in program `idx`: CALL with src_reg 1. */
+static uint32_t own_calls(const moth_chunk *c, uint32_t idx)
+{
+    const moth_prog *p = moth_chunk_prog(c, idx);
+    uint32_t i, k = 0;
+
+    for (i = 0; i < p->n; i++)
+        if (p->insns[i].op == 0x85 && (p->insns[i].regs >> 4) == 1)
+            k++;
+    return k;
+}
+
+/* Compiles `src`: the calls of its own in program 0, and its answer. */
+static uint32_t own_calls_of(const char *src, uint64_t *r, int line)
+{
+    moth_lang_error e;
+    moth_chunk *c = compile(src, &e);
+    moth_exec x;
+    tuser u = { 0 };
+    uint32_t k;
+
+    checks++;
+    if (c == 0) {
+        fails++;
+        printf("%s:%d: compile: %u:%u %s\n", __FILE__, line, e.line, e.col, e.what);
+        return 0xffffffffu;
+    }
+    k = own_calls(c, 0);
+    CHECK_EQ(moth_chunk_run(c, &x, &u, r), 0);
+    CHECK(x.steps <= moth_chunk_prog(c, 0)->cost);
+    release(c);
+    return k;
+}
+
+#define SUM_FN "fn sum(n: u64) -> u64 { let s = 0\nfor i in 0..n max 8 { s += i }\nreturn s }\n"
+#define CHAIN(a, b) "fn " a "(x: u64) -> u64 { let s = 0\nfor i in 0..2 max 2 { s += " b "(x) }\nreturn s }\n"
+
+/* A function too large to inline: compiled once for each program that calls
+   it, after the program's body, and called. */
+static void test_own_calls(void)
+{
+    const char *in_host =
+        "global g: u64\n"
+        SUM_FN
+        "host.later(1, fn(e) {\n"
+        "    g += sum(e.x)\n"
+        "    g += e.x * 100\n"
+        "})\n";
+    moth_lang_error e;
+    moth_chunk *c;
+    moth_exec x;
+    tuser u = { 0 };
+    trec ctx;
+    uint64_t r = 0;
+
+    /* small and of no loop: inlined; a loop, or past GEN_INLINE_NODES: called */
+    CHECK_EQ(own_calls_of("fn add(a: u64, b: u64) -> u64 => a + b\nreturn add(2, 3)", &r, __LINE__), 0);
+    CHECK_EQ(r, 5);
+    CHECK_EQ(own_calls_of(SUM_FN "return sum(4)", &r, __LINE__), 1);
+    CHECK_EQ(r, 6);
+    CHECK_EQ(own_calls_of("fn f(a: u64, b: u64, c: u64) -> u64 { let t = a * b + c\n"
+                          "if t > 10 { t = t - 10 } else { t = t + 1 }\nreturn t * a + b }\n"
+                          "return f(3, 4, 5) + f(1, 2, 3)", &r, __LINE__), 2);
+    CHECK_EQ(r, (7 * 3 + 4) + (6 * 1 + 2));
+    /* one copy, called from each place, with what each place holds kept */
+    CHECK_EQ(own_calls_of(SUM_FN "let a = 7\nlet b = sum(3) + a\nreturn b * 100 + sum(5) + a", &r, __LINE__), 2);
+    CHECK_EQ(r, (3 + 7) * 100 + 10 + 7);
+    EVAL(SUM_FN "return host.add3(1, 2, 3) + sum(4)", 12);
+    EVAL(SUM_FN "return sum(host.add3(1, 2, 3))", 15);
+    EVAL(SUM_FN "return host.add3(sum(2), sum(3), sum(4))", 1 + 3 + 6);
+    /* five arguments, the most a function takes */
+    EVAL("fn f(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 { let s = 0\n"
+         "for i in 0..2 max 2 { s += a + b * 2 + c * 3 + d * 4 + e * 5 }\nreturn s }\n"
+         "return f(1, 2, 3, 4, 5)", 2 * (1 + 4 + 9 + 16 + 25));
+    /* falls off its end, answers nothing, sets a global, returns early */
+    EVAL("fn f(x: u64) -> u64 { for i in 0..2 max 2 { if x > 0 { return 9 } } }\nreturn f(0) + f(1)", 9);
+    EVAL("global g: u64\nfn bump(n: u64) { for i in 0..n max 4 { g += 1 } }\nbump(2)\nbump(3)\nreturn g", 5);
+    EVAL("fn f(x: s64) -> s64 { for i in 0..2 max 2 { x = x - 1 }\nreturn x }\nreturn f(1)", (uint64_t)-1);
+    /* its own array: zeroed at each call, as the declaration says */
+    EVAL("fn f(v: u64) -> u64 { let t: u8[8]\nlet s = t[v & 7]\nfor i in 0..8 max 8 { t[i] = 1 }\n"
+         "return s + t[0] }\nreturn f(1) + f(2) * 10", 11);
+    /* a caller's array, indexed by a value, is not the callee's frame */
+    EVAL(SUM_FN "let t: u8[16]\nlet k = 3\nt[k] = 200\nt[15] = 9\nlet s = sum(8)\n"
+         "return t[k] + t[15] + s", 200 + 9 + 28);
+    /* calls inside calls: each after every one that calls it, and shared */
+    CHECK_EQ(own_calls_of(SUM_FN CHAIN("c", "sum") CHAIN("b", "c") CHAIN("a", "b") "return a(3) + b(3)", &r, __LINE__), 2 + 2 + 2 + 2);
+    CHECK_EQ(r, 8 * 3 + 4 * 3);
+    EVAL(SUM_FN CHAIN("l", "sum") CHAIN("m", "sum") "return l(2) + m(3)", 2 + 6);
+    /* an inlined function calling one that is not, and the other way */
+    EVAL(SUM_FN "fn twice(n: u64) -> u64 => sum(n) * 2\nreturn twice(4)", 12);
+    EVAL("fn dbl(x: u64) -> u64 => x * 2\n"
+         "fn f(n: u64) -> u64 { let s = 0\nfor i in 0..n max 4 { s += dbl(i) }\nreturn s }\n"
+         "return f(3)", 6);
+
+    /* in a function the host runs: the context is r6 again after the call */
+    c = compile(in_host, &e);
+    CHECK(c != 0);
+    if (c != 0) {
+        CHECK_EQ(own_calls(c, 1), 1);
+        CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.x = 4;
+        CHECK_EQ(run_fn(c, 1, &ctx, 0, &r), 0);
+        CHECK_EQ(value_of(c, "g"), 6 + 400);
+        release(c);
+    }
+
+    /* each place it is called from checks it, once for each program */
+    REFUSE("percpu n: u64\nfn total() -> u64 { let s = 0\nfor i in 0..2 max 2 { s += n }\nreturn s }\n"
+           "host.idle(fn() { let t = total() })", 3, 28, "summed at top level");
+    REFUSE("global g: u64\nfn rd() -> u64 { let s = 0\nfor i in 0..2 max 2 { s += g }\nreturn s }\n"
+           "fn wr() { for i in 0..2 max 2 { g = i } }\n"
+           "host.later(1, fn(e) { let t = rd(); wr() })", 5, 33, "is not whole");
+    REFUSE("fn f(x: u64) -> u64 { let s = 0\nfor i in 0..2 max 2 { s += f(x) }\nreturn s }\nreturn f(1)",
+           2, 28, "a cycle");
+    /* calls open at once: 8 deep, here past it by a function compiled first
+       for a shallower call */
+    REFUSE(SUM_FN CHAIN("c4", "sum") CHAIN("c3", "c4") CHAIN("c2", "c3") CHAIN("c1", "c2")
+           CHAIN("b4", "c1") CHAIN("b3", "b4") CHAIN("b2", "b3") CHAIN("b1", "b2")
+           "let t = c1(1)\nreturn b1(1)", 1, 1, "past 8 deep");
+    EVAL(SUM_FN CHAIN("c4", "sum") CHAIN("c3", "c4") CHAIN("c2", "c3") CHAIN("c1", "c2")
+         CHAIN("b3", "c1") CHAIN("b2", "b3") CHAIN("b1", "b2")
+         "let t = c1(2)\nreturn b1(2) + t", 128 + 16);
+    /* frames on the way in share the stack */
+    REFUSE("fn g(x: u64) -> u64 { let t: u8[256]\nfor i in 0..2 max 2 { t[i] = 1 }\nreturn t[0] + x }\n"
+           "fn f(x: u64) -> u64 { let t: u8[256]\nfor i in 0..2 max 2 { t[i] = 1 }\nreturn g(t[1]) }\n"
+           "return f(1)", 1, 1, "past the 512-byte stack");
+}
+
 static void test_refusals(void)
 {
     REFUSE("let x = 1\nlet x = 2", 2, 5, "already in scope");
@@ -1540,6 +1669,7 @@ int main(void)
     test_u8_array();
     test_index();
     test_named_fn();
+    test_own_calls();
     test_loop();
     test_state();
     test_spaces();

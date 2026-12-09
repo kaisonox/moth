@@ -136,6 +136,8 @@ static int gen_slot(gen_comp *g, gen_code *c, const lang_node *at)
     c->frame += 8;
     if (c->frame > MOTH_STACK)
         return gen_fail_plain(g, at, "a program's values past its 512-byte stack"), 0;
+    if (c->frame > c->frame_max)
+        c->frame_max = c->frame;
     return -(int)c->frame;
 }
 
@@ -350,9 +352,11 @@ static uint8_t gen_arith_type(uint8_t a, uint8_t b)
 
 /* Calls a helper with the values in r1.., and leaves its r0 in a register.
    A value in r0 to r5 that is live across the call is kept on the stack for
-   it; the frame the call used is given back after. */
+   it; the frame the call used is given back after. With `to`, the call is
+   to one of the chunk's own functions compiled for this program, which
+   keeps the same registers a helper does. */
 __attribute__((noinline)) static int gen_call_helper(gen_comp *g, gen_code *c, int32_t id, gen_val *args, int nargs,
-                           uint8_t result, gen_val *out, const lang_node *at)
+                           uint8_t result, gen_val *out, const lang_node *at, gen_ool *to)
 {
     int slot[5], spill[6], spilled = 0, i, r, res;
     uint32_t frame = c->frame;
@@ -383,8 +387,21 @@ __attribute__((noinline)) static int gen_call_helper(gen_comp *g, gen_code *c, i
             return -1;
         }
     }
-    if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, 0, 0, id)) != 0)
+    if (to != 0) {
+        gen_site *site = lang_new(g->ar, sizeof(*site));
+
+        if (site == 0)
+            return lang_fail(g->e, at->line, at->col, "the chunk is past the compile arena", 0, 0);
+        site->from = c->self;
+        site->pc = c->n;
+        site->to = to;
+        site->next = c->prog->sites;
+        c->prog->sites = site;
+        if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, ISA_PSEUDO_CALL, 0, 0)) != 0)
+            return -1;
+    } else if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, 0, 0, id)) != 0) {
         return -1;
+    }
     out->is_const = 0;
     out->type = result;
     out->reg = GEN_NOREG;
@@ -600,7 +617,7 @@ __attribute__((noinline)) static int gen_fallible(gen_comp *g, gen_code *c, cons
     args[nargs].reg = r;
     args[nargs].type = MOTH_T_U64;
     nargs++;
-    if (gen_call_helper(g, c, fn->helper, args, nargs, fn->result, v, n) != 0)
+    if (gen_call_helper(g, c, fn->helper, args, nargs, fn->result, v, n, 0) != 0)
         return -1;
     if ((ok = gen_label_new(g)) == 0 || (r = gen_reg(g, c, n)) < 0 ||
         gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, r, GEN_FP, slot, 0)) != 0 ||
@@ -772,6 +789,117 @@ __attribute__((noinline)) static int gen_inline(gen_comp *g, gen_code *c, const 
     return 0;
 }
 
+/* Whether `n` and what follows it fit in `budget` nodes with no loop among
+   them: what is left of the budget, or -1. A function's body that fits
+   GEN_INLINE_NODES is inlined where it is called; any other is compiled once
+   for each program that calls it, and called. */
+static int gen_small(const lang_node *n, int budget)
+{
+    for (; n != 0; n = n->next) {
+        if (n->kind == N_FOR || n->kind == N_WHILE || --budget < 0)
+            return -1;
+        if ((budget = gen_small(n->a, budget)) < 0 || (budget = gen_small(n->b, budget)) < 0 ||
+            (budget = gen_small(n->c, budget)) < 0)
+            return -1;
+    }
+    return budget;
+}
+
+static int gen_body(gen_comp *g, gen_code *c, const lang_node *body, int arrow);
+
+/* One of the chunk's own functions, compiled for the program `c` is part of:
+   once, the first time it is called there, into code of its own. It sees
+   what an inlined one does: its parameters, which arrive in r1 to r5 and go
+   each to a slot of its own, and the state's names; it is checked against
+   the program's place. */
+static gen_ool *gen_ool_get(gen_comp *g, gen_code *c, gen_fn *f, const lang_node *at)
+{
+    gen_code *prog = c->prog, *k;
+    const lang_node *lit = f->node, *p;
+    gen_local *params = 0, *l;
+    gen_ool *o;
+    int i, s, rc;
+
+    for (o = prog->ools; o != 0; o = o->next)
+        if (o->f == f)
+            return o;
+    if ((o = lang_new(g->ar, sizeof(*o))) == 0) {
+        lang_fail(g->e, at->line, at->col, "the chunk is past the compile arena", 0, 0);
+        return 0;
+    }
+    o->f = f;
+    o->all = g->ools;
+    g->ools = o;
+    k = &o->code;
+    k->in_fn = prog->in_fn;
+    k->prog = prog;
+    k->self = o;
+    k->outer = c->outer;
+    k->hidden = prog->cname;    /* the context of the program is not the function's */
+    k->hiddenlen = prog->cnlen;
+    k->answer = lit->type;
+    if ((k->exit = gen_label_new(g)) == 0)
+        return 0;
+    for (p = lit->a, i = 1; p != 0; p = p->next, i++) {
+        if ((s = gen_slot(g, k, p)) == 0 ||
+            gen_emit(g, k, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, i, s, 0)) != 0)
+            return 0;
+        if ((l = lang_new(g->ar, sizeof(*l))) == 0) {
+            lang_fail(g->e, p->line, p->col, "the chunk is past the compile arena", 0, 0);
+            return 0;
+        }
+        l->name = p->name;
+        l->nlen = p->nlen;
+        l->type = p->type;
+        l->slot = s;
+        l->next = params;
+        params = l;
+    }
+    k->locals = params;
+    f->inlining = 1;
+    g->inlining++;
+    rc = gen_body(g, k, lit->b, lit->arrow);
+    g->inlining--;
+    f->inlining = 0;
+    if (rc != 0)
+        return 0;
+    o->result = k->answer;
+    o->next = prog->ools;
+    prog->ools = o;
+    return o;
+}
+
+/* A call to one of the chunk's own functions that is not inlined: its
+   arguments in r1 to r5, its answer in r0, as a helper's. */
+__attribute__((noinline)) static int gen_call_own(gen_comp *g, gen_code *c, const lang_node *n,
+                                                  gen_fn *f, gen_val *v)
+{
+    const lang_node *lit = f->node, *p, *arg;
+    gen_val args[GEN_MAX_PARAMS];
+    gen_ool *o;
+    int np = 0, i;
+
+    if (f->inlining)
+        return gen_fail_start(g, n->a, "a call to a function the call is inside: a cycle");
+    if (g->inlining == GEN_MAX_INLINE)
+        return gen_fail_start(g, n->a, "calls inside calls past what a chunk holds");
+    for (p = lit->a; p != 0; p = p->next)
+        np++;
+    for (arg = n->b, i = 0; arg != 0; arg = arg->next)
+        i++;
+    if (i != np)
+        return gen_fail_start(g, n->a, "the wrong number of arguments");
+    for (arg = n->b, p = lit->a, i = 0; arg != 0; arg = arg->next, p = p->next, i++) {
+        if (gen_expr(g, c, arg, &args[i]) != 0)
+            return -1;
+        if (args[i].type == MOTH_T_VOID || !gen_compatible(p->type, args[i].type))
+            return gen_fail_start(g, arg, "an argument of another type than the parameter");
+    }
+    if ((o = gen_ool_get(g, c, f, n)) == 0)
+        return -1;
+    return gen_call_helper(g, c, 0, args, np, o->result, v, n, o);
+}
+
 static int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 {
     const lang_node *callee = n->a, *arg;
@@ -847,7 +975,7 @@ static int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
         gen_fn *own = gen_fn_find(g, callee->name, callee->nlen);
 
         if (own != 0)
-            return gen_inline(g, c, n, own, v);
+            return own->inline_ok ? gen_inline(g, c, n, own, v) : gen_call_own(g, c, n, own, v);
     }
 
     if ((fn = gen_libfn_find(g, callee)) == 0)
@@ -914,7 +1042,7 @@ static int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
         return gen_fail_start(g, callee, "this call can fail: say what then with else");
     if (fn->fails)
         return gen_fallible(g, c, n, fn, args, nargs, v);
-    return gen_call_helper(g, c, fn->helper, args, nargs, fn->result, v, n);
+    return gen_call_helper(g, c, fn->helper, args, nargs, fn->result, v, n, 0);
 }
 
 /* Inside a function, a global read and also set with `=` is a read and a
@@ -925,6 +1053,7 @@ static int gen_touch_global(gen_comp *g, gen_code *c, const gen_sym *sym, int se
 
     if (!c->in_fn)
         return 0;
+    c = c->prog;                /* a function compiled for a program touches what it does */
     for (t = c->touched; t != 0 && t->sym != sym; t = t->next)
         ;
     if (t == 0) {
@@ -981,7 +1110,7 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
         slot.is_const = 1;
         slot.k = sym->idx;
         slot.type = MOTH_T_U64;
-        return gen_call_helper(g, c, LANG_H_SUM, &slot, 1, sym->type, v, n);
+        return gen_call_helper(g, c, LANG_H_SUM, &slot, 1, sym->type, v, n, 0);
     }
     if (sym != 0) {
         if (gen_touch_global(g, c, sym, 0, n) != 0)
@@ -1106,13 +1235,15 @@ __attribute__((noinline)) static int gen_index_at(gen_comp *g, gen_code *c, cons
         gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 1, 0, 0, MOTH_LANG_RANGE)) != 0 ||
         gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, 0, 0, LANG_H_FAULT)) != 0)
         return -1;
+    /* r10 and the slot first: the load sees where the array is, and counts
+       it in the frame a call of the program's own goes below */
     if ((r = gen_reg(g, c, n)) < 0 ||
-        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, r, iv.reg, 0, 0)) != 0)
-        return -1;
-    if (l->elem > 1 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MUL, r, 0, 0, l->elem)) != 0)
-        return -1;
-    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_ADD, r, GEN_FP, 0, 0)) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, r, GEN_FP, 0, 0)) != 0 ||
         gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_ADD, r, 0, 0, l->slot)) != 0)
+        return -1;
+    if (l->elem > 1 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MUL, iv.reg, 0, 0, l->elem)) != 0)
+        return -1;
+    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_ADD, r, iv.reg, 0, 0)) != 0)
         return -1;
     gen_free(c, &iv);
     *reg = r;
@@ -1701,6 +1832,8 @@ static int gen_let_array(gen_comp *g, gen_code *c, const lang_node *n)
     if ((l = lang_new(g->ar, sizeof(*l))) == 0)
         return lang_fail(g->e, n->line, n->col, "the chunk is past the compile arena", 0, 0);
     c->frame += size;
+    if (c->frame > c->frame_max)
+        c->frame_max = c->frame;
     l->name = n->name;
     l->nlen = n->nlen;
     l->type = n->type;
@@ -1859,6 +1992,7 @@ __attribute__((noinline)) static int gen_fn_decl(gen_comp *g, const lang_node *n
     f->name = n->name;
     f->nlen = n->nlen;
     f->node = n;
+    f->inline_ok = gen_small(n->b, GEN_INLINE_NODES) >= 0;
     f->next = g->fns;
     g->fns = f;
     return 0;
@@ -2165,6 +2299,77 @@ static int gen_body(gen_comp *g, gen_code *c, const lang_node *body, int arrow)
     return gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_EXIT, 0, 0, 0, 0));
 }
 
+/* Lays out after the program's body every function compiled for it, each
+   after every one that calls it, so each call goes forward; and patches the
+   calls. Frames on the deepest way into a function fit the stack, or the
+   chunk is refused at that function. */
+static void gen_order(gen_code *prog, gen_ool *from, gen_ool **order, uint32_t *at)
+{
+    gen_site *s;
+
+    for (s = prog->sites; s != 0; s = s->next)
+        if (s->from == from && !s->to->seen) {
+            s->to->seen = 1;
+            gen_order(prog, s->to, order, at);
+        }
+    if (from != 0)
+        order[--*at] = from;
+}
+
+static uint32_t gen_frame_of(const gen_code *c)
+{
+    return (c->frame_max + 7u) & ~7u;
+}
+
+static int gen_link(gen_comp *g, gen_code *prog)
+{
+    gen_ool **order, *o;
+    gen_site *s;
+    uint32_t n = 0, at, i, j;
+
+    for (o = prog->ools; o != 0; o = o->next)
+        n++;
+    if (n == 0)
+        return 0;
+    if ((order = lang_new(g->ar, n * sizeof(*order))) == 0)
+        return lang_fail(g->e, g->line, 0, "the chunk is past the compile arena", 0, 0);
+    at = n;
+    gen_order(prog, 0, order, &at);
+
+    for (s = prog->sites; s != 0; s = s->next) {
+        if (s->from == 0 && s->to->base < gen_frame_of(prog))
+            s->to->base = gen_frame_of(prog);
+        if (s->from == 0)
+            s->to->depth = 1;
+    }
+    for (i = at; i < n; i++) {
+        o = order[i];
+        if (o->depth > MOTH_MAX_CALLS)
+            return gen_fail(g, o->f->node, "functions called inside one another past 8 deep");
+        if (o->base + gen_frame_of(&o->code) > MOTH_STACK)
+            return gen_fail(g, o->f->node, "functions called inside one another past the 512-byte stack");
+        for (s = prog->sites; s != 0; s = s->next)
+            if (s->from == o) {
+                if (s->to->base < o->base + gen_frame_of(&o->code))
+                    s->to->base = o->base + gen_frame_of(&o->code);
+                if (s->to->depth < o->depth + 1)
+                    s->to->depth = o->depth + 1;
+            }
+        o->start = prog->n;
+        for (j = 0; j < o->code.n; j++)
+            if (gen_emit(g, prog, o->code.insns[j]) != 0)
+                return -1;
+        g->a->free(g->a->ud, o->code.insns);
+        o->code.insns = 0;
+    }
+    for (s = prog->sites; s != 0; s = s->next) {
+        uint32_t pc = (s->from != 0 ? s->from->start : 0) + s->pc;
+
+        prog->insns[pc].imm = (int32_t)s->to->start - (int32_t)(pc + 1);
+    }
+    return 0;
+}
+
 /* A function literal a host function takes: a program of its own, whose
    index the host gets. Its one parameter, if the host gives it a context, is
    r1, kept in r6. */
@@ -2187,6 +2392,7 @@ __attribute__((noinline)) static int gen_compile_fn(gen_comp *g, gen_code *outer
     c.in_fn = 1;
     c.ctx = ctx;
     c.outer = outer;
+    c.prog = &c;
     c.busy = (1u << GEN_CTX);
     if ((c.exit = gen_label_new(g)) == 0)
         return -1;
@@ -2198,7 +2404,7 @@ __attribute__((noinline)) static int gen_compile_fn(gen_comp *g, gen_code *outer
         if (gen_emit(g, &c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, GEN_CTX, 1, 0, 0)) != 0)
             goto fail;
     }
-    if (gen_body(g, &c, lit->b, lit->arrow) != 0)
+    if (gen_body(g, &c, lit->b, lit->arrow) != 0 || gen_link(g, &c) != 0)
         goto fail;
     *idx = g->nprogs;
     g->progs[g->nprogs++] = c;
@@ -2215,6 +2421,7 @@ int gen_chunk(gen_comp *g, const lang_node *chunk)
     const lang_node *only = chunk->a;
 
     __builtin_memset(&c, 0, sizeof(c));
+    c.prog = &c;
     if ((c.exit = gen_label_new(g)) == 0)
         return -1;
     /* the top level is program 0; a function compiled inside it comes after */
@@ -2224,13 +2431,13 @@ int gen_chunk(gen_comp *g, const lang_node *chunk)
         const moth_libfn *fn = only->a->kind == N_CALL ? gen_libfn_find(g, only->a->a) : 0;
 
         if (fn == 0 || fn->result != MOTH_T_VOID) {
-            if (gen_body(g, &c, only->a, 1) != 0)
+            if (gen_body(g, &c, only->a, 1) != 0 || gen_link(g, &c) != 0)
                 goto fail;
             g->progs[0] = c;
             return 0;
         }
     }
-    if (gen_body(g, &c, chunk, 0) != 0)
+    if (gen_body(g, &c, chunk, 0) != 0 || gen_link(g, &c) != 0)
         goto fail;
     g->progs[0] = c;
     return 0;

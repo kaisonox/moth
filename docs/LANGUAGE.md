@@ -109,7 +109,8 @@ host.later(1, fn(e) { … })
 | a function literal | `fn(params) { … }`, or `fn(params) => expr` for one expression |
 | a parameter's type | written, except where the literal is passed straight to a host function, which gives its parameter the host's context type |
 | what it answers | what its `return`s answer, one type; `=> e` answers `e`. A function the host runs that answers nothing answers 0 |
-| a call | inlined. A call graph with a cycle is refused, so there is no recursion |
+| a call | to a small function, of no loop and a dozen nodes or fewer, inlined: its body compiled where it is called. To any other, a call: its body compiled once for each program that calls it, laid after that program's body, and entered with `CALL` as the VM's own (`DESIGN.md` §4a). Either way it means the same; the second keeps a function called in many places from being copied into each. A call graph with a cycle is refused, so there is no recursion |
+| calls inside calls | at most 8 open at once, and their frames share the 512-byte stack: a chunk that passes either is refused at the function that would |
 | what a named function sees | its parameters, and the state's names and the provider's: not a `let` of the code around the call, and not the context of a function it is called inside — those are a capture, which is the literal's. So the same function called in two places reads the same names in both, and is checked against each place it is called |
 | a function as a value | held in a `let`, passed to a function or a host function. Not stored in a global or a table: it is a program, not data |
 | a capture | a literal may read a `let` of the code around it. It reads the value **at the moment the host function took the function**, and may not write it |
