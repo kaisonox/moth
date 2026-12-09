@@ -313,6 +313,52 @@ static void test_arith(void)
     EVAL("let a = 6; let b = 3; return a & b | a ^ b", 7);
 }
 
+/* `a op b` folded, both constants, against the same through two lets, which
+   the instructions compute: the two must answer alike. `w` is "" for s64 or
+   "u64" for unsigned. */
+static void fold_same(const char *a, const char *op, const char *b, const char *w, int line)
+{
+    char k[192], v[192];
+    uint64_t rk, rv;
+    int ck = 0, cv = 0, before = fails;
+
+    snprintf(k, sizeof(k), "return %s(%s) %s %s(%s)", w, a, op, w, b);
+    snprintf(v, sizeof(v), "let a = %s(%s)\nlet b = %s(%s)\nreturn a %s b", w, a, w, b, op);
+    rk = eval_at(k, line, &ck);
+    rv = eval_at(v, line, &cv);
+    CHECK_EQ(ck, 0);
+    CHECK_EQ(cv, 0);
+    CHECK_EQ(rk, rv);
+    if (fails != before)
+        printf("  folded: %s\n  run:    %s\n", k, v);
+}
+
+static void test_fold(void)
+{
+    static const char *const vals[] = {
+        "0", "1", "2", "7", "-1", "-7", "63", "64", "65",
+        "0x7fffffffffffffff", "-0x7fffffffffffffff - 1", "0x8000000000000001",
+    };
+    static const char *const ops[] = {
+        "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>",
+        "==", "!=", "<", "<=", ">", ">=",
+    };
+    static const char *const widths[] = { "", "u64" };
+    size_t i, j, o, w;
+
+    for (w = 0; w < sizeof(widths) / sizeof(widths[0]); w++)
+        for (o = 0; o < sizeof(ops) / sizeof(ops[0]); o++)
+            for (i = 0; i < sizeof(vals) / sizeof(vals[0]); i++)
+                for (j = 0; j < sizeof(vals) / sizeof(vals[0]); j++) {
+                    if ((ops[o][0] == '/' || ops[o][0] == '%') && strcmp(vals[j], "0") == 0)
+                        continue;   /* a constant 0 is refused; a run's faults */
+                    fold_same(vals[i], ops[o], vals[j], widths[w], __LINE__);
+                }
+
+    REFUSE("return 1 / 0", 1, 10, "a constant 0");
+    REFUSE("return 1 % (2 - 2)", 1, 10, "a constant 0");
+}
+
 static void test_conditions(void)
 {
     EVAL("let a = 1; let b = 2; return a == 1 && b == 2 || a == 5", 1);
@@ -1449,6 +1495,7 @@ int main(void)
 {
     test_expressions();
     test_arith();
+    test_fold();
     test_conditions();
     test_calls();
     test_division_fault();
