@@ -88,6 +88,8 @@ typedef struct moth_lang_limits {
                                    1 KiB on arm64; 0 is no bound but the counted ones */
     uint32_t insns;             /* instructions in one program; 0 is MOTH_MAX_INSNS, and at
                                    most MOTH_INSNS_LIMIT. The chunk's env allows this many */
+    uint64_t cost;              /* steps one run of one program may take, as the env's
+                                   max_cost: 0 is MOTH_MAX_COST */
 } moth_lang_limits;
 
 typedef struct moth_lang_error {

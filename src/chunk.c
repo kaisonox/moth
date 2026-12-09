@@ -220,9 +220,15 @@ static int chunk_build(moth_chunk *c, moth_state *s, gen_comp *g, const moth_all
     c->env.nmaps = s->nmaps;
     c->env.ctx_size = g->ctx_size;
     c->env.max_insns = g->max_insns;
+    c->env.max_cost = g->max_cost;
 
     for (i = 0; i < g->nprogs; i++) {
-        if (moth_load(&c->progs[i], g->progs[i].insns, g->progs[i].n, &c->env, a, &le) != MOTH_OK) {
+        moth_load_err r = moth_load(&c->progs[i], g->progs[i].insns, g->progs[i].n, &c->env, a, &le);
+
+        if (r == MOTH_E_COST)
+            return lang_fail(e, 0, 0, "a program whose longest run passes the steps a run may take: "
+                                      "lower a loop's max, or raise the limits' cost", 0, 0);
+        if (r != MOTH_OK) {
             uint32_t n = 0;
 
             while (le.what != 0 && le.what[n] != 0)
@@ -277,6 +283,7 @@ int moth_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *sr
     g->space = space;
     g->floor = ps->floor;
     g->max_insns = insns;
+    g->max_cost = lim != 0 ? lim->cost : 0;
     if (gen_chunk(g, chunk) != 0)
         goto out;
     if ((c = a->alloc(a->ud, sizeof(*c))) == 0) {

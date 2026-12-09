@@ -24,7 +24,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     static moth_map arr, pcpu;
     static moth_map *maps[] = { &arr, &pcpu };
-    static const moth_env env = { helpers, 1, maps, 2, 24, 0 };
+    static const moth_env env = { helpers, 1, maps, 2, 24, 0, 1u << 16 };
     static int ready;
     uint8_t ctx[24] = { 0 };
     moth_insn *code;
@@ -49,7 +49,14 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     code = malloc(n * sizeof(*code));
     memcpy(code, data + 1, n * sizeof(*code));
     if (moth_load(&p, code, n, &env, &A, &e) == MOTH_OK) {
-        if (p.cost > n + 3 * n)
+        uint32_t i, calls = 0;
+
+        for (i = 0; i < n; i++)
+            if (p.insns[i].op == (ISA_JMP | ISA_K | ISA_CALL) && ISA_SRCREG(&p.insns[i]) != 0)
+                calls = 1;
+        /* with no call of its own, each instruction runs once at most: a
+           call, or a repeated one, runs a function as often as it is called */
+        if (!calls && p.cost > n + 3 * n)
             abort();
         memset(&x, 0, sizeof(x));
         x.prog = &p;

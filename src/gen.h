@@ -156,6 +156,7 @@ typedef struct gen_comp {
     uint32_t inlining;          /* calls open at once */
     uint32_t ctx_size;
     uint32_t max_insns;         /* in one program */
+    uint64_t max_cost;          /* the steps of its longest run, as the env's */
     uintptr_t floor;
 } gen_comp;
 

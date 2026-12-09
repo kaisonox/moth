@@ -71,6 +71,10 @@
 #define ISA_PSEUDO_CALL 1                               /* CALL src_reg: pc + 1 + imm, a function of the
                                                            program's own. In the load's copy, imm is that
                                                            pc and off the caller's frame */
+#define ISA_MOTH_REPEAT 3                               /* CALL src_reg, moth's own: that function called
+                                                           up to off times (1 to 32767), r1 of them, in the
+                                                           caller's frame; see DESIGN.md §4b. In the load's
+                                                           copy, imm is its pc */
 
 /* atomic imm */
 #define ISA_FETCH       0x01

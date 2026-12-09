@@ -108,9 +108,13 @@ static moth_load_err load_jmp(moth_insn *in, uint32_t pc, uint32_t n, const moth
         }
         return MOTH_OK;
     case ISA_CALL:
-        if (!jmp64 || x || in->off != 0 || ISA_DST(in) != 0)
+        if (ISA_SRCREG(in) == ISA_MOTH_REPEAT) {
+            if (!jmp64 || x || ISA_DST(in) != 0 || in->off <= 0)
+                LOAD_FAIL(MOTH_E_FIELD, "a repeated CALL has dst 0 and offset 1 to 32767");
+        } else if (!jmp64 || x || in->off != 0 || ISA_DST(in) != 0) {
             LOAD_FAIL(MOTH_E_FIELD, "CALL is {CALL, K, JMP} with dst and offset 0");
-        if (ISA_SRCREG(in) == ISA_PSEUDO_CALL) {
+        }
+        if (ISA_SRCREG(in) == ISA_PSEUDO_CALL || ISA_SRCREG(in) == ISA_MOTH_REPEAT) {
             int64_t t = (int64_t)pc + 1 + in->imm;
 
             if (t <= (int64_t)pc)
@@ -354,6 +358,11 @@ static int load_is_call(const moth_insn *in)
     return in->op == (ISA_JMP | ISA_K | ISA_CALL) && ISA_SRCREG(in) == ISA_PSEUDO_CALL;
 }
 
+static int load_is_repeat(const moth_insn *in)
+{
+    return in->op == (ISA_JMP | ISA_K | ISA_CALL) && ISA_SRCREG(in) == ISA_MOTH_REPEAT;
+}
+
 /* What `in` leaves in the registers. A call, to a helper or to a function
    of the program's own, takes r0 to r5 and leaves r6 to r9. */
 static void load_step(load_state *s, const moth_insn *in)
@@ -416,7 +425,14 @@ static void load_step(load_state *s, const moth_insn *in)
    is the caller's less the caller's frame, so frames on one way in do not
    overlap, and the load refuses a called function whose frame would pass the
    stack's bottom on the deepest way into it. An address not made from r10 by
-   constants is checked at run time against the whole stack, not a frame. */
+   constants is checked at run time against the whole stack, not a frame.
+
+   A repeated call enters its function in the caller's frame: its r10 is the
+   caller's, so the caller's slots are its own by the same offsets, and its
+   frame is at least the caller's. Each call of it starts with r6 to r9 as
+   the caller had them at the call, so the walk enters it with what they
+   held at every call into it, and walks it once. A function is entered by
+   calls of one kind. */
 
 typedef struct load_fn {
     uint32_t start, end;        /* its instructions */
@@ -424,6 +440,9 @@ typedef struct load_fn {
     uint32_t frame;             /* bytes below its r10 it takes */
     uint32_t base;              /* bytes its callers' frames take, on the deepest way in */
     uint32_t depth;             /* calls open while it runs, on the deepest way in */
+    uint8_t repeat;             /* entered by repeated calls, in the caller's frame */
+    uint8_t entered;            /* the walk has met a call into it: */
+    load_state entry;           /* r6 to r9 at every one */
 } load_fn;
 
 /* The function `pc` is in. */
@@ -445,6 +464,11 @@ static uint32_t load_fn_of(const load_fn *fn, uint32_t nfn, uint32_t pc)
 static uint64_t load_add(uint64_t a, uint64_t b)
 {
     return a + b < a ? UINT64_MAX : a + b;
+}
+
+static uint64_t load_mul(uint64_t a, uint64_t b)
+{
+    return b != 0 && a > UINT64_MAX / b ? UINT64_MAX : a * b;
 }
 
 /* One walk over every function. With `mark` 0 it finds each function's low;
@@ -477,6 +501,8 @@ static moth_load_err load_walk(moth_insn *code, uint32_t n, const uint8_t *wide,
         __builtin_memset(seen, 0, nslot);
     cur.r[1].kind = LOAD_CTX;   /* the first function is entered with the context */
     *ctx = 0;
+    for (i = 0; i < nfn; i++)
+        fn[i].entered = 0;
 
     for (pc = 0; pc < n; pc++) {
         moth_insn *in = &code[pc];
@@ -486,6 +512,9 @@ static moth_load_err load_walk(moth_insn *code, uint32_t n, const uint8_t *wide,
         if (fi + 1 < nfn && pc == fn[fi + 1].start) {
             fi++;
             cur = load_any;     /* entered by a call: r1 to r5 are its arguments */
+            if (fn[fi].repeat && fn[fi].entered)
+                for (i = 6; i <= 9; i++)
+                    cur.r[i] = fn[fi].entry.r[i];
             live = 1;
         }
         if (wide[pc])
@@ -510,6 +539,16 @@ static moth_load_err load_walk(moth_insn *code, uint32_t n, const uint8_t *wide,
 
                 if (b.kind == LOAD_STACK && low < fn[fi].low)
                     fn[fi].low = low < -(int64_t)MOTH_STACK ? -(int32_t)MOTH_STACK : (int32_t)low;
+            }
+        }
+        if (load_is_repeat(in)) {
+            load_fn *f = &fn[load_fn_of(fn, nfn, (uint32_t)in->imm)];
+
+            if (f->entered) {
+                load_meet(&f->entry, &cur);
+            } else {
+                f->entry = cur;
+                f->entered = 1;
             }
         }
         load_step(&cur, in);
@@ -556,14 +595,22 @@ static moth_load_err load_frames(moth_insn *code, const uint8_t *wide, load_fn *
             return load_fail(e, MOTH_E_STACK, fn[i].start,
                              "a called function's frame fits the stack below its callers'");
         for (pc = fn[i].start; pc < fn[i].end; pc++) {
-            if (wide[pc] || !load_is_call(&code[pc]))
+            if (wide[pc] || (!load_is_call(&code[pc]) && !load_is_repeat(&code[pc])))
                 continue;
-            code[pc].off = (int16_t)fn[i].frame;
             j = load_fn_of(fn, nfn, (uint32_t)code[pc].imm);
             if (fn[i].depth + 1 > MOTH_MAX_CALLS)
                 return load_fail(e, MOTH_E_CALLS, pc, "calls open at once are MOTH_MAX_CALLS at most");
             if (fn[i].depth + 1 > fn[j].depth)
                 fn[j].depth = fn[i].depth + 1;
+            if (load_is_repeat(&code[pc])) {
+                /* the caller's frame, and below it what the callee takes of its own */
+                if (fn[i].base > fn[j].base)
+                    fn[j].base = fn[i].base;
+                if (fn[i].frame > fn[j].frame)
+                    fn[j].frame = fn[i].frame;
+                continue;
+            }
+            code[pc].off = (int16_t)fn[i].frame;
             if (fn[i].base + fn[i].frame > fn[j].base)
                 fn[j].base = fn[i].base + fn[i].frame;
         }
@@ -620,8 +667,13 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
             break;
         case ISA_JMP: case ISA_JMP32:
             r = load_jmp(in, pc, n, env, &taken[pc], &call, e);
-            if (r == MOTH_OK && call != LOAD_NONE)
-                starts[call] = 1;
+            if (r == MOTH_OK && call != LOAD_NONE) {
+                uint8_t kind = load_is_repeat(in) ? 2 : 1;
+
+                if (starts[call] != 0 && starts[call] != kind)
+                    r = load_fail(e, MOTH_E_JUMP, pc, "a function is entered by calls of one kind");
+                starts[call] = kind;
+            }
             break;
         case ISA_LD:
             r = load_wide(in, pc, n, env, e);
@@ -655,6 +707,7 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
         if (starts[pc]) {
             if (fi != 0)
                 fn[fi - 1].end = pc;
+            fn[fi].repeat = starts[pc] == 2;
             fn[fi++].start = pc;
         }
     fn[nfn - 1].end = n;
@@ -676,6 +729,8 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
             continue;
         if (load_is_call(in))
             w = load_add(w, cost[in->imm]);
+        else if (load_is_repeat(in))
+            w = load_add(w, load_mul((uint64_t)in->off, cost[in->imm]));
         else if (jmp && cls == ISA_JMP && op == ISA_CALL)
             w += env->helpers[in->imm].cost;
 
@@ -712,6 +767,10 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
         cost[pc] = load_add(w, cost[next] > best ? cost[next] : best);
     }
 
+    if (cost[0] > (env->max_cost ? env->max_cost : MOTH_MAX_COST)) {
+        r = load_fail(e, MOTH_E_COST, 0, "a longest run within the env's max_cost");
+        goto out;
+    }
     for (fi = 0; fi < nfn; fi++)
         fn[fi].low = 0;
     if (load_walk(code, n, wide, taken, env, a, fn, nfn, 0, &p->needs_ctx) != MOTH_OK) {

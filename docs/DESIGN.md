@@ -5,13 +5,14 @@
 | Noun | Is |
 |---|---|
 | **program** | RFC 9669 instructions, as `moth_insn` |
-| **env** | what a program may reach: helpers, maps, and the size of the context; and how many instructions it may have, `MOTH_MAX_INSNS` (4096) unless the env allows up to `MOTH_INSNS_LIMIT` (32768), where a 16-bit jump offset still reaches the last |
+| **env** | what a program may reach: helpers, maps, and the size of the context; how many instructions it may have, `MOTH_MAX_INSNS` (4096) unless the env allows up to `MOTH_INSNS_LIMIT` (32768), where a 16-bit jump offset still reaches the last; and the most steps its longest run may take, `MOTH_MAX_COST` (2²⁰, about 2 ms) unless the env says |
 | **load** | `moth_load`: every check a run relies on, and the program's own copy |
 | **run** | `moth_run`: one execution, from the first instruction to `EXIT` or a fault |
 | **context** | what `r1` points at on entry. Read-only |
 | **map** | memory a program shares with its embedder and with other runs |
 | **helper** | a function of the embedder's, called by id |
 | **function** | a part of the program a call of its own enters, `CALL` with `src_reg` 1, and which `EXIT` returns from (§4a). The first instruction starts the first |
+| **repeated call** | moth's own `CALL`, `src_reg` 3: a function called up to a bound the instruction holds, in the caller's frame (§4b). How a loop runs without a jump back |
 | **cost** | the steps on the longest path, a helper counted at its declared cost |
 | **fault** | how a run ends when it does not reach `EXIT` |
 
@@ -26,6 +27,7 @@
 | every `CALL` names a helper or enters a function | resolves a helper's id into an index in its own copy; a call of its own goes forward to an instruction, which starts a function; else refuses |
 | a jump stays in its function | refuses one that lands outside it |
 | calls nest no deeper than `MOTH_MAX_CALLS` (8), and frames fit the stack | refuses a program whose deepest way into a function passes either |
+| it ends soon enough | refuses a program whose cost (§7) passes the env's `max_cost` |
 | every map index is in the env | refuses it otherwise |
 
 So a run checks one thing: where a load or a store lands, and only where the
@@ -111,6 +113,35 @@ write a caller's frame through one, as it can through a pointer it was given.
 The first function's own frame is not refused, as before: an access past the
 stack there faults when it runs.
 
+## 4b. Repeated calls
+
+A loop is a jump back, and the load takes none: the walk from the end back
+that costs a program, and the one forward that proves its accesses, each
+see an instruction once. A language can unroll a loop, but a loop of a
+thousand is then a thousand copies. A repeated call keeps the loop's body
+once, as a function, and lets the VM do the counting:
+
+```
+CALL src_reg 3, off = max (1 to 32767), imm = the function, forward
+```
+
+| | |
+|---|---|
+| how many | `r1` at the call, and `max` at most. None: `r0` is 0 and the function does not run |
+| each call | `r1` is its count, from 0; `r6` to `r9` are as the caller had them at the repeated call, whatever the last call left; `r2` to `r5` are what the last call left |
+| it stops | after the last, or at a call that answers other than 0 in `r0`, which is then the repeated call's answer. So a body says `continue` with 0, and anything else with what it chooses |
+| the frame | the caller's: the function's `r10` is the caller's, so a slot of the caller's is its own by the same offset, and the load proves it as one. Its frame is at least the caller's, so a function it calls is below both |
+| the count | the VM's, in the entry of the fixed call array this call holds: the program cannot reach it. A repeated call counts as one call open toward `MOTH_MAX_CALLS` |
+| its function | entered by repeated calls only, not also by plain ones: the frame it is in must be one |
+| the walk | enters the function with `r6` to `r9` as every repeated call into it left them, met; the calls come before it, so it is walked once, as any function |
+| cost | 1, plus `max` times the function's cost, plus what comes after |
+| not RFC 9669 | `src_reg` 3 is moth's. A program that uses it does not load into Linux; one that does not is RFC 9669 as before |
+
+So `max` does in the VM what it does in the language: a loop's bound is
+written where the loop is, and the cost of a run is known before it runs.
+What is lost against unrolling is that the count is a register: an access
+indexed by it is left to the run.
+
 ## 5. Arithmetic
 
 RFC 9669 §4.1, as written:
@@ -147,8 +178,15 @@ call of the program's own, plus the larger of its successors'. A function
 comes after every call into it, so its cost is known when the walk reaches
 them. `prog->cost` is that of the first instruction. With no backward jump or
 call it is a bound on the steps of any run, and a run executes no more. Sums
-saturate at `UINT64_MAX`: a function called in a loop of calls can cost more
-than a run could ever take, and the bound stays a bound.
+and products saturate at `UINT64_MAX`: repeated calls inside repeated calls
+can cost more than a run could ever take, and the bound stays a bound.
+
+With repeated calls, cost is no longer bounded by length: five nested, each
+of the most, are a program of a dozen instructions that would run for
+longer than a host can wait. So the load refuses a program whose cost
+passes the env's `max_cost`, `MOTH_MAX_COST` (2²⁰ steps) unless the env
+says. A host that can wait longer says so; one that must answer in
+microseconds says that.
 
 A run counts its steps the same way, and leaves them in `x->steps` however
 it ends: at `EXIT`, at a fault, or before its first instruction. So the bound
@@ -173,4 +211,5 @@ about 2, with 2 more for the `EXIT` back.
 | 6 | No FPSIMD register and no `x18` in the aarch64 object | the build flags; and `llvm-objdump` of `make cross`, by hand |
 | 7 | A run takes no more steps than `prog->cost` | `x->steps`, on every run of `make test`, `make fuzz` and `make fuzz-lang` |
 | 8 | An access the load proved lands inside its region | `make test`; `make fuzz` under ASan, which sees the unchecked access, and which fails a proved access that faults |
-| 9 | A call returns to the instruction after it, with `r6` to `r10` as they were | `make test`; `make fuzz`, seeded with calls (`fuzz/seed-vm`) |
+| 9 | A call returns to the instruction after it, with `r6` to `r10` as they were; each call of a repeated one starts with `r6` to `r10` as the caller had them | `make test`; `make fuzz`, seeded with calls and repeated calls (`fuzz/seed-vm`) |
+| 10 | A program the load accepts costs no more than the env's `max_cost` | the load; `make test` at its edge |

@@ -46,7 +46,7 @@ Running the first chunk again replaces the callback and keeps `seen`,
 
 | | What the host can rely on | Because |
 |---|---|---|
-| **Bounded** | the steps of the longest path, known when the program is loaded; a run executes no more, and `x->steps` says what it took | no jump goes backward: a loop is written `for … max N` or `while … max N` and unrolled |
+| **Bounded** | the steps of the longest path, known when the program is loaded and refused past what the host allows; a run executes no more, and `x->steps` says what it took | no jump goes backward: a loop is written `for … max N` or `while … max N`, and is unrolled or run by the VM up to N times |
 | **Wait-free** | a run finishes in those steps, whatever other threads are doing | no lock, no retry loop: a shared write is one atomic, and `cas` answers whether it won instead of trying again. A host function is as wait-free as the host wrote it |
 | **No heap** | a run allocates nothing and needs nothing from its embedder but `memset` and `memcpy` | a run touches its 512-byte stack, its read-only context and the state, and nothing else; every other address ends it with a fault |
 | **Race-free by declaration** | a callback that writes no `global` writes no memory another thread writes | where a name lives says how it may be written: `let` on the stack, `percpu` one copy per lane, `global` shared and written only by an atomic. Reading a `global` and setting it with `=` in one callback is refused |
@@ -148,7 +148,7 @@ Freestanding C99. GPL-2.0.
 | | |
 |---|---|
 | runs | RFC 9669 base32, base64, divmul32, divmul64, atomic32, atomic64 |
-| calls | a helper by id, and a function of the program's own, forward, nested at most 8 deep, each with a frame of the 512-byte stack |
+| calls | a helper by id, and a function of the program's own, forward, nested at most 8 deep, each with a frame of the 512-byte stack; and, moth's own, a function called up to N times in its caller's frame, which is how a loop runs without a jump back |
 | refuses | backward jumps and calls, the legacy packet loads, every 64-bit immediate but an integer and a map value |
 | maps | array, per-CPU array |
 | compiles | `s64` `u64` `bool` `handle`, `let`, `if`/`else`, arithmetic, comparison, `&&` `||`, `u8`…`s64()`, `global` with `=` and `+=` `-=` `\|=` `&=` `^=` (a function may not both read one and set it with `=`), `swap(g, v)` and `cas(g, old, new)`, `percpu` with `+=` `-=` in a function and read summed at top level, a state cut into spaces, where a later chunk in one sees its names and a name declared again keeps its value, a call to a host function, `else` on one that can fail (a value, `return`, or a block that leaves, with `err`), `let a: w[N]` of any width, indexed with `a[i]` and written with `a[i] = e` and `+=` and the rest, a `u8[N]` of it passed to one and tested with `b == "…"` and `starts(b, "…")`, a function literal passed to one, `fn(e) { … }` or `fn(e) => …`, the fields of its parameter, `fn` with a name at top level, its parameters and result typed, called at top level or inside a function the host runs, inlined when it is small and has no loop, otherwise compiled once for each program and called, `for i in a..b max N` and `while e max N` unrolled, with `break`, `continue` and an `else` the bound falls into, `return`, a chunk that is one expression |

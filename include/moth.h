@@ -12,6 +12,7 @@
 #define MOTH_INSNS_LIMIT 32768  /* the most an env may allow: a jump's offset is 16 bits */
 #define MOTH_MAX_MAPS   16
 #define MOTH_MAX_CALLS  8       /* calls to a program's own functions open at once */
+#define MOTH_MAX_COST   (1ull << 20)    /* steps a program's cost may be, unless the env says */
 
 /* One 64-bit slot, laid out as RFC 9669 §3.1 on a little-endian host. */
 typedef struct moth_insn {
@@ -68,6 +69,10 @@ typedef struct moth_env {
     uint32_t max_insns;         /* the most instructions a program may have: 0 is
                                    MOTH_MAX_INSNS, and no more than MOTH_INSNS_LIMIT.
                                    The load takes about 30 bytes for each while it runs */
+    uint64_t max_cost;          /* the most steps a program's longest run may take: 0 is
+                                   MOTH_MAX_COST, about 2 ms; UINT64_MAX is no bound but the
+                                   cost itself. A repeated call multiplies, so a short
+                                   program can cost far more than its length */
 } moth_env;
 
 /* ---- maps ---------------------------------------------------------------- */
@@ -96,6 +101,7 @@ typedef enum moth_load_err {
     MOTH_E_NOMEM,
     MOTH_E_CALLS,       /* calls nested past MOTH_MAX_CALLS */
     MOTH_E_STACK,       /* a called function's frame past the stack, below its callers' */
+    MOTH_E_COST,        /* a longest run past the env's max_cost */
 } moth_load_err;
 
 typedef struct moth_error {

@@ -156,7 +156,7 @@ static const moth_helper helpers[] = {
 };
 static const moth_const consts[] = { { "K", 56 }, { "BIG", -5000000000LL } };
 static const moth_provider pv = { fns, 9, helpers, 7, consts, 2 };
-static const moth_lang_limits lim = { 0, 0, 0 };
+static const moth_lang_limits lim = { 0, 0, 0, 0 };
 
 /* ---- harness -------------------------------------------------------------- */
 
@@ -368,7 +368,7 @@ static void test_fold(void)
 static void test_insns_limit(void)
 {
     static const char src[] = "let s = 0\nfor i in 0..3000 max 3000 { s += i }\nreturn s";
-    moth_lang_limits big = { 0, 0, MOTH_INSNS_LIMIT }, over = { 0, 0, MOTH_INSNS_LIMIT + 1 };
+    moth_lang_limits big = { 0, 0, MOTH_INSNS_LIMIT, 0 }, over = { 0, 0, MOTH_INSNS_LIMIT + 1, 0 };
     moth_state *s;
     moth_chunk *c;
     moth_lang_error e;
@@ -1222,7 +1222,7 @@ static void test_limits(void)
 
     /* the arena */
     {
-        moth_lang_limits small = { 8192, 0, 0 };
+        moth_lang_limits small = { 8192, 0, 0, 0 };
         moth_lang_error e;
         moth_chunk *c;
         moth_state *s;
@@ -1238,7 +1238,7 @@ static void test_limits(void)
 
     /* no limits at all: the defaults, as a zeroed one gives */
     {
-        moth_lang_limits zero = { 0, 0, 0 };
+        moth_lang_limits zero = { 0, 0, 0, 0 };
         moth_lang_error e;
         moth_chunk *c;
         moth_state *s;
@@ -1257,7 +1257,7 @@ static void test_limits(void)
 
     /* the stack: what the counts allow, a small budget refuses, and a larger one takes */
     {
-        moth_lang_limits tight = { 0, 1024, 0 }, roomy = { 0, 64 << 10, 0 };
+        moth_lang_limits tight = { 0, 1024, 0, 0 }, roomy = { 0, 64 << 10, 0, 0 };
         moth_lang_error e;
         moth_chunk *c;
         moth_state *s;
