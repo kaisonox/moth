@@ -8,6 +8,7 @@
 #define GEN_MAX_INLINE  8       /* calls to a chunk's own functions, one inside another */
 #define GEN_MAX_PARAMS  5       /* a chunk's own function takes this many */
 #define GEN_INLINE_NODES 12     /* a function of no loop and at most this many nodes is inlined */
+#define GEN_UNROLL_NODES 256    /* a loop whose max times its nodes is at most this is unrolled */
 
 typedef struct gen_local {
     const char *name;
@@ -120,7 +121,9 @@ typedef struct gen_code {
    buffer of its own until the program is laid out, and then after the
    program's body, every function after each that calls it. */
 typedef struct gen_ool {
-    gen_fn *f;
+    gen_fn *f;                  /* the function; 0 for a loop's body */
+    const lang_node *at;        /* where a refusal of it points */
+    gen_code *share;            /* a loop's body: the code whose frame it runs in */
     gen_code code;
     uint8_t result;
     uint8_t seen;               /* laid out, or on the way */

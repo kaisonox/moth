@@ -197,7 +197,10 @@ A step is not a unit of time. `make bench` times each kind on its own; on
 one laptop an instruction on registers is about 1.5 to 2 ns, and so is a load
 or store the load proved, to the stack, the context or any map; one it did
 not prove about 3, an atomic about 3 to 4, and a call of the program's own
-about 2, with 2 more for the `EXIT` back.
+about 2 to 2.5, with as much again for the `EXIT` back. A loop the VM repeats
+takes about twice the time of an unrolled one (`make bench`, `unroll` and
+`rolled`: 60 additions, about 7 ns each unrolled and 15 repeated), in a
+tenth of the instructions.
 
 ## 8. Invariants
 

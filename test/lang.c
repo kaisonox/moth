@@ -363,31 +363,41 @@ static void test_fold(void)
     REFUSE("return 1 % (2 - 2)", 1, 10, "a constant 0");
 }
 
-/* A host that allows more instructions than the default gets a loop the
+/* A host that allows more instructions than the default gets a program the
    default refuses, up to MOTH_INSNS_LIMIT and no further. */
 static void test_insns_limit(void)
 {
-    static const char src[] = "let s = 0\nfor i in 0..3000 max 3000 { s += i }\nreturn s";
-    moth_lang_limits big = { 0, 0, MOTH_INSNS_LIMIT, 0 }, over = { 0, 0, MOTH_INSNS_LIMIT + 1, 0 };
+    moth_lang_limits dflt = { 1 << 20, 0, 0, 0 }, big = { 1 << 20, 0, MOTH_INSNS_LIMIT, 0 },
+                     over = { 1 << 20, 0, MOTH_INSNS_LIMIT + 1, 0 };
+    static char src[1500 * 8 + 64];
+    size_t len = 0;
     moth_state *s;
     moth_chunk *c;
     moth_lang_error e;
     moth_exec x;
     uint64_t r = 0;
+    int i;
 
+    /* a let, read and written 1500 times: three instructions each */
+    len += (size_t)sprintf(src + len, "let s = 0\n");
+    for (i = 0; i < 1500; i++)
+        len += (size_t)sprintf(src + len, "s += 1\n");
+    len += (size_t)sprintf(src + len, "return s");
     if (moth_state_new(&s, &pv, 4, 0, 1, &A) != 0)
         return;
-    CHECK(moth_compile(&c, s, 0, src, sizeof(src) - 1, &lim, &A, &e) != 0);
-    CHECK(e.what != 0 && strstr(e.what, "unrolls past") != 0);
-    CHECK_EQ(moth_compile(&c, s, 0, src, sizeof(src) - 1, &big, &A, &e), 0);
+    CHECK(moth_compile(&c, s, 0, src, len, &dflt, &A, &e) != 0);
+    CHECK(e.what != 0 && strstr(e.what, "past the instructions it may have") != 0);
+    CHECK_EQ(moth_compile(&c, s, 0, src, len, &big, &A, &e), 0);
     if (c != 0) {
         CHECK(moth_chunk_insns(c) > MOTH_MAX_INSNS);
         CHECK_EQ(moth_chunk_run(c, &x, 0, &r), 0);
-        CHECK_EQ(r, 2999ull * 3000 / 2);
+        CHECK_EQ(r, 1500);
         CHECK(x.steps <= moth_chunk_prog(c, 0)->cost);
         moth_chunk_free(c, &A);
+    } else {
+        printf("  %s\n", e.what);
     }
-    CHECK(moth_compile(&c, s, 0, src, sizeof(src) - 1, &over, &A, &e) != 0);
+    CHECK(moth_compile(&c, s, 0, src, len, &over, &A, &e) != 0);
     CHECK(e.what != 0 && strstr(e.what, "at most MOTH_INSNS_LIMIT") != 0);
     moth_state_free(s, &A);
 }
@@ -816,11 +826,16 @@ static void test_loop(void)
     /* max is required, and bounded */
     REFUSE("for i in 0..4 { }", 1, 15, "max N after a loop");
     REFUSE("while true { }", 1, 12, "max N after a loop");
-    REFUSE("for i in 0..4 max 0 { }", 1, 19, "max is from 1 to 32768");
-    REFUSE("for i in 0..4 max 32769 { }", 1, 19, "max is from 1 to 32768");
+    REFUSE("for i in 0..4 max 0 { }", 1, 19, "max is from 1 to 32767");
+    REFUSE("for i in 0..4 max 32768 { }", 1, 19, "max is from 1 to 32767");
     REFUSE("for i in 0..4 max n { }", 1, 19, "max takes a number");
-    /* a loop that would not fit */
-    REFUSE("global g: u64\nfor i in 0..4000 max 4000 { g += 1\ng += 2\ng += 3 }", 2, 1,
+    /* a long loop is the VM's to repeat, and fits; a short one whose copies
+       would not, because what it calls is inlined into each, does not */
+    EVAL("global g: u64\nfor i in 0..4000 max 4000 { g += 1\ng += 2\ng += 3 }\nreturn g", 4000 * 6);
+    REFUSE("fn f6(x: u64) -> u64 => x * 3\nfn f5(x: u64) -> u64 => f6(x) + f6(x)\n"
+           "fn f4(x: u64) -> u64 => f5(x) + f5(x)\nfn f3(x: u64) -> u64 => f4(x) + f4(x)\n"
+           "fn f2(x: u64) -> u64 => f3(x) + f3(x)\nfn f1(x: u64) -> u64 => f2(x) + f2(x)\n"
+           "let s = 0\nfor i in 0..40 max 40 { s += f1(i) }\nreturn s", 8, 1,
            "unrolls past the instructions");
     /* what is not built */
     REFUSE("for k, v in m max 4 { }", 1, 6, "walk a table");
@@ -1082,6 +1097,151 @@ static void test_own_calls(void)
     REFUSE("fn g(x: u64) -> u64 { let t: u8[256]\nfor i in 0..2 max 2 { t[i] = 1 }\nreturn t[0] + x }\n"
            "fn f(x: u64) -> u64 { let t: u8[256]\nfor i in 0..2 max 2 { t[i] = 1 }\nreturn g(t[1]) }\n"
            "return f(1)", 1, 1, "past the 512-byte stack");
+}
+
+/* The repeated calls in program `idx`: CALL with src_reg 3. */
+static uint32_t repeats(const moth_chunk *c, uint32_t idx)
+{
+    const moth_prog *p = moth_chunk_prog(c, idx);
+    uint32_t i, k = 0;
+
+    for (i = 0; i < p->n; i++)
+        if (p->insns[i].op == 0x85 && (p->insns[i].regs >> 4) == 3)
+            k++;
+    return k;
+}
+
+/* Compiles `src`: the repeated calls in program 0, and its answer. */
+static uint32_t repeats_of(const char *src, uint64_t *r, int line)
+{
+    moth_lang_error e;
+    moth_chunk *c = compile(src, &e);
+    moth_exec x;
+    tuser u = { 0 };
+    uint32_t k;
+
+    checks++;
+    if (c == 0) {
+        fails++;
+        printf("%s:%d: compile: %u:%u %s\n", __FILE__, line, e.line, e.col, e.what);
+        return 0xffffffffu;
+    }
+    k = repeats(c, 0);
+    CHECK_EQ(moth_chunk_run(c, &x, &u, r), 0);
+    CHECK(x.steps <= moth_chunk_prog(c, 0)->cost);
+    release(c);
+    return k;
+}
+
+/* A loop past a few copies: its body once, which the VM repeats. Each
+   answer is what the unrolled loop gives. */
+static void test_rolled(void)
+{
+    const char *in_host =
+        "global g: u64\n"
+        "host.later(1, fn(e) {\n"
+        "    for i in 0..300 max 300 { g += e.x }\n"
+        "    g += e.x * 1000000\n"
+        "})\n";
+    moth_lang_error e;
+    moth_chunk *c;
+    moth_exec x;
+    tuser u = { 0 };
+    trec ctx;
+    uint64_t r = 0;
+    int rc = 0;
+
+    /* a few copies unrolled, more repeated */
+    CHECK_EQ(repeats_of("let s = 0\nfor i in 0..8 max 8 { s += i }\nreturn s", &r, __LINE__), 0);
+    CHECK_EQ(r, 28);
+    CHECK_EQ(repeats_of("let s = 0\nfor i in 0..300 max 300 { s += i }\nreturn s", &r, __LINE__), 1);
+    CHECK_EQ(r, 299 * 300 / 2);
+    CHECK_EQ(repeats_of("let s = 0\nfor i in 0..100 max 100 { for j in 0..100 max 100 { s += j } }\nreturn s",
+                        &r, __LINE__), 2);
+    CHECK_EQ(r, 100 * (99 * 100 / 2));
+    /* ranges: of values, empty, backward, signed, past what an immediate holds */
+    EVAL("let n = 10\nlet s = 0\nfor i in 2..n max 300 { s += i }\nreturn s", 44);
+    EVAL("let a = 3\nlet s = 0\nfor i in a..8 max 300 { s += i }\nreturn s", 3 + 4 + 5 + 6 + 7);
+    EVAL("let a = 3\nlet n = 8\nlet s = 0\nfor i in a..n max 300 { s += i }\nreturn s", 25);
+    EVAL("let n = 0\nlet s = 7\nfor i in 0..n max 300 { s += i }\nreturn s", 7);
+    EVAL("let n = 2\nlet s = 7\nfor i in 5..n max 300 { s += i }\nreturn s", 7);
+    EVAL("let s = 0\nfor i in -5..5 max 300 { s += i }\nreturn s", (uint64_t)-5);
+    EVAL("let n = -3\nlet s = 0\nfor i in -6..n max 300 { s += i }\nreturn s", (uint64_t)(-6 - 5 - 4));
+    EVAL("let s = 0\nfor i in 5000000000..5000000300 max 300 { s += i - 5000000000 }\nreturn s",
+         299 * 300 / 2);
+    /* break, continue, and a return from inside, at top level and in a function */
+    EVAL("let s = 0\nfor i in 0..300 max 300 { if i == 7 { break }\ns += i }\nreturn s", 21);
+    EVAL("let s = 0\nfor i in 0..300 max 300 { if i > 100 { continue }\ns += i }\nreturn s", 5050);
+    EVAL("for i in 0..300 max 300 { if i == 9 { return i * 2 } }\nreturn 1", 18);
+    EVAL("let s = 0\nfor i in 0..300 max 300 { s += 1 }\nreturn s", 300);
+    EVAL("fn find(x: u64) -> u64 { for i in 0..300 max 300 { if i * i >= x { return i } }\nreturn 999 }\n"
+         "return find(50) + find(100000) * 1000", 8 + 999 * 1000);
+    EVAL("fn f(x: u64) { for i in 0..300 max 300 { if i == x { return } } }\nf(3)\nreturn 4", 4);
+    EVAL("let s = 0\nfor i in 0..100 max 100 { for j in 0..100 max 100 { if j == i { break }\ns += 1 } }\n"
+         "return s", 99 * 100 / 2);
+    EVAL("for i in 0..100 max 100 { for j in 0..100 max 100 { if i * j == 1200 { return i * 1000 + j } } }\n"
+         "return 0", 15 * 1000 + 80);
+    /* while: its test before each copy */
+    EVAL("let k = 0\nwhile k < 50 max 300 { k += 3 }\nreturn k", 51);
+    EVAL("let k = 0\nwhile k < 50 max 300 { k += 3\nif k == 30 { break } }\nreturn k", 30);
+    /* the else: where every copy ran, as unrolled */
+    EVAL("let n = 1000\nlet c = 0\nfor i in 0..n max 300 { c += 1 } else { c += 10000 }\nreturn c", 10300);
+    EVAL("let n = 300\nlet c = 0\nfor i in 0..n max 300 { c += 1 } else { c += 10000 }\nreturn c", 10300);
+    EVAL("let n = 299\nlet c = 0\nfor i in 0..n max 300 { c += 1 } else { c += 10000 }\nreturn c", 299);
+    EVAL("let n = 1000\nlet c = 0\nfor i in 0..n max 300 { c += 1\nif i == 5 { break } } else { c += 10000 }\n"
+         "return c", 6);
+    EVAL("let c = 0\nfor i in 0..400 max 300 { c += 1 } else { c += 10000 }\nreturn c", 10300);
+    EVAL("let c = 0\nfor i in 0..300 max 300 { c += 1 } else { c += 10000 }\nreturn c", 300);
+    EVAL("let c = 0\nwhile true max 300 { c += 1 } else { c += 5 }\nreturn c", 305);
+    EVAL("let c = 0\nwhile c < 10 max 300 { c += 1 } else { c += 5 }\nreturn c", 10);
+    /* the code around: its lets and arrays by the same slots, and the body's own */
+    EVAL("let t: u8[256]\nfor i in 0..256 max 256 { t[i] = i + 1 }\nlet s = 0\n"
+         "for i in 0..256 max 256 { s += t[i] }\nreturn s", 255 * 256 / 2);
+    EVAL("let s = 0\nfor i in 0..300 max 300 { let d = i * 2\ns += d }\nreturn s", 299 * 300);
+    EVAL("let s = 0\nlet q = 5\nfor i in 0..300 max 300 { s += q }\nreturn s + q", 1505);
+    EVAL("fn sum(n: u64) -> u64 { let s = 0\nfor i in 0..n max 8 { s += i }\nreturn s }\n"
+         "let s = 0\nfor i in 0..300 max 300 { s += sum(i & 7) }\nreturn s", 37 * 56 + 0 + 0 + 1 + 3);
+    /* an index past its array, at run time */
+    (void)eval_at("let t: u8[4]\nfor i in 0..300 max 300 { t[i] = 1 }\nreturn 0", __LINE__, &rc);
+    CHECK(rc != 0);
+    /* inside an else that leaves, with values held around it that are not read after */
+    EVAL("global g: u64\nlet v = host.add3(1, 2, 3) + (host.read(9) else {\n"
+         "for i in 0..300 max 300 { g += 1 }\nreturn g })\nreturn v", 300);
+    EVAL("let v = host.add3(1, 2, 3) + (host.read(2) else { for i in 0..300 max 300 { }\nreturn 0 })\n"
+         "return v", 6 + 12);
+
+    /* in a function the host runs: the context in r6 at every call */
+    c = compile(in_host, &e);
+    CHECK(c != 0);
+    if (c != 0) {
+        const moth_prog *p = moth_chunk_prog(c, 1);
+        uint32_t i, proved = 0, ctxreads = 0;
+
+        CHECK_EQ(repeats(c, 1), 1);
+        /* each read of e.x, in the body and after it, is one the load proved */
+        for (i = 0; i < p->n; i++)
+            if ((p->insns[i].op & 0x07) == 0x01 && (p->insns[i].regs >> 4) == 6) {
+                ctxreads++;
+                proved += (p->insns[i].op & 0xe0) == 0xa0;
+            }
+        CHECK_EQ(ctxreads, 2);
+        CHECK_EQ(proved, 2);
+        CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.x = 3;
+        CHECK_EQ(run_fn(c, 1, &ctx, 0, &r), 0);
+        CHECK_EQ(value_of(c, "g"), 900 + 3000000);
+        release(c);
+    }
+
+    /* what a run may take, and how deep */
+    REFUSE("global g: u64\nfor i in 0..30000 max 30000 { for j in 0..30000 max 30000 { g += 1 } }", 0, 0,
+           "longest run passes the steps a run may take");
+    REFUSE("let s = 0\nlet n = 2\n"
+           "for a in 0..n max 300 { for b in 0..n max 300 { for c in 0..n max 300 {\n"
+           "for d in 0..n max 300 { for e in 0..n max 300 { for f in 0..n max 300 {\n"
+           "for h in 0..n max 300 { for k in 0..n max 300 { for m in 0..n max 300 { s += 1 } } } } } } } } }\n"
+           "return s", 0, 0, "past 8 deep");
 }
 
 static void test_refusals(void)
@@ -1670,6 +1830,7 @@ int main(void)
     test_index();
     test_named_fn();
     test_own_calls();
+    test_rolled();
     test_loop();
     test_state();
     test_spaces();

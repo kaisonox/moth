@@ -336,15 +336,17 @@ int moth_run(moth_exec *x, uint64_t *ret)
         }
         case ISA_JMP | ISA_K | ISA_EXIT:
             if (depth != 0) {           /* back to the caller, r0 its answer */
-                __builtin_memcpy(&r[6], calls[depth - 1].saved, sizeof(calls[depth - 1].saved));
+                depth--;
+                __builtin_memcpy(&r[6], calls[depth].saved, sizeof(calls[depth].saved));
                 /* a repeated call goes on while it answers 0: r6 to r9 as
                    the caller left them, and r1 the count */
-                if (calls[depth - 1].n != 0 && r[0] == 0 && ++calls[depth - 1].i < calls[depth - 1].n) {
-                    r[1] = calls[depth - 1].i;
-                    pc = (uint32_t)p->insns[calls[depth - 1].ret - 1].imm;
+                if (__builtin_expect(calls[depth].n != 0, 0) && r[0] == 0 &&
+                    ++calls[depth].i < calls[depth].n) {
+                    r[1] = calls[depth].i;
+                    pc = (uint32_t)p->insns[calls[depth].ret - 1].imm;
+                    depth++;
                     continue;
                 }
-                depth--;
                 r[10] += calls[depth].frame;
                 pc = calls[depth].ret;
                 continue;

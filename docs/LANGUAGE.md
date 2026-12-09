@@ -196,7 +196,8 @@ to 8, and a block gives back what it took: its names are out of scope
 after it, so nothing can reach the bytes. So what a program needs is its
 deepest path and not its longest — two arms of an `if` cost the larger,
 blocks one after another cost the largest, and the copies of an unrolled
-loop cost one of them. A chunk is refused, naming the `let`, when a path
+loop cost one of them; a loop the VM repeats has its lets in the same frame,
+below the code around it. A chunk is refused, naming the `let`, when a path
 of it asks for more than 512 bytes at once.
 
 Two built-ins change a global in one step, wherever they run:
@@ -338,7 +339,7 @@ its context in `r1`, when it chooses. What it answers is in `r0`.
 | memory | one arena for the compile, freed when it ends; programs allocated when the chunk is built; the state's tables when the host makes it. Nothing is allocated while a function runs |
 | recursion | the parser's depth, counted — §6; and the stack below the compiler, if the host bounds it |
 | output | one program for the top level, and one per function a host function takes |
-| loops | unrolled: the VM has no backward jump, so `max` is not a hint but what lets a loop be written, and a loop that unrolls past the instructions a program may have is refused with what it would have taken: 4096, or as many as the host allows in `moth_lang_limits`, up to 32768. A range of two constants costs no test and gives each copy its name as a constant; one that ends at a value is tested once a copy |
+| loops | the VM has no backward jump, so `max` (1 to 32767) is not a hint but what lets a loop be written. A loop whose `max` times its size, in nodes, is 256 or less is unrolled: a range of two constants costs no test and gives each copy its name as a constant, so `a[i]` in it is proved and folds; one that ends at a value is tested once a copy. Any other is compiled once, as code laid after the program, and the VM repeats it up to `max` times in the frame of the code around it (`DESIGN.md` §4b): its name is then a value, about twice the steps of a copy, and an index by it is checked when it runs. Either way it means the same, `break`, `continue`, `return` and `else` included. A loop of either kind counts toward what a run may take: a program whose longest run passes `moth_lang_limits`' `cost`, 2²⁰ steps unless the host says, is refused, and so is an unrolled loop whose copies pass the instructions a program may have |
 | a loop's `else` | runs when the loop used up its `max` with its test still true: that is the loss a bound can cause, and the `else` is where a chunk counts it. A loop its range or its condition ended, or that left by `break`, steps over it. It is compiled either way |
 | cost | the VM's, per program: the longest path, a call at its declared cost. A host may refuse a function above a ceiling |
 | failure | `line:col: what`, and nothing run |
@@ -444,7 +445,6 @@ advance that this table should exist.
 
 | | What would settle it |
 |---|---|
-| a bounded loop instruction against unrolling | unrolling is built; whether an instruction is worth it is the size of real chunks' loops against the instructions a program may have, now that they can be written |
 | a slot given to another name, rather than held until the state is emptied | a state that runs out: 65536 of a kind, or the fewer its host asked for. Nothing has. The hard half is already answered — a name and the chunks that reach its slot have different lives, so `drop` cannot give the slot back, but the last of those chunks being freed can — and what is missing is bookkeeping: a chunk keeps no list of the slots its programs name, though the compiler built one to compile them. See §12 |
 | a `map` in the language, against a table its provider hands it | a chunk whose author must declare a keyed table the host did not think of. Until one, a provider's table costs the same call and leaves `DESIGN.md` §4 alone; see §12 |
 | per-thread storage | a host that names a thread, and a key it gives the language |

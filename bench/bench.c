@@ -286,6 +286,21 @@ static const char loop_src[] =
     "    return s\n"
     "})\n";
 
+static const char unroll_src[] =
+    "net.on_packet(fn(p) {\n"
+    "    let s = 0\n"
+    "    for i in 0..60 max 60 { s += i }\n"
+    "    return s\n"
+    "})\n";
+
+static const char rolled_src[] =
+    "net.on_packet(fn(p) {\n"
+    "    let s = 0\n"
+    "    let n = 60\n"
+    "    for i in 0..n max 300 { s += i }\n"
+    "    return s\n"
+    "})\n";
+
 static void lang_case(const char *name, const char *what, const char *src)
 {
     static struct packet pk[4] = {
@@ -320,5 +335,7 @@ int main(void)
     vm_cases();
     lang_case("hook", "README's callback: two atomics, a helper", hook_src);
     lang_case("loop", "two unrolled loops, an array, a percpu add", loop_src);
+    lang_case("unroll", "60 copies of s += i", unroll_src);
+    lang_case("rolled", "s += i, 60 times of 300, the VM repeating it", rolled_src);
     return 0;
 }

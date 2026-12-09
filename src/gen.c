@@ -828,6 +828,7 @@ static gen_ool *gen_ool_get(gen_comp *g, gen_code *c, gen_fn *f, const lang_node
         return 0;
     }
     o->f = f;
+    o->at = f->node;
     o->all = g->ools;
     g->ools = o;
     k = &o->code;
@@ -2066,6 +2067,196 @@ static int gen_return(gen_comp *g, gen_code *c, const lang_node *n)
    A range whose start is a constant gives each copy its name as a constant,
    so what the body does with it folds; one that starts at a value keeps it in
    a slot and adds 1 at the end of each copy. */
+/* The nodes of `n` and what follows it, to a cap. */
+static uint32_t gen_count(const lang_node *n)
+{
+    uint32_t k = 0;
+
+    for (; n != 0 && k < (1u << 20); n = n->next)
+        k += 1 + gen_count(n->a) + gen_count(n->b) + gen_count(n->c);
+    return k;
+}
+
+/* A loop the VM repeats: its body once, as code laid out after the program
+   the way a function is, which a repeated call runs up to its max times in
+   the frame of the code around it, so it reads that code's lets by r10 as
+   that code does. The count arrives in r1, and the body answers what ends
+   it: 0 to go on, which is `continue` and the end of the body; 1 for `break`
+   and for a while whose test is false; 2 for `return`, whose value waits in
+   a slot of the frame for the code after the call to take on to the exit.
+   The else falls in where the unrolled loop's would: every copy ran. */
+__attribute__((noinline)) static int gen_loop_rolled(gen_comp *g, gen_code *c, const lang_node *n,
+                                                     gen_local *var, int64_t from, int konst, int test,
+                                                     int cut, uint64_t trips, int ilim, int ivar)
+{
+    const lang_node *els = n->c;
+    gen_local *scope = c->locals;
+    gen_label *exit = c->exit, *brk = c->brk, *cont = c->cont, *out, *nxt, *bl, *rl;
+    moth_insn *insns;
+    uint32_t ninsns, cap;
+    gen_ool *self = c->self, *o;
+    gen_site *site;
+    uint16_t busy = c->busy;
+    int span = n->kind == N_FOR && test;
+    int islot = 0, rslot, kslot = 0, r, rc, ra, returned;
+
+    if ((rslot = gen_slot(g, c, n)) == 0 || (n->kind == N_FOR && (islot = gen_slot(g, c, n)) == 0))
+        return -1;
+
+    /* the count: a range's span, or none, where a bound is not a constant */
+    if ((rc = gen_reg(g, c, n)) < 0)
+        return -1;
+    if (span) {
+        if ((ra = gen_reg(g, c, n)) < 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, rc, GEN_FP, ilim, 0)) != 0 ||
+            (konst ? gen_mov_k(g, c, ra, from)
+                   : gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, ra, GEN_FP, ivar, 0))) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_X | (var->type == MOTH_T_S64 ? ISA_JSGT : ISA_JGT),
+                                    rc, ra, 1, 0)) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, rc, ra, 0, 0)) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_SUB, rc, ra, 0, 0)) != 0)
+            return -1;
+        c->busy &= (uint16_t)~(1u << ra);
+        if (els != 0 && ((kslot = gen_slot(g, c, n)) == 0 ||
+                         gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, rc, kslot, 0)) != 0))
+            return -1;
+    } else if (gen_mov_k(g, c, rc, (int64_t)trips) != 0) {
+        return -1;
+    }
+    /* r0 to r5 are the VM's across it. A loop is a statement, and a statement
+       inside an expression is in an else that leaves, so what the code around
+       holds there is not read after it: nothing waits */
+    if (rc != 1 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, 1, rc, 0, 0)) != 0)
+        return -1;
+    c->busy &= (uint16_t)~(1u << rc);
+
+    if ((o = lang_new(g->ar, sizeof(*o))) == 0 || (site = lang_new(g->ar, sizeof(*site))) == 0)
+        return lang_fail(g->e, n->line, n->col, "the chunk is past the compile arena", 0, 0);
+    o->at = n;
+    o->share = c;
+    o->all = g->ools;
+    g->ools = o;
+    site->from = self;
+    site->pc = c->n;
+    site->to = o;
+    site->next = c->prog->sites;
+    c->prog->sites = site;
+    if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, ISA_MOTH_REPEAT, (int32_t)trips, 0)) != 0)
+        return -1;
+
+    /* the body, in code of its own: r6 to r9 are the caller's at each call */
+    if ((nxt = gen_label_new(g)) == 0 || (bl = gen_label_new(g)) == 0 || (rl = gen_label_new(g)) == 0 ||
+        (out = gen_label_new(g)) == 0)
+        return -1;
+    insns = c->insns;           /* the code around, until the body is done */
+    ninsns = c->n;
+    cap = c->cap;
+    c->insns = 0;
+    c->n = 0;
+    c->cap = 0;
+    c->self = o;
+    c->busy = busy & 0x3c0u;
+    c->exit = rl;
+    c->brk = bl;
+    c->cont = nxt;
+    if (n->kind == N_FOR) {
+        if ((r = gen_reg(g, c, n)) < 0 ||
+            (r != 1 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, r, 1, 0, 0)) != 0))
+            goto fail;
+        if (konst && gen_fits32(from)) {
+            if (from != 0 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_ADD, r, 0, 0, (int32_t)from)) != 0)
+                goto fail;
+        } else if ((ra = gen_reg(g, c, n)) < 0 ||
+                   (konst ? gen_mov_k(g, c, ra, from)
+                          : gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, ra, GEN_FP, ivar, 0))) != 0 ||
+                   gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_ADD, r, ra, 0, 0)) != 0) {
+            goto fail;
+        } else {
+            c->busy &= (uint16_t)~(1u << ra);
+        }
+        if (gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, r, islot, 0)) != 0)
+            goto fail;
+        c->busy &= (uint16_t)~(1u << r);
+        var->konst = 0;
+        var->slot = islot;
+        var->next = scope;
+        c->locals = var;
+    } else if (gen_branch(g, c, n->a, 0, bl) != 0) {       /* false: it ends */
+        goto fail;
+    }
+    if (gen_block(g, c, n->b) != 0)
+        goto fail;
+    c->locals = scope;
+    gen_place(c, nxt);
+    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 0, 0, 0, 0)) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_EXIT, 0, 0, 0, 0)) != 0)
+        goto fail;
+    if (bl->head >= 0) {
+        gen_place(c, bl);
+        if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 0, 0, 0, 1)) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_EXIT, 0, 0, 0, 0)) != 0)
+            goto fail;
+    }
+    returned = rl->head >= 0;
+    if (returned) {
+        gen_place(c, rl);
+        if (gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, 0, rslot, 0)) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 0, 0, 0, 2)) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_EXIT, 0, 0, 0, 0)) != 0)
+            goto fail;
+    }
+    o->code.insns = c->insns;
+    o->code.n = c->n;
+    o->code.cap = c->cap;
+    o->next = c->prog->ools;
+    c->prog->ools = o;
+    c->insns = insns;
+    c->n = ninsns;
+    c->cap = cap;
+    c->self = self;
+    c->busy = busy;
+    c->exit = exit;
+    c->brk = brk;
+    c->cont = cont;
+
+    /* after it: r0 says how it ended */
+    if (returned &&
+        (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_K | ISA_JNE, 0, 0, 2, 2)) != 0 ||
+         gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, 0, GEN_FP, rslot, 0)) != 0 ||
+         gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, c->exit) != 0))
+        return -1;
+    if (els != 0) {
+        if (n->kind == N_FOR && !test && !cut) {
+            if (gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, out) != 0)   /* the range ends first */
+                return -1;
+        } else if (gen_jump(g, c, ISA_JMP | ISA_K | ISA_JNE, 0, -1, 0, out) != 0) {
+            return -1;
+        } else if (span) {
+            if (gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, 0, GEN_FP, kslot, 0)) != 0 ||
+                gen_jump(g, c, ISA_JMP | ISA_K | ISA_JLT, 0, -1, (int32_t)trips, out) != 0)
+                return -1;
+        }
+        if (gen_block(g, c, els) != 0)
+            return -1;
+    }
+    gen_place(c, out);
+    return 0;
+
+fail:
+    /* the body's code is the arena's to keep, and the chunk's to free */
+    o->code.insns = c->insns;
+    c->insns = insns;
+    c->n = ninsns;
+    c->cap = cap;
+    c->self = self;
+    c->locals = scope;
+    c->busy = busy;
+    c->exit = exit;
+    c->brk = brk;
+    c->cont = cont;
+    return -1;
+}
+
 __attribute__((noinline)) static int gen_loop(gen_comp *g, gen_code *c, const lang_node *n)
 {
     const lang_node *body = n->b, *els = n->c;
@@ -2117,6 +2308,13 @@ __attribute__((noinline)) static int gen_loop(gen_comp *g, gen_code *c, const la
                 var.slot = ivar;
             }
         }
+    }
+    /* past a few copies, the VM repeats it */
+    if (trips != 0 && trips * (gen_count(body) + (n->kind == N_WHILE ? gen_count(n->a) : 0)) >
+                      GEN_UNROLL_NODES) {
+        r = gen_loop_rolled(g, c, n, &var, konst ? a.k : 0, konst, test, cut, trips, ilim, ivar);
+        c->frame = frame;
+        return r;
     }
     if ((out = gen_label_new(g)) == 0 || (nxt = gen_label_new(g)) == 0)
         return -1;
@@ -2321,6 +2519,23 @@ static uint32_t gen_frame_of(const gen_code *c)
     return (c->frame_max + 7u) & ~7u;
 }
 
+/* A loop's body runs in the frame of the code it is in, all of it. */
+static uint32_t gen_ool_frame(const gen_ool *o)
+{
+    return gen_frame_of(o->share != 0 ? o->share : &o->code);
+}
+
+/* What a call from code at `base` with `frame` gives the code it enters. */
+static void gen_enter(gen_ool *to, uint32_t base, uint32_t frame, uint32_t depth)
+{
+    uint32_t b = to->share != 0 ? base : base + frame;
+
+    if (to->base < b)
+        to->base = b;
+    if (to->depth < depth + 1)
+        to->depth = depth + 1;
+}
+
 static int gen_link(gen_comp *g, gen_code *prog)
 {
     gen_ool **order, *o;
@@ -2336,25 +2551,18 @@ static int gen_link(gen_comp *g, gen_code *prog)
     at = n;
     gen_order(prog, 0, order, &at);
 
-    for (s = prog->sites; s != 0; s = s->next) {
-        if (s->from == 0 && s->to->base < gen_frame_of(prog))
-            s->to->base = gen_frame_of(prog);
+    for (s = prog->sites; s != 0; s = s->next)
         if (s->from == 0)
-            s->to->depth = 1;
-    }
+            gen_enter(s->to, 0, gen_frame_of(prog), 0);
     for (i = at; i < n; i++) {
         o = order[i];
         if (o->depth > MOTH_MAX_CALLS)
-            return gen_fail(g, o->f->node, "functions called inside one another past 8 deep");
-        if (o->base + gen_frame_of(&o->code) > MOTH_STACK)
-            return gen_fail(g, o->f->node, "functions called inside one another past the 512-byte stack");
+            return gen_fail(g, o->at, "functions and loops the VM runs, inside one another, past 8 deep");
+        if (o->base + gen_ool_frame(o) > MOTH_STACK)
+            return gen_fail(g, o->at, "functions called inside one another past the 512-byte stack");
         for (s = prog->sites; s != 0; s = s->next)
-            if (s->from == o) {
-                if (s->to->base < o->base + gen_frame_of(&o->code))
-                    s->to->base = o->base + gen_frame_of(&o->code);
-                if (s->to->depth < o->depth + 1)
-                    s->to->depth = o->depth + 1;
-            }
+            if (s->from == o)
+                gen_enter(s->to, o->base, gen_ool_frame(o), o->depth);
         o->start = prog->n;
         for (j = 0; j < o->code.n; j++)
             if (gen_emit(g, prog, o->code.insns[j]) != 0)
