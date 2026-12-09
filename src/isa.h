@@ -68,6 +68,9 @@
 
 #define ISA_LD_IMM64    (ISA_LD | ISA_IMM | ISA_DW)     /* 0x18 */
 #define ISA_PSEUDO_MAP_VALUE 6                          /* src_reg: map_val(map_by_idx(imm)) + next_imm */
+#define ISA_PSEUDO_CALL 1                               /* CALL src_reg: pc + 1 + imm, a function of the
+                                                           program's own. In the load's copy, imm is that
+                                                           pc and off the caller's frame */
 
 /* atomic imm */
 #define ISA_FETCH       0x01

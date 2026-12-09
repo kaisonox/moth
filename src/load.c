@@ -81,9 +81,10 @@ static int load_helper(const moth_env *env, int32_t id)
     return -1;
 }
 
-/* *target is where a taken jump lands, or LOAD_NONE. */
-static moth_load_err load_jmp(moth_insn *in, uint32_t pc, const moth_env *env,
-                              int64_t *target, moth_error *e)
+/* *target is where a taken jump lands, or LOAD_NONE; *call, the function a
+   call of the program's own enters, or LOAD_NONE. */
+static moth_load_err load_jmp(moth_insn *in, uint32_t pc, uint32_t n, const moth_env *env,
+                              int64_t *target, int64_t *call, moth_error *e)
 {
     int jmp64 = ISA_CLASS(in->op) == ISA_JMP;
     int x = ISA_SRC(in->op) == ISA_X;
@@ -91,6 +92,7 @@ static moth_load_err load_jmp(moth_insn *in, uint32_t pc, const moth_env *env,
     int h;
 
     *target = LOAD_NONE;
+    *call = LOAD_NONE;
     switch (code) {
     case ISA_JA:
         if (x || in->regs != 0)
@@ -108,8 +110,19 @@ static moth_load_err load_jmp(moth_insn *in, uint32_t pc, const moth_env *env,
     case ISA_CALL:
         if (!jmp64 || x || in->off != 0 || ISA_DST(in) != 0)
             LOAD_FAIL(MOTH_E_FIELD, "CALL is {CALL, K, JMP} with dst and offset 0");
+        if (ISA_SRCREG(in) == ISA_PSEUDO_CALL) {
+            int64_t t = (int64_t)pc + 1 + in->imm;
+
+            if (t <= (int64_t)pc)
+                LOAD_FAIL(MOTH_E_BACKWARD, "a call goes forward, as a jump does");
+            if (t >= (int64_t)n)
+                LOAD_FAIL(MOTH_E_JUMP, "a call lands on an instruction");
+            in->imm = (int32_t)t;
+            *call = t;
+            return MOTH_OK;
+        }
         if (ISA_SRCREG(in) != 0)
-            LOAD_FAIL(MOTH_E_OPCODE, "only a helper by static id is called");
+            LOAD_FAIL(MOTH_E_OPCODE, "a helper by static id is called, or a function of the program's own");
         if ((h = load_helper(env, in->imm)) < 0)
             LOAD_FAIL(MOTH_E_HELPER, "no helper with this id");
         in->imm = h;
@@ -285,14 +298,16 @@ static load_reg load_moved(load_reg r, int64_t by)
 }
 
 /* Whether `size` bytes at `base` plus `off` lie inside the region it names,
-   and the region takes the access: the context is only read. */
-static int load_inside(const moth_env *env, load_reg base, int16_t off, uint32_t size, int write)
+   and the region takes the access: the context is only read. `room` is how
+   much of the stack lies below this function's r10. */
+static int load_inside(const moth_env *env, load_reg base, int16_t off, uint32_t size, int write,
+                       uint32_t room)
 {
     int64_t at = (int64_t)base.off + off;
 
     switch (base.kind) {
     case LOAD_STACK:
-        return at >= -(int64_t)MOTH_STACK && at + (int64_t)size <= 0;
+        return at >= -(int64_t)room && at + (int64_t)size <= 0;
     case LOAD_MAP:
         return at >= 0 && (uint64_t)at + size <= env->maps[base.map]->len;
     case LOAD_CTX:
@@ -312,15 +327,20 @@ static uint32_t load_size(uint8_t op)
     }
 }
 
+/* The register an access goes through. */
+static uint32_t load_base_reg(const moth_insn *in)
+{
+    return ISA_CLASS(in->op) == ISA_LDX ? ISA_SRCREG(in) : ISA_DST(in);
+}
+
 /* Marks in `in` an access that lands inside its region, given `s` before it;
    1 when it is a read of the context. */
-static int load_mark(moth_insn *in, const load_state *s, const moth_env *env)
+static int load_mark(moth_insn *in, const load_state *s, const moth_env *env, uint32_t room)
 {
     uint32_t cls = ISA_CLASS(in->op), mode = ISA_MODE(in->op);
-    uint32_t base = cls == ISA_LDX ? ISA_SRCREG(in) : ISA_DST(in);
-    load_reg b = load_reg_of(s, base);
+    load_reg b = load_reg_of(s, load_base_reg(in));
 
-    if (!load_inside(env, b, in->off, load_size(in->op), cls != ISA_LDX))
+    if (!load_inside(env, b, in->off, load_size(in->op), cls != ISA_LDX, room))
         return 0;
     if (mode == ISA_MEM)
         in->op = (uint8_t)((in->op & ~0xe0) | ISA_PROVEN);
@@ -329,7 +349,13 @@ static int load_mark(moth_insn *in, const load_state *s, const moth_env *env)
     return b.kind == LOAD_CTX;
 }
 
-/* What `in` leaves in the registers. */
+static int load_is_call(const moth_insn *in)
+{
+    return in->op == (ISA_JMP | ISA_K | ISA_CALL) && ISA_SRCREG(in) == ISA_PSEUDO_CALL;
+}
+
+/* What `in` leaves in the registers. A call, to a helper or to a function
+   of the program's own, takes r0 to r5 and leaves r6 to r9. */
 static void load_step(load_state *s, const moth_insn *in)
 {
     uint32_t cls = ISA_CLASS(in->op), code = ISA_CODE(in->op);
@@ -377,14 +403,59 @@ static void load_step(load_state *s, const moth_insn *in)
     }
 }
 
-/* Marks every access the load can prove lands inside its region, and says in
-   *ctx whether one reads the context. `taken` is where each jump lands, or
-   LOAD_NONE; `wide`, the second halves. */
-static moth_load_err load_prove(moth_insn *code, uint32_t n, const uint8_t *wide,
-                                const int64_t *taken, const moth_env *env, const moth_alloc *a,
-                                int *ctx)
+/* ---- the program's own functions -------------------------------------------
+
+   The first instruction starts a function, and so does each one a call of
+   the program's own enters; a function runs to where the next starts. A
+   call goes forward, as a jump does, so a function calls only ones after it,
+   and nothing calls itself, however far round. A jump stays inside its
+   function, and no function runs off its end into the next.
+
+   Each function has a frame below its r10: the deepest constant offset from
+   r10 it makes, rounded up to 8 bytes. A call gives the callee an r10 that
+   is the caller's less the caller's frame, so frames on one way in do not
+   overlap, and the load refuses a called function whose frame would pass the
+   stack's bottom on the deepest way into it. An address not made from r10 by
+   constants is checked at run time against the whole stack, not a frame. */
+
+typedef struct load_fn {
+    uint32_t start, end;        /* its instructions */
+    int32_t low;                /* the deepest offset below its r10 it makes */
+    uint32_t frame;             /* bytes below its r10 it takes */
+    uint32_t base;              /* bytes its callers' frames take, on the deepest way in */
+    uint32_t depth;             /* calls open while it runs, on the deepest way in */
+} load_fn;
+
+/* The function `pc` is in. */
+static uint32_t load_fn_of(const load_fn *fn, uint32_t nfn, uint32_t pc)
 {
-    uint32_t *slot, nslot = 0, pc;
+    uint32_t lo = 0, hi = nfn;
+
+    while (hi - lo > 1) {
+        uint32_t mid = lo + (hi - lo) / 2;
+
+        if (fn[mid].start <= pc)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
+static uint64_t load_add(uint64_t a, uint64_t b)
+{
+    return a + b < a ? UINT64_MAX : a + b;
+}
+
+/* One walk over every function. With `mark` 0 it finds each function's low;
+   with 1 it marks every access it can prove lands inside its region, and
+   says in *ctx whether one reads the context. `taken` is where each jump
+   lands, or LOAD_NONE; `wide`, the second halves. */
+static moth_load_err load_walk(moth_insn *code, uint32_t n, const uint8_t *wide,
+                               const int64_t *taken, const moth_env *env, const moth_alloc *a,
+                               load_fn *fn, uint32_t nfn, int mark, int *ctx)
+{
+    uint32_t *slot, nslot = 0, pc, fi = 0, i;
     load_state *at = 0, cur = load_any;
     uint8_t *seen = 0;
     int live = 1;
@@ -404,7 +475,7 @@ static moth_load_err load_prove(moth_insn *code, uint32_t n, const uint8_t *wide
     }
     if (seen != 0)
         __builtin_memset(seen, 0, nslot);
-    cur.r[1].kind = LOAD_CTX;
+    cur.r[1].kind = LOAD_CTX;   /* the first function is entered with the context */
     *ctx = 0;
 
     for (pc = 0; pc < n; pc++) {
@@ -412,6 +483,11 @@ static moth_load_err load_prove(moth_insn *code, uint32_t n, const uint8_t *wide
         uint32_t cls = ISA_CLASS(in->op), op = ISA_CODE(in->op);
         uint32_t k = slot[pc];
 
+        if (fi + 1 < nfn && pc == fn[fi + 1].start) {
+            fi++;
+            cur = load_any;     /* entered by a call: r1 to r5 are its arguments */
+            live = 1;
+        }
         if (wide[pc])
             continue;
         if (k != LOAD_NOSLOT && seen[k]) {
@@ -424,9 +500,24 @@ static moth_load_err load_prove(moth_insn *code, uint32_t n, const uint8_t *wide
             continue;           /* nothing reaches it: it proves nothing, and brings nothing */
         }
 
-        if ((cls == ISA_LDX || cls == ISA_ST || cls == ISA_STX) && load_mark(in, &cur, env))
-            *ctx = 1;
+        if (cls == ISA_LDX || cls == ISA_ST || cls == ISA_STX) {
+            if (mark) {
+                if (load_mark(in, &cur, env, MOTH_STACK - fn[fi].base))
+                    *ctx = 1;
+            } else {
+                load_reg b = load_reg_of(&cur, load_base_reg(in));
+                int64_t low = (int64_t)b.off + in->off;
+
+                if (b.kind == LOAD_STACK && low < fn[fi].low)
+                    fn[fi].low = low < -(int64_t)MOTH_STACK ? -(int32_t)MOTH_STACK : (int32_t)low;
+            }
+        }
         load_step(&cur, in);
+        if (!mark)
+            for (i = 0; i < LOAD_NREGS; i++)
+                if (cur.r[i].kind == LOAD_STACK && cur.r[i].off < fn[fi].low)
+                    fn[fi].low = cur.r[i].off < -(int32_t)MOTH_STACK ? -(int32_t)MOTH_STACK
+                                                                   : cur.r[i].off;
 
         if (taken[pc] != LOAD_NONE) {
             uint32_t t = slot[taken[pc]];
@@ -450,15 +541,46 @@ out:
     return r;
 }
 
+/* Each function's frame, and on the deepest way into it, its callers'
+   frames and the calls open; each call's own copy told its caller's frame. */
+static moth_load_err load_frames(moth_insn *code, const uint8_t *wide, load_fn *fn, uint32_t nfn,
+                                 moth_error *e)
+{
+    uint32_t i, j, pc;
+
+    for (i = 0; i < nfn; i++)
+        fn[i].frame = ((uint32_t)-fn[i].low + 7u) & ~7u;
+    /* a caller starts before its callee, so is settled before it */
+    for (i = 0; i < nfn; i++) {
+        if (i != 0 && fn[i].base + fn[i].frame > MOTH_STACK)
+            return load_fail(e, MOTH_E_STACK, fn[i].start,
+                             "a called function's frame fits the stack below its callers'");
+        for (pc = fn[i].start; pc < fn[i].end; pc++) {
+            if (wide[pc] || !load_is_call(&code[pc]))
+                continue;
+            code[pc].off = (int16_t)fn[i].frame;
+            j = load_fn_of(fn, nfn, (uint32_t)code[pc].imm);
+            if (fn[i].depth + 1 > MOTH_MAX_CALLS)
+                return load_fail(e, MOTH_E_CALLS, pc, "calls open at once are MOTH_MAX_CALLS at most");
+            if (fn[i].depth + 1 > fn[j].depth)
+                fn[j].depth = fn[i].depth + 1;
+            if (fn[i].base + fn[i].frame > fn[j].base)
+                fn[j].base = fn[i].base + fn[i].frame;
+        }
+    }
+    return MOTH_OK;
+}
+
 moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
                         const moth_env *env, const moth_alloc *a, moth_error *e)
 {
     moth_insn *code = 0;
     uint64_t *cost = 0;
-    int64_t *taken = 0;
-    uint8_t *wide = 0;
+    int64_t *taken = 0, call;
+    uint8_t *wide = 0, *starts = 0;
+    load_fn *fn = 0;
     moth_load_err r = MOTH_OK;
-    uint32_t pc;
+    uint32_t pc, nfn = 0, fi;
 
     __builtin_memset(p, 0, sizeof(*p));
     if (env->max_insns > MOTH_INSNS_LIMIT)
@@ -472,14 +594,18 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
     cost = a->alloc(a->ud, sizeof(*cost) * n);
     taken = a->alloc(a->ud, sizeof(*taken) * n);
     wide = a->alloc(a->ud, n);
-    if (code == 0 || cost == 0 || taken == 0 || wide == 0) {
+    starts = a->alloc(a->ud, n);
+    if (code == 0 || cost == 0 || taken == 0 || wide == 0 || starts == 0) {
         r = load_fail(e, MOTH_E_NOMEM, 0, "the allocator refused");
         goto out;
     }
     __builtin_memcpy(code, insns, sizeof(*code) * n);
     __builtin_memset(wide, 0, n);
+    __builtin_memset(starts, 0, n);
+    starts[0] = 1;
 
-    /* Each instruction on its own, and which slots are second halves. */
+    /* Each instruction on its own, which slots are second halves, and which
+       instructions a call enters. */
     for (pc = 0; pc < n; pc++) {
         moth_insn *in = &code[pc];
 
@@ -493,7 +619,9 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
             r = load_alu(in, pc, e);
             break;
         case ISA_JMP: case ISA_JMP32:
-            r = load_jmp(in, pc, env, &taken[pc], e);
+            r = load_jmp(in, pc, n, env, &taken[pc], &call, e);
+            if (r == MOTH_OK && call != LOAD_NONE)
+                starts[call] = 1;
             break;
         case ISA_LD:
             r = load_wide(in, pc, n, env, e);
@@ -508,8 +636,33 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
             goto out;
     }
 
+    /* The functions, in order. */
+    for (pc = 0; pc < n; pc++) {
+        if (!starts[pc])
+            continue;
+        if (wide[pc]) {
+            r = load_fail(e, MOTH_E_JUMP, pc, "a call lands on an instruction");
+            goto out;
+        }
+        nfn++;
+    }
+    if ((fn = a->alloc(a->ud, sizeof(*fn) * nfn)) == 0) {
+        r = load_fail(e, MOTH_E_NOMEM, 0, "the allocator refused");
+        goto out;
+    }
+    __builtin_memset(fn, 0, sizeof(*fn) * nfn);
+    for (pc = 0, fi = 0; pc < n; pc++)
+        if (starts[pc]) {
+            if (fi != 0)
+                fn[fi - 1].end = pc;
+            fn[fi++].start = pc;
+        }
+    fn[nfn - 1].end = n;
+
     /* Where control goes, from the end back, so each successor is costed
-       before what reaches it. */
+       before what reaches it; a function a call enters, too, since it comes
+       after the call. */
+    fi = nfn - 1;
     for (pc = n; pc-- > 0;) {
         const moth_insn *in = &code[pc];
         uint32_t cls = ISA_CLASS(in->op), op = ISA_CODE(in->op);
@@ -517,9 +670,13 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
         int jmp = cls == ISA_JMP || cls == ISA_JMP32;
         int64_t next;
 
+        while (pc < fn[fi].start)
+            fi--;
         if (wide[pc])
             continue;
-        if (jmp && cls == ISA_JMP && op == ISA_CALL)
+        if (load_is_call(in))
+            w = load_add(w, cost[in->imm]);
+        else if (jmp && cls == ISA_JMP && op == ISA_CALL)
             w += env->helpers[in->imm].cost;
 
         if (taken[pc] != LOAD_NONE) {
@@ -532,6 +689,10 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
                 r = load_fail(e, MOTH_E_JUMP, pc, "a jump lands on an instruction");
                 goto out;
             }
+            if (t >= (int64_t)fn[fi].end) {
+                r = load_fail(e, MOTH_E_JUMP, pc, "a jump stays inside its function");
+                goto out;
+            }
             best = cost[t];
         }
 
@@ -540,18 +701,26 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
             continue;
         }
         if (jmp && op == ISA_JA) {
-            cost[pc] = w + best;
+            cost[pc] = load_add(w, best);
             continue;
         }
         next = (int64_t)pc + (in->op == ISA_LD_IMM64 ? 2 : 1);
-        if (next >= (int64_t)n) {
-            r = load_fail(e, MOTH_E_END, pc, "control does not run off the end");
+        if (next >= (int64_t)fn[fi].end) {
+            r = load_fail(e, MOTH_E_END, pc, "control does not run off the end of its function");
             goto out;
         }
-        cost[pc] = w + (cost[next] > best ? cost[next] : best);
+        cost[pc] = load_add(w, cost[next] > best ? cost[next] : best);
     }
 
-    if (load_prove(code, n, wide, taken, env, a, &p->needs_ctx) != MOTH_OK) {
+    for (fi = 0; fi < nfn; fi++)
+        fn[fi].low = 0;
+    if (load_walk(code, n, wide, taken, env, a, fn, nfn, 0, &p->needs_ctx) != MOTH_OK) {
+        r = load_fail(e, MOTH_E_NOMEM, 0, "the allocator refused");
+        goto out;
+    }
+    if ((r = load_frames(code, wide, fn, nfn, e)) != MOTH_OK)
+        goto out;
+    if (load_walk(code, n, wide, taken, env, a, fn, nfn, 1, &p->needs_ctx) != MOTH_OK) {
         r = load_fail(e, MOTH_E_NOMEM, 0, "the allocator refused");
         goto out;
     }
@@ -570,6 +739,10 @@ out:
         a->free(a->ud, taken);
     if (wide != 0)
         a->free(a->ud, wide);
+    if (starts != 0)
+        a->free(a->ud, starts);
+    if (fn != 0)
+        a->free(a->ud, fn);
     if (r != MOTH_OK)
         __builtin_memset(p, 0, sizeof(*p));
     return r;

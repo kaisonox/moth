@@ -62,7 +62,7 @@ $(BUILD)/fuzz: $(SRCS) $(HDRS) fuzz/fuzz.c
 
 fuzz: $(BUILD)/fuzz
 	@mkdir -p $(BUILD)/corpus
-	$(BUILD)/fuzz -max_total_time=$(FUZZ_SECONDS) -max_len=2048 $(BUILD)/corpus
+	$(BUILD)/fuzz -max_total_time=$(FUZZ_SECONDS) -max_len=2048 $(BUILD)/corpus fuzz/seed-vm
 
 $(BUILD)/fuzz-lang: $(SRCS) $(HDRS) fuzz/lang.c
 	@mkdir -p $(BUILD)

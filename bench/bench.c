@@ -201,6 +201,16 @@ static void vm_cases(void)
     code[n++] = EXIT();
     vm_case("call", "a helper that answers its argument, at cost 1", code, n);
 
+    /* a call to the program's own function, which adds 1 and returns */
+    n = 0;
+    code[n++] = MOV64_K(0, 0);
+    for (i = 0; i < BODY / 4; i++)
+        code[n++] = I(ISA_JMP | ISA_CALL, 0, ISA_PSEUDO_CALL, 0, (int32_t)(BODY / 4 - i));
+    code[n++] = EXIT();
+    code[n++] = ALU64_K(ISA_ADD, 0, 1);
+    code[n++] = EXIT();
+    vm_case("lcall", "a call of the program's own: CALL, ADD, EXIT", code, n);
+
     for (i = 0; i < 4; i++)
         moth_map_fini(&maps[i], &A);
 }

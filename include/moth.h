@@ -11,6 +11,7 @@
 #define MOTH_MAX_INSNS  4096    /* a program's instructions, unless its env allows more */
 #define MOTH_INSNS_LIMIT 32768  /* the most an env may allow: a jump's offset is 16 bits */
 #define MOTH_MAX_MAPS   16
+#define MOTH_MAX_CALLS  8       /* calls to a program's own functions open at once */
 
 /* One 64-bit slot, laid out as RFC 9669 §3.1 on a little-endian host. */
 typedef struct moth_insn {
@@ -93,6 +94,8 @@ typedef enum moth_load_err {
     MOTH_E_MAP,         /* a map index past the env's maps */
     MOTH_E_END,         /* the last instruction is not EXIT */
     MOTH_E_NOMEM,
+    MOTH_E_CALLS,       /* calls nested past MOTH_MAX_CALLS */
+    MOTH_E_STACK,       /* a called function's frame past the stack, below its callers' */
 } moth_load_err;
 
 typedef struct moth_error {

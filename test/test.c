@@ -334,7 +334,8 @@ static void test_refusals(void)
     CHECK_EQ(LOADS(I(0xf7, 0, 0, 0, 0), EXIT()), MOTH_E_OPCODE);
     CHECK_EQ(LOADS(I(0xe5, 0, 0, 0, 0), EXIT()), MOTH_E_OPCODE);
     CHECK_EQ(LOADS(I(ISA_JMP32 | ISA_EXIT, 0, 0, 0, 0), EXIT()), MOTH_E_FIELD);
-    CHECK_EQ(LOADS(I(ISA_JMP | ISA_CALL, 0, 1, 0, 0), EXIT()), MOTH_E_OPCODE);
+    CHECK_EQ(LOADS(I(ISA_JMP | ISA_CALL, 0, 2, 0, 0), EXIT()), MOTH_E_OPCODE);    /* by BTF id */
+    CHECK_EQ(LOADS(I(ISA_JMP | ISA_CALL, 0, 1, 0, 0), EXIT()), MOTH_E_END);       /* runs into it */
     CHECK_EQ(LOADS(I(ISA_LD_IMM64, 0, 0, 0, 1)), MOTH_E_WIDE);
     CHECK_EQ(LOADS(I(ISA_LD_IMM64, 0, 0, 0, 1), I(0, 1, 0, 0, 0), EXIT()), MOTH_E_WIDE);
     CHECK_EQ(LOADS(I(ISA_LD_IMM64, 0, 1, 0, 0), I(0, 0, 0, 0, 0), EXIT()), MOTH_E_OPCODE);
@@ -564,6 +565,98 @@ static void test_no_ctx(void)
     moth_unload(&p, &A);
 }
 
+#define LCALL(k)    I(ISA_JMP | ISA_CALL, 0, ISA_PSEUDO_CALL, 0, k)
+
+/* Calls to a program's own functions: forward, with r0 to answer, r6 to r9
+   kept, a frame of their own, and EXIT back to the caller. */
+static void test_local_calls(void)
+{
+    static moth_insn chain[2 * (MOTH_MAX_CALLS + 2)];
+    moth_prog p;
+    moth_error e;
+    moth_exec x;
+    uint64_t r0;
+    uint32_t i, n;
+
+    /* f(5) * 3, plus 1: the call, its answer, and the cost through it */
+    CHECK_EQ(run_(PROG(MOV64_K(1, 5), LCALL(2), ALU64_K(ISA_ADD, 0, 1), EXIT(),
+                       MOV64_X(0, 1), ALU64_K(ISA_MUL, 0, 3), EXIT()), 0, &r0, &x, __LINE__), 0);
+    CHECK_EQ(r0, 16);
+    CHECK_EQ(x.steps, 7);
+    CHECK_EQ(moth_load(&p, PROG(MOV64_K(1, 5), LCALL(2), ALU64_K(ISA_ADD, 0, 1), EXIT(),
+                                MOV64_X(0, 1), ALU64_K(ISA_MUL, 0, 3), EXIT()), &env, &A, &e), MOTH_OK);
+    CHECK_EQ(p.cost, 7);
+    moth_unload(&p, &A);
+    /* called twice: each run of it counted */
+    CHECK_EQ(run_(PROG(MOV64_K(1, 2), LCALL(5), MOV64_X(6, 0), MOV64_K(1, 3), LCALL(2),
+                       ALU64_X(ISA_ADD, 0, 6), EXIT(),
+                       MOV64_X(0, 1), ALU64_X(ISA_MUL, 0, 1), EXIT()), 0, &r0, &x, __LINE__), 0);
+    CHECK_EQ(r0, 4 + 9);
+    CHECK_EQ(x.steps, 7 + 2 * 3);
+    /* r6 to r9 are the caller's again after the call */
+    CHECK_EQ(EV(MOV64_K(6, 7), MOV64_K(9, 8), LCALL(3), ALU64_X(ISA_ADD, 6, 9), MOV64_X(0, 6), EXIT(),
+                MOV64_K(6, 99), MOV64_K(9, 99), MOV64_K(0, 0)), 15);
+    /* a frame of its own: the callee's r10-8 is not the caller's */
+    CHECK_EQ(EV(ST(ISA_DW, 10, -8, 11), LCALL(3), LDX(ISA_DW, 2, 10, -8), ALU64_X(ISA_ADD, 0, 2), EXIT(),
+                ST(ISA_DW, 10, -8, 22), LDX(ISA_DW, 0, 10, -8)), 33);
+    /* and the caller's frame is where the callee's r10 starts: a pointer
+       into it, passed in r1, reaches it */
+    CHECK_EQ(EV(ST(ISA_DW, 10, -8, 40), MOV64_X(1, 10), ALU64_K(ISA_ADD, 1, -8), LCALL(2),
+                LDX(ISA_DW, 0, 10, -8), EXIT(),
+                ST(ISA_DW, 1, 0, 41), MOV64_K(0, 0)), 41);
+    /* a helper inside a function, and a fault there: its pc, and the steps */
+    CHECK_EQ(EV(LCALL(1), EXIT(), MOV64_K(1, 1), MOV64_K(2, 2), MOV64_K(3, 3), CALL(1)), 6);
+    CHECK_EQ(FAULT(x, LCALL(1), EXIT(), MOV64_K(0, 0), CALL(2)), -MOTH_FAULT_HELPER);
+    CHECK_EQ(x.fault_pc, 3);
+    CHECK_EQ(x.steps, 4);
+
+    /* what a call may not do */
+    CHECK_EQ(LOADS(MOV64_K(0, 0), LCALL(-1), EXIT()), MOTH_E_BACKWARD);
+    CHECK_EQ(LOADS(MOV64_K(0, 0), LCALL(-2), EXIT()), MOTH_E_BACKWARD);
+    CHECK_EQ(LOADS(MOV64_K(0, 0), LCALL(5), EXIT()), MOTH_E_JUMP);
+    CHECK_EQ(LOADS(LCALL(0), MOV64_K(0, 0), EXIT()), MOTH_E_END);      /* falls into it */
+    CHECK_EQ(LOADS(LCALL(2), EXIT(), LD64(0, 1), EXIT()), MOTH_E_JUMP); /* a wide second half */
+    CHECK_EQ(LOADS(MOV64_K(0, 0), LCALL(2), JA(1), EXIT(), MOV64_K(0, 1), EXIT()), MOTH_E_JUMP);
+    CHECK_EQ(LOADS(LCALL(2), MOV64_K(0, 0), EXIT(), JA(-3), EXIT()), MOTH_E_BACKWARD);
+
+    /* calls open at once: MOTH_MAX_CALLS, and not one more */
+    for (n = MOTH_MAX_CALLS + 1; n <= MOTH_MAX_CALLS + 2; n++) {
+        for (i = 0; i + 1 < n; i++) {
+            chain[2 * i] = LCALL(1);
+            chain[2 * i + 1] = EXIT();
+        }
+        chain[2 * i] = MOV64_K(0, 77);
+        chain[2 * i + 1] = EXIT();
+        if (n == MOTH_MAX_CALLS + 1) {
+            CHECK_EQ(moth_load(&p, chain, 2 * n, &env, &A, &e), MOTH_OK);
+            memset(&x, 0, sizeof(x));
+            x.prog = &p;
+            x.ctx = ctx;
+            CHECK_EQ(moth_run(&x, &r0), 0);
+            CHECK_EQ(r0, 77);
+            CHECK_EQ(x.steps, 2 * n);
+            moth_unload(&p, &A);
+        } else {
+            CHECK_EQ(moth_load(&p, chain, 2 * n, &env, &A, &e), MOTH_E_CALLS);
+        }
+    }
+
+    /* frames on the way in share the 512 bytes */
+    CHECK_EQ(LOADS(ST(ISA_DW, 10, -504, 1), LCALL(1), EXIT(), ST(ISA_DW, 10, -8, 2), EXIT()), MOTH_OK);
+    CHECK_EQ(LOADS(ST(ISA_DW, 10, -512, 1), LCALL(1), EXIT(), ST(ISA_DW, 10, -8, 2), EXIT()), MOTH_E_STACK);
+    CHECK_EQ(LOADS(ST(ISA_DW, 10, -256, 1), LCALL(1), EXIT(), ST(ISA_DW, 10, -264, 2), EXIT()), MOTH_E_STACK);
+    /* the first function's own frame is the run's to fault, as before */
+    CHECK_EQ(LOADS(ST(ISA_DW, 10, -520, 1), MOV64_K(0, 0), EXIT()), MOTH_OK);
+
+    /* proofs inside a function: its own r10, and no context */
+    CHECK_EQ(PROVEN(2, LCALL(1), EXIT(), ST(ISA_DW, 10, -8, 1), MOV64_K(0, 0)), 1);
+    CHECK_EQ(PROVEN(2, LCALL(1), EXIT(), LDX(ISA_B, 0, 1, 0)), 0);
+    CHECK_EQ(PROVEN(2, MOV64_X(6, 10), LCALL(3), ST(ISA_DW, 6, -8, 1), MOV64_K(0, 0), EXIT(),
+                    MOV64_K(0, 0)), 1);
+    CHECK_EQ(PROVEN(2, MOV64_X(5, 10), LCALL(3), ST(ISA_DW, 5, -8, 1), MOV64_K(0, 0), EXIT(),
+                    MOV64_K(0, 0)), 0);
+}
+
 /* What a run took, counted as the load counts cost. */
 static void test_steps(void)
 {
@@ -612,6 +705,7 @@ int main(void)
     test_prove();
     test_no_ctx();
     test_insns_limit();
+    test_local_calls();
     moth_map_fini(&arr, &A);
     moth_map_fini(&pcpu, &A);
     printf("%d checks, %d failed\n", checks, fails);

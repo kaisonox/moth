@@ -148,7 +148,8 @@ Freestanding C99. GPL-2.0.
 | | |
 |---|---|
 | runs | RFC 9669 base32, base64, divmul32, divmul64, atomic32, atomic64 |
-| refuses | backward jumps, program-local calls, the legacy packet loads, every 64-bit immediate but an integer and a map value |
+| calls | a helper by id, and a function of the program's own, forward, nested at most 8 deep, each with a frame of the 512-byte stack |
+| refuses | backward jumps and calls, the legacy packet loads, every 64-bit immediate but an integer and a map value |
 | maps | array, per-CPU array |
 | compiles | `s64` `u64` `bool` `handle`, `let`, `if`/`else`, arithmetic, comparison, `&&` `||`, `u8`…`s64()`, `global` with `=` and `+=` `-=` `\|=` `&=` `^=` (a function may not both read one and set it with `=`), `swap(g, v)` and `cas(g, old, new)`, `percpu` with `+=` `-=` in a function and read summed at top level, a state cut into spaces, where a later chunk in one sees its names and a name declared again keeps its value, a call to a host function, `else` on one that can fail (a value, `return`, or a block that leaves, with `err`), `let a: w[N]` of any width, indexed with `a[i]` and written with `a[i] = e` and `+=` and the rest, a `u8[N]` of it passed to one and tested with `b == "…"` and `starts(b, "…")`, a function literal passed to one, `fn(e) { … }` or `fn(e) => …`, the fields of its parameter, `fn` with a name at top level, its parameters and result typed, called at top level or inside a function the host runs with its body compiled at the call, `for i in a..b max N` and `while e max N` unrolled, with `break`, `continue` and an `else` the bound falls into, `return`, a chunk that is one expression |
 | refuses | the rest of the language, at its line and column |

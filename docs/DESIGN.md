@@ -11,6 +11,7 @@
 | **context** | what `r1` points at on entry. Read-only |
 | **map** | memory a program shares with its embedder and with other runs |
 | **helper** | a function of the embedder's, called by id |
+| **function** | a part of the program a call of its own enters, `CALL` with `src_reg` 1, and which `EXIT` returns from (§4a). The first instruction starts the first |
 | **cost** | the steps on the longest path, a helper counted at its declared cost |
 | **fault** | how a run ends when it does not reach `EXIT` |
 
@@ -21,8 +22,10 @@
 | every opcode is one it implements | refuses any other, and any field the instruction does not use that is not 0 |
 | no register past `r10`, and `r10` is never written | refuses it |
 | every jump lands on an instruction | refuses a target outside the program or on the second slot of a 64-bit immediate |
-| it ends | refuses a jump that does not go forward, and an instruction after which control would leave the program |
-| every `CALL` names a helper | resolves the id into an index in its own copy, or refuses |
+| it ends | refuses a jump or a call that does not go forward, and an instruction after which control would leave its function |
+| every `CALL` names a helper or enters a function | resolves a helper's id into an index in its own copy; a call of its own goes forward to an instruction, which starts a function; else refuses |
+| a jump stays in its function | refuses one that lands outside it |
+| calls nest no deeper than `MOTH_MAX_CALLS` (8), and frames fit the stack | refuses a program whose deepest way into a function passes either |
 | every map index is in the env | refuses it otherwise |
 
 So a run checks one thing: where a load or a store lands, and only where the
@@ -86,6 +89,28 @@ once, at entry.
 `LD_IMM64` with `src_reg` 6 is `map_val(map_by_idx(imm)) + next_imm`, on this
 CPU's copy. No other way to name a map exists.
 
+## 4a. Functions
+
+RFC 9669's call of a program's own: `CALL` with `src_reg` 1 enters the
+instruction at `pc + 1 + imm`, which starts a function; the function runs to
+where the next starts. `EXIT` inside one returns to the instruction after the
+call; in the first it ends the run.
+
+| | |
+|---|---|
+| a call | goes forward, as a jump does: a function calls only ones after it, so nothing calls itself, however far round, and the program is still walked once, from the end back |
+| arguments and answer | `r1` to `r5` in, `r0` out. The callee may change `r0` to `r5`; the load assumes it does |
+| kept | `r6` to `r9`, and `r10`, are the caller's again after the call: a run keeps them, with where to return, in a fixed array of `MOTH_MAX_CALLS` entries, and allocates nothing |
+| a frame | the deepest constant offset from `r10` a function makes, rounded up to 8. The callee's `r10` is the caller's less the caller's frame, so frames on a way in do not overlap. A pointer into a caller's frame, passed in a register, reaches it |
+| the stack | still 512 bytes, zeroed once at the run's start and not at each call: a function reads its frame as the last call left it, so it writes before it reads |
+| refused | a call backward or past the end, one onto the second slot of a 64-bit immediate, a jump out of its function, control running off a function's end, calls nested past `MOTH_MAX_CALLS`, and a called function whose frame passes the stack's bottom on the deepest way into it |
+
+An address not made from `r10` by constants is checked at run time against
+the whole stack, not a frame: it cannot leave the stack, but a program can
+write a caller's frame through one, as it can through a pointer it was given.
+The first function's own frame is not refused, as before: an access past the
+stack there faults when it runs.
+
 ## 5. Arithmetic
 
 RFC 9669 §4.1, as written:
@@ -117,9 +142,13 @@ A language that wants a division by zero to fault emits the test itself.
 ## 7. Cost
 
 The load walks the program from the end back. Each instruction's cost is 1,
-plus a helper's declared cost for a `CALL`, plus the larger of its successors'.
-`prog->cost` is that of the first instruction. With no backward jump it is a
-bound on the steps of any run, and a run executes no more.
+plus a helper's declared cost for a `CALL`, or the function's own cost for a
+call of the program's own, plus the larger of its successors'. A function
+comes after every call into it, so its cost is known when the walk reaches
+them. `prog->cost` is that of the first instruction. With no backward jump or
+call it is a bound on the steps of any run, and a run executes no more. Sums
+saturate at `UINT64_MAX`: a function called in a loop of calls can cost more
+than a run could ever take, and the bound stays a bound.
 
 A run counts its steps the same way, and leaves them in `x->steps` however
 it ends: at `EXIT`, at a fault, or before its first instruction. So the bound
@@ -129,7 +158,8 @@ fails if `x->steps` passes `prog->cost`.
 A step is not a unit of time. `make bench` times each kind on its own; on
 one laptop an instruction on registers is about 1.5 to 2 ns, and so is a load
 or store the load proved, to the stack, the context or any map; one it did
-not prove about 3, and an atomic about 3 to 4.
+not prove about 3, an atomic about 3 to 4, and a call of the program's own
+about 2, with 2 more for the `EXIT` back.
 
 ## 8. Invariants
 
@@ -143,3 +173,4 @@ not prove about 3, and an atomic about 3 to 4.
 | 6 | No FPSIMD register and no `x18` in the aarch64 object | the build flags; and `llvm-objdump` of `make cross`, by hand |
 | 7 | A run takes no more steps than `prog->cost` | `x->steps`, on every run of `make test`, `make fuzz` and `make fuzz-lang` |
 | 8 | An access the load proved lands inside its region | `make test`; `make fuzz` under ASan, which sees the unchecked access, and which fails a proved access that faults |
+| 9 | A call returns to the instruction after it, with `r6` to `r10` as they were | `make test`; `make fuzz`, seeded with calls (`fuzz/seed-vm`) |

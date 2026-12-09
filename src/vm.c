@@ -90,6 +90,13 @@ int moth_run(moth_exec *x, uint64_t *ret)
     const moth_insn *in;
     uint64_t r[11];
     uint8_t stack[MOTH_STACK] __attribute__((aligned(16)));
+    /* a call to the program's own function: what it keeps for the caller */
+    struct {
+        uint64_t saved[4];      /* r6 to r9 */
+        uint32_t ret;
+        uint32_t frame;         /* the caller's, which the callee's r10 is below */
+    } calls[MOTH_MAX_CALLS];
+    uint32_t depth = 0;
     uint64_t steps = 0;
     uint32_t pc = 0, i;
     void *m;
@@ -283,7 +290,20 @@ int moth_run(moth_exec *x, uint64_t *ret)
         JMP32(ISA_JSLT, (int32_t)D < (int32_t)S)
         JMP32(ISA_JSLE, (int32_t)D <= (int32_t)S)
         case ISA_JMP | ISA_K | ISA_CALL: {
-            const moth_helper *h = &env->helpers[in->imm];
+            const moth_helper *h;
+
+            if (ISA_SRCREG(in) == ISA_PSEUDO_CALL) {    /* the load bounded the depth */
+                if (depth == MOTH_MAX_CALLS)
+                    VM_FAULT(MOTH_FAULT_INSN, in->op);
+                __builtin_memcpy(calls[depth].saved, &r[6], sizeof(calls[depth].saved));
+                calls[depth].ret = pc + 1;
+                calls[depth].frame = (uint16_t)in->off;
+                depth++;
+                r[10] -= (uint16_t)in->off;
+                pc = (uint32_t)in->imm;
+                continue;
+            }
+            h = &env->helpers[in->imm];
 
             steps += h->cost;
             r[0] = h->fn(x, r[1], r[2], r[3], r[4], r[5]);
@@ -295,6 +315,13 @@ int moth_run(moth_exec *x, uint64_t *ret)
             break;
         }
         case ISA_JMP | ISA_K | ISA_EXIT:
+            if (depth != 0) {           /* back to the caller, r0 its answer */
+                depth--;
+                __builtin_memcpy(&r[6], calls[depth].saved, sizeof(calls[depth].saved));
+                r[10] += calls[depth].frame;
+                pc = calls[depth].ret;
+                continue;
+            }
             x->steps = steps;
             *ret = r[0];
             return 0;
