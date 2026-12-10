@@ -515,9 +515,78 @@ __attribute__((noinline)) static int gen_string_test(gen_comp *g, gen_code *c, c
     return 0;
 }
 
+/* A comparison as a jump to `l` when it is `when`: a jump of the VM, or none
+   or one always where both sides are constants. */
+__attribute__((noinline)) static int gen_compare(gen_comp *g, gen_code *c, const lang_node *n,
+                                                 int when, gen_label *l)
+{
+    static const struct { int op; uint8_t u, s, inv; } cmp[] = {
+        { T_EQ, ISA_JEQ, ISA_JEQ, T_NE }, { T_NE, ISA_JNE, ISA_JNE, T_EQ },
+        { T_LT, ISA_JLT, ISA_JSLT, T_GE }, { T_LE, ISA_JLE, ISA_JSLE, T_GT },
+        { T_GT, ISA_JGT, ISA_JSGT, T_LE }, { T_GE, ISA_JGE, ISA_JSGE, T_LT },
+    };
+    int op = n->op, i, sg;
+    gen_val a, b;
+
+    if (gen_expr(g, c, n->a, &a) != 0 || gen_expr(g, c, n->b, &b) != 0)
+        return -1;
+    if (gen_is_int(a.type) && gen_is_int(b.type)) {
+        sg = gen_arith_type(a.type, b.type) == MOTH_T_S64;
+    } else if (a.type == b.type && (op == T_EQ || op == T_NE) && a.type != MOTH_T_VOID) {
+        sg = 0;
+    } else {
+        return gen_fail_plain(g, n, "a comparison of two things that do not compare");
+    }
+    if (!when) {
+        for (i = 0; cmp[i].op != op; i++)
+            ;
+        op = cmp[i].inv;
+    }
+    if (a.is_const && b.is_const) {
+        int64_t x = a.k, y = b.k;
+        int r;
+
+        switch (op) {
+        case T_EQ: r = x == y; break;
+        case T_NE: r = x != y; break;
+        case T_LT: r = sg ? x < y : (uint64_t)x < (uint64_t)y; break;
+        case T_LE: r = sg ? x <= y : (uint64_t)x <= (uint64_t)y; break;
+        case T_GT: r = sg ? x > y : (uint64_t)x > (uint64_t)y; break;
+        default: r = sg ? x >= y : (uint64_t)x >= (uint64_t)y; break;
+        }
+        return r ? gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, l) : 0;
+    }
+    if (a.is_const) {   /* k < x is x > k */
+        gen_val t = a;
+
+        a = b;
+        b = t;
+        switch (op) {
+        case T_LT: op = T_GT; break;
+        case T_LE: op = T_GE; break;
+        case T_GT: op = T_LT; break;
+        case T_GE: op = T_LE; break;
+        default: break;
+        }
+    }
+    for (i = 0; cmp[i].op != op; i++)
+        ;
+    if (b.is_const && gen_fits32(b.k)) {
+        if (gen_jump(g, c, ISA_JMP | ISA_K | (sg ? cmp[i].s : cmp[i].u), a.reg, -1, (int32_t)b.k, l) != 0)
+            return -1;
+    } else {
+        if (gen_inreg(g, c, &b, n) != 0 ||
+            gen_jump(g, c, ISA_JMP | ISA_X | (sg ? cmp[i].s : cmp[i].u), a.reg, b.reg, 0, l) != 0)
+            return -1;
+    }
+    gen_free(c, &a);
+    gen_free(c, &b);
+    return 0;
+}
+
 int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label *l)
 {
-    gen_val a, b;
+    gen_val a;
 
     if (lang_too_deep(g->floor))
         return gen_fail_plain(g, n, "a condition " LANG_TOO_DEEP);
@@ -559,72 +628,8 @@ int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label
             return -1;
         return gen_string_test(g, c, n, bl, s, 0, when, l);
     }
-    if (n->kind == N_BINARY && gen_is_compare(n->op)) {
-        static const struct { int op; uint8_t u, s, inv; } cmp[] = {
-            { T_EQ, ISA_JEQ, ISA_JEQ, T_NE }, { T_NE, ISA_JNE, ISA_JNE, T_EQ },
-            { T_LT, ISA_JLT, ISA_JSLT, T_GE }, { T_LE, ISA_JLE, ISA_JSLE, T_GT },
-            { T_GT, ISA_JGT, ISA_JSGT, T_LE }, { T_GE, ISA_JGE, ISA_JSGE, T_LT },
-        };
-        int op = n->op, i, sg, swapped = 0;
-
-        if (gen_expr(g, c, n->a, &a) != 0 || gen_expr(g, c, n->b, &b) != 0)
-            return -1;
-        if (gen_is_int(a.type) && gen_is_int(b.type)) {
-            sg = gen_arith_type(a.type, b.type) == MOTH_T_S64;
-        } else if (a.type == b.type && (op == T_EQ || op == T_NE) && a.type != MOTH_T_VOID) {
-            sg = 0;
-        } else {
-            return gen_fail_plain(g, n, "a comparison of two things that do not compare");
-        }
-        if (!when) {
-            for (i = 0; cmp[i].op != op; i++)
-                ;
-            op = cmp[i].inv;
-        }
-        if (a.is_const && b.is_const) {
-            int64_t x = a.k, y = b.k;
-            int r;
-
-            switch (op) {
-            case T_EQ: r = x == y; break;
-            case T_NE: r = x != y; break;
-            case T_LT: r = sg ? x < y : (uint64_t)x < (uint64_t)y; break;
-            case T_LE: r = sg ? x <= y : (uint64_t)x <= (uint64_t)y; break;
-            case T_GT: r = sg ? x > y : (uint64_t)x > (uint64_t)y; break;
-            default: r = sg ? x >= y : (uint64_t)x >= (uint64_t)y; break;
-            }
-            return r ? gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, l) : 0;
-        }
-        if (a.is_const) {   /* k < x is x > k */
-            gen_val t = a;
-
-            a = b;
-            b = t;
-            swapped = 1;
-        }
-        if (swapped) {
-            switch (op) {
-            case T_LT: op = T_GT; break;
-            case T_LE: op = T_GE; break;
-            case T_GT: op = T_LT; break;
-            case T_GE: op = T_LE; break;
-            default: break;
-            }
-        }
-        for (i = 0; cmp[i].op != op; i++)
-            ;
-        if (b.is_const && gen_fits32(b.k)) {
-            if (gen_jump(g, c, ISA_JMP | ISA_K | (sg ? cmp[i].s : cmp[i].u), a.reg, -1, (int32_t)b.k, l) != 0)
-                return -1;
-        } else {
-            if (gen_inreg(g, c, &b, n) != 0 ||
-                gen_jump(g, c, ISA_JMP | ISA_X | (sg ? cmp[i].s : cmp[i].u), a.reg, b.reg, 0, l) != 0)
-                return -1;
-        }
-        gen_free(c, &a);
-        gen_free(c, &b);
-        return 0;
-    }
+    if (n->kind == N_BINARY && gen_is_compare(n->op))
+        return gen_compare(g, c, n, when, l);
     if (gen_expr(g, c, n, &a) != 0)
         return -1;
     if (a.type != MOTH_T_BOOL)
