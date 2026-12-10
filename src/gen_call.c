@@ -324,6 +324,77 @@ static int gen_body_inline(gen_comp *g, gen_code *c, const lang_node *lit)
     return 0;
 }
 
+/* What code compiled in place of a call sees of the code around it: its
+   lets, its context, where return, break and continue go, and what its
+   returns answer. */
+typedef struct gen_scope {
+    gen_local *locals;
+    const char *cname, *hidden;
+    uint32_t cnlen, hiddenlen;
+    gen_label *exit, *brk, *cont;
+    uint8_t answer, returns_void;
+} gen_scope;
+
+/* `s` into `c`, and what `c` had into `s`: a body's scope in, and the
+   caller's back, with the body's as it ended left in `s`. */
+static void gen_scope_swap(gen_code *c, gen_scope *s)
+{
+    gen_scope t = { c->locals, c->cname, c->hidden, c->cnlen, c->hiddenlen,
+                    c->exit, c->brk, c->cont, c->answer, c->returns_void };
+
+    c->locals = s->locals;
+    c->cname = s->cname;
+    c->hidden = s->hidden;
+    c->cnlen = s->cnlen;
+    c->hiddenlen = s->hiddenlen;
+    c->exit = s->exit;
+    c->brk = s->brk;
+    c->cont = s->cont;
+    c->answer = s->answer;
+    c->returns_void = s->returns_void;
+    *s = t;
+}
+
+/* The arguments of a call `n` to `lit`, read where the call is, each into a
+   slot of its own, and `lit`'s parameters as lets in those slots. */
+static int gen_inline_args(gen_comp *g, gen_code *c, const lang_node *n, const lang_node *lit,
+                           gen_local **params)
+{
+    const lang_node *p, *arg;
+    gen_local *l;
+    gen_val av;
+    int slot[GEN_MAX_PARAMS], np = 0, i;
+
+    for (p = lit->a; p != 0; p = p->next)
+        np++;
+    for (arg = n->b, i = 0; arg != 0; arg = arg->next)
+        i++;
+    if (i != np)
+        return gen_fail_start(g, n->a, "the wrong number of arguments");
+    for (arg = n->b, p = lit->a, i = 0; arg != 0; arg = arg->next, p = p->next, i++) {
+        if (gen_expr(g, c, arg, &av) != 0)
+            return -1;
+        if (av.type == MOTH_T_VOID || !gen_compatible(p->type, av.type))
+            return gen_fail_start(g, arg, "an argument of another type than the parameter");
+        if ((slot[i] = gen_slot(g, c, arg)) == 0 || gen_inreg(g, c, &av, arg) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, av.reg, slot[i], 0)) != 0)
+            return -1;
+        gen_free(c, &av);
+    }
+    *params = 0;
+    for (p = lit->a, i = 0; p != 0; p = p->next, i++) {
+        if ((l = lang_new(g->ar, sizeof(*l))) == 0)
+            return lang_fail(g->e, n->line, n->col, "the chunk is past the compile arena", 0, 0);
+        l->name = p->name;
+        l->nlen = p->nlen;
+        l->type = p->type;
+        l->slot = slot[i];
+        l->next = *params;
+        *params = l;
+    }
+    return 0;
+}
+
 /* A call to one of the chunk's own functions: its body, compiled here. The
    arguments land in slots of their own, and the body sees those and nothing
    else of the caller's, so a name it does not declare is a global, a percpu
@@ -335,49 +406,19 @@ static int gen_body_inline(gen_comp *g, gen_code *c, const lang_node *lit)
 __attribute__((noinline)) static int gen_inline(gen_comp *g, gen_code *c, const lang_node *n,
                                                 gen_fn *f, gen_val *v)
 {
-    const lang_node *lit = f->node, *p, *arg;
-    gen_local *params = 0, *l, *scope = c->locals;
-    gen_label *exit = c->exit, *brk = c->brk, *cont = c->cont, *done;
-    const char *cname = c->cname;
-    uint32_t cnlen = c->cnlen, frame = c->frame;
-    const char *hidden = c->hidden;
-    uint32_t hiddenlen = c->hiddenlen;
-    uint8_t answer = c->answer, voids = c->returns_void, result;
-    gen_val av;
-    int slot[GEN_MAX_PARAMS], np = 0, i, s0 = 0, t, rc;
+    const lang_node *lit = f->node;
+    gen_local *params;
+    gen_label *done;
+    gen_scope in;
+    uint32_t frame = c->frame;
+    int s0 = 0, t, rc;
 
     if (f->inlining)
         return gen_fail_start(g, n->a, "a call to a function the call is inside: a cycle");
     if (g->inlining == GEN_MAX_INLINE)
         return gen_fail_start(g, n->a, "calls inside calls past what a chunk holds");
-    for (p = lit->a; p != 0; p = p->next)
-        np++;
-    for (arg = n->b, i = 0; arg != 0; arg = arg->next)
-        i++;
-    if (i != np)
-        return gen_fail_start(g, n->a, "the wrong number of arguments");
-
-    /* the arguments, read where the call is, each into a slot of its own */
-    for (arg = n->b, p = lit->a, i = 0; arg != 0; arg = arg->next, p = p->next, i++) {
-        if (gen_expr(g, c, arg, &av) != 0)
-            return -1;
-        if (av.type == MOTH_T_VOID || !gen_compatible(p->type, av.type))
-            return gen_fail_start(g, arg, "an argument of another type than the parameter");
-        if ((slot[i] = gen_slot(g, c, arg)) == 0 || gen_inreg(g, c, &av, arg) != 0 ||
-            gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, av.reg, slot[i], 0)) != 0)
-            return -1;
-        gen_free(c, &av);
-    }
-    for (p = lit->a, i = 0; p != 0; p = p->next, i++) {
-        if ((l = lang_new(g->ar, sizeof(*l))) == 0)
-            return lang_fail(g->e, n->line, n->col, "the chunk is past the compile arena", 0, 0);
-        l->name = p->name;
-        l->nlen = p->nlen;
-        l->type = p->type;
-        l->slot = slot[i];
-        l->next = params;
-        params = l;
-    }
+    if (gen_inline_args(g, c, n, lit, &params) != 0)
+        return -1;
     /* r0 is where the body leaves its answer: what the caller holds there waits */
     if ((c->busy & 1u) &&
         ((s0 = gen_slot(g, c, n)) == 0 ||
@@ -386,39 +427,30 @@ __attribute__((noinline)) static int gen_inline(gen_comp *g, gen_code *c, const 
     if ((done = gen_label_new(g)) == 0)
         return -1;
 
-    c->locals = params;
-    c->cname = 0;                       /* nor the context of a function around it */
-    c->cnlen = 0;
-    c->hidden = cname;
-    c->hiddenlen = cnlen;
-    c->exit = done;
-    c->brk = 0;                         /* a loop around the call is not its own */
-    c->cont = 0;
-    c->answer = lit->type;
-    c->returns_void = 0;
+    in.locals = params;
+    in.cname = 0;                       /* nor the context of a function around it */
+    in.cnlen = 0;
+    in.hidden = c->cname;
+    in.hiddenlen = c->cnlen;
+    in.exit = done;
+    in.brk = 0;                         /* a loop around the call is not its own */
+    in.cont = 0;
+    in.answer = lit->type;
+    in.returns_void = 0;
+    gen_scope_swap(c, &in);
     f->inlining = 1;
     g->inlining++;
     rc = gen_body_inline(g, c, lit);
     g->inlining--;
     f->inlining = 0;
-    result = c->answer;                 /* declared, or what its returns answered */
-    c->locals = scope;
-    c->cname = cname;
-    c->cnlen = cnlen;
-    c->hidden = hidden;
-    c->hiddenlen = hiddenlen;
-    c->exit = exit;
-    c->brk = brk;
-    c->cont = cont;
-    c->answer = answer;
-    c->returns_void = voids;
+    gen_scope_swap(c, &in);
     if (rc != 0)
         return -1;
 
     v->is_const = 0;
-    v->type = result;
+    v->type = in.answer;                /* declared, or what its returns answered */
     v->reg = GEN_NOREG;
-    if (result != MOTH_T_VOID) {
+    if (v->type != MOTH_T_VOID) {
         if ((t = gen_reg(g, c, n)) < 0 ||
             (t != 0 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, t, 0, 0, 0)) != 0))
             return -1;
