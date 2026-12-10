@@ -121,13 +121,12 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
 }
 
 /* Folds two constants the way the instructions would compute them; 1 when
-   it did. Division by a constant 0 is refused here rather than at run time. */
-__attribute__((noinline)) static int gen_fold(gen_comp *g, const lang_node *n, gen_val *a, const gen_val *b, int *err)
+   it did. A divisor of 0 never comes here: gen_arith decides what it does. */
+__attribute__((noinline)) static int gen_fold(const lang_node *n, gen_val *a, const gen_val *b)
 {
     uint64_t x = (uint64_t)a->k, y = (uint64_t)b->k, r;
     int sg = a->type == MOTH_T_S64;
 
-    *err = 0;
     switch (n->op) {
     case T_PLUS: r = x + y; break;
     case T_MINUS: r = x - y; break;
@@ -139,10 +138,6 @@ __attribute__((noinline)) static int gen_fold(gen_comp *g, const lang_node *n, g
     case T_SHR: r = sg ? (uint64_t)(a->k >> (y & 63)) : x >> (y & 63); break;
     case T_SLASH:
     case T_PERCENT:
-        if (y == 0) {
-            *err = gen_fail_plain(g, n, "a division by a constant 0");
-            return 1;
-        }
         if (sg && (int64_t)y == -1)
             r = n->op == T_SLASH ? (uint64_t)0 - x : 0;
         else if (sg)
@@ -276,7 +271,7 @@ static int gen_arith(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 {
     gen_val b;
     uint8_t code;
-    int sg, err;
+    int sg;
 
     if (gen_expr(g, c, n->a, v) != 0)
         return -1;
@@ -297,10 +292,8 @@ static int gen_arith(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
         v->k = 0;                       /* what no run reaches */
         return gen_fault_now(g, c, MOTH_LANG_DIV0);
     }
-    if (v->is_const && b.is_const) {
-        if (gen_fold(g, n, v, &b, &err))
-            return err;
-    }
+    if (v->is_const && b.is_const && gen_fold(n, v, &b))
+        return 0;
     code = gen_alu_code(n->op);
     if (n->op == T_SHR && sg)
         code = ISA_ARSH;
