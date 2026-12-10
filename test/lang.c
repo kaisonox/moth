@@ -246,6 +246,33 @@ static void refuse_at(const char *src, uint32_t line, uint32_t col, const char *
 
 #define REFUSE(src, line, col, what) refuse_at((src), (line), (col), (what), __LINE__)
 
+/* It compiles, and its top level ends with the language's fault `want`. */
+static void fault_at(const char *src, moth_lang_fault want, int at)
+{
+    moth_lang_error e;
+    moth_chunk *c = compile(src, &e);
+    moth_exec x;
+    uint64_t r;
+    int rc;
+
+    checks++;
+    if (c == 0) {
+        fails++;
+        printf("%s:%d: refused at %u:%u \"%s\", but should have compiled\n", __FILE__, at,
+               e.line, e.col, e.what ? e.what : "(none)");
+        return;
+    }
+    rc = moth_chunk_run(c, &x, 0, &r);
+    if (rc >= 0 || moth_lang_fault_of(&x) != want) {
+        fails++;
+        printf("%s:%d: ran to %d with fault %d, not fault %d\n", __FILE__, at, rc,
+               (int)moth_lang_fault_of(&x), (int)want);
+    }
+    release(c);
+}
+
+#define FAULTS(src, want) fault_at((src), (want), __LINE__)
+
 static int run_fn(const moth_chunk *c, uint32_t idx, const trec *ctx, uint32_t cpu, uint64_t *r)
 {
     moth_exec x;
@@ -361,6 +388,18 @@ static void test_fold(void)
 
     REFUSE("return 1 / 0", 1, 10, "a constant 0");
     REFUSE("return 1 % (2 - 2)", 1, 10, "a constant 0");
+    REFUSE("let t = 0\nfor i in 0..2 max 2 { t += i / 0 }", 2, 30, "a constant 0");
+
+    /* a divisor that is 0 only in a copy of an unrolled loop is what it is
+       where the VM repeats the loop: a test steps over it, and a copy that
+       reaches it faults */
+    EVAL("let t = 0\nfor i in 0..4 max 4 { if i != 0 { t += 100 / i } }\nreturn t", 100 + 50 + 33);
+    EVAL("let t = 0\nfor i in 0..4 max 4 { if i != 0 { t += 100 % i } }\nreturn t", 0 + 0 + 1);
+    EVAL("global g: u64\ng = 7\nlet t = 0\nfor i in 0..3 max 3 { if i > 0 { t += g / i } }\nreturn t", 7 + 3);
+    FAULTS("let t = 0\nfor i in 0..4 max 4 { t += 100 / i }\nreturn t", MOTH_LANG_DIV0);
+    FAULTS("let t = 0\nfor i in 0..4 max 4 { t += 100 % (i * 2) }\nreturn t", MOTH_LANG_DIV0);
+    FAULTS("global g: u64\ng = 7\nlet t = 0\nfor i in 0..4 max 4 { t += g / i }\nreturn t", MOTH_LANG_DIV0);
+    FAULTS("let t = 0\nfor i in 0..4 max 300 { t += 100 / i }\nreturn t", MOTH_LANG_DIV0);
 }
 
 /* A host that allows more instructions than the default gets a program the
@@ -728,6 +767,25 @@ static void test_index(void)
     REFUSE("let a: u64[4]\nreturn a[4]", 2, 9, "outside the array");
     REFUSE("let a: u64[4]\na[9] = 1", 2, 2, "outside the array");
     REFUSE("let a: u64[4]\nreturn a[0 - 1]", 2, 9, "outside the array");
+    REFUSE("let a: u64[4]\nfor i in 0..2 max 2 { a[4] = i }", 2, 24, "outside the array");
+
+    /* but an index that is a constant only in a copy of an unrolled loop is
+       what it is where the VM repeats the loop: a test steps over it, and a
+       copy that reaches it faults */
+    EVAL("global n: u64\nn = 3\nlet a: u64[4]\n"
+         "for i in 0..n max 8 { if i < 4 { a[i] = 1 } }\nreturn a[0] + a[2]", 2);
+    EVAL("global n: u64\nn = 9\nlet a: u64[4]\n"
+         "for i in 0..n max 8 { if i >= 4 { break }\na[i] = i }\nreturn a[3]", 3);
+    EVAL("let a: u64[4]\nfor i in 0..8 max 8 { if i < 4 { a[i] = i } }\nreturn a[3]", 3);
+    EVAL("let a: u64[4]\nfor i in 0..8 max 8 { if i < 4 { a[i * 2 - i] = i } }\nreturn a[3]", 3);
+    EVAL("let a: u64[4]\nlet s = 0\nfor i in 0..8 max 8 { if i < 4 { s += a[i] } }\nreturn s", 0);
+    EVAL("global n: u64\nn = 4\nlet a: u64[4]\nfor i in 0..n max 8 { a[i] = 1 }\nreturn a[3]", 1);
+    FAULTS("global n: u64\nn = 9\nlet a: u64[4]\nfor i in 0..n max 8 { a[i] = 1 }\nreturn 0",
+           MOTH_LANG_RANGE);
+    FAULTS("global n: u64\nn = 9\nlet a: u64[4]\nfor i in 0..n max 300 { a[i] = 1 }\nreturn 0",
+           MOTH_LANG_RANGE);
+    FAULTS("let a: u64[4]\nfor i in 0..8 max 8 { a[i] = 1 }\nreturn 0", MOTH_LANG_RANGE);
+    FAULTS("let a: u64[4]\nfor i in 0..8 max 8 { return a[i + 4] }\nreturn 0", MOTH_LANG_RANGE);
     /* what is indexed, and with what */
     REFUSE("let x = 1\nreturn x[0]", 2, 9, "an array of a let is indexed");
     REFUSE("global g: u64\nreturn g[0]", 2, 9, "an array of a let is indexed");

@@ -17,6 +17,8 @@ typedef struct gen_val {
     int reg;
     uint8_t type;
     uint8_t is_const;
+    uint8_t copy;           /* a constant only in this copy of an unrolled loop, which knows
+                               the loop's name: where the VM repeats the loop it is a value */
     int64_t k;
 } gen_val;
 
@@ -1089,6 +1091,7 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
             return gen_fail(g, n, "an array is indexed, compared with a string, or passed to a host function");
         if (l->konst) {
             v->is_const = 1;
+            v->copy = 1;
             v->k = l->k;
             v->type = l->type;
             v->reg = GEN_NOREG;
@@ -1203,10 +1206,23 @@ static uint8_t gen_elem_load(const gen_local *l)
     return (uint8_t)(ISA_LDX | (l->esign && l->elem < 8 ? ISA_MEMSX : ISA_MEM) | gen_size_of(l->elem));
 }
 
+/* Ends the run here with `code`, whatever the registers hold. The load does
+   not know the helper never returns, so what follows is code it walks and
+   counts, and no run reaches. */
+static int gen_fault_now(gen_comp *g, gen_code *c, int32_t code)
+{
+    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 1, 0, 0, code)) != 0)
+        return -1;
+    return gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, 0, 0, LANG_H_FAULT));
+}
+
 /* Where `a[i]` is: `*reg` a register holding its address, or -1 and `*off`
    an offset off the frame when the index is a constant. An index that is not
    ends the run with MOTH_LANG_RANGE when it is past the last element; it is
-   read as unsigned, so a negative one is past it too. */
+   read as unsigned, so a negative one is past it too. A constant one past it
+   is refused, unless it is a constant only in this copy of an unrolled loop:
+   that copy ends the run where it runs, as the loop the VM repeats would,
+   and one a test steps over does nothing. */
 __attribute__((noinline)) static int gen_index_at(gen_comp *g, gen_code *c, const lang_node *n,
                                                   const gen_local **out, int *reg, int *off)
 {
@@ -1224,17 +1240,20 @@ __attribute__((noinline)) static int gen_index_at(gen_comp *g, gen_code *c, cons
     if (!gen_is_int(iv.type))
         return gen_fail_plain(g, n, "an index is an integer");
     if (iv.is_const) {
-        if (iv.k < 0 || (uint64_t)iv.k >= l->count)
-            return gen_fail_plain(g, n, "an index outside the array");
         *reg = -1;
-        *off = l->slot + (int)(iv.k * (int64_t)l->elem);
-        return 0;
+        if ((uint64_t)iv.k < l->count) {
+            *off = l->slot + (int)(iv.k * (int64_t)l->elem);
+            return 0;
+        }
+        if (!iv.copy)
+            return gen_fail_plain(g, n, "an index outside the array");
+        *off = l->slot;                 /* the element no run reaches: the first */
+        return gen_fault_now(g, c, MOTH_LANG_RANGE);
     }
     if (gen_inreg(g, c, &iv, n) != 0)
         return -1;
     if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_K | ISA_JLT, iv.reg, 0, 2, (int32_t)l->count)) != 0 ||
-        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 1, 0, 0, MOTH_LANG_RANGE)) != 0 ||
-        gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, 0, 0, LANG_H_FAULT)) != 0)
+        gen_fault_now(g, c, MOTH_LANG_RANGE) != 0)
         return -1;
     /* r10 and the slot first: the load sees where the array is, and counts
        it in the frame a call of the program's own goes below */
@@ -1276,10 +1295,9 @@ __attribute__((noinline)) static int gen_index(gen_comp *g, gen_code *c, const l
 /* A divisor that is 0 ends the run with MOTH_LANG_DIV0. */
 static int gen_div_check(gen_comp *g, gen_code *c, int reg)
 {
-    if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_K | ISA_JNE, reg, 0, 2, 0)) != 0 ||
-        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 1, 0, 0, MOTH_LANG_DIV0)) != 0)
+    if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_K | ISA_JNE, reg, 0, 2, 0)) != 0)
         return -1;
-    return gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, 0, 0, LANG_H_FAULT));
+    return gen_fault_now(g, c, MOTH_LANG_DIV0);
 }
 
 static int gen_arith(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
@@ -1296,6 +1314,17 @@ static int gen_arith(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
         return gen_fail_plain(g, n, "arithmetic on something not an integer");
     v->type = (n->op == T_SHL || n->op == T_SHR) ? v->type : gen_arith_type(v->type, b.type);
     sg = v->type == MOTH_T_S64;
+    v->copy |= b.copy;
+    /* a divisor of 0 that only this copy of an unrolled loop knows ends the
+       run where it runs, as the loop the VM repeats would; any other is refused */
+    if ((n->op == T_SLASH || n->op == T_PERCENT) && b.is_const && b.k == 0) {
+        if (!b.copy)
+            return gen_fail_plain(g, n, "a division by a constant 0");
+        gen_free(c, v);
+        v->is_const = 1;
+        v->k = 0;                       /* what no run reaches */
+        return gen_fault_now(g, c, MOTH_LANG_DIV0);
+    }
     if (v->is_const && b.is_const) {
         if (gen_fold(g, n, v, &b, &err))
             return err;
@@ -1303,8 +1332,6 @@ static int gen_arith(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     code = gen_alu_code(n->op);
     if (n->op == T_SHR && sg)
         code = ISA_ARSH;
-    if ((n->op == T_SLASH || n->op == T_PERCENT) && b.is_const && b.k == 0)
-        return gen_fail_plain(g, n, "a division by a constant 0");
     if (gen_inreg(g, c, v, n) != 0)
         return -1;
     if (b.is_const && gen_fits32(b.k) &&
@@ -1349,6 +1376,7 @@ static int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     g->line = n->line;
     v->reg = GEN_NOREG;
     v->is_const = 0;
+    v->copy = 0;
     switch (n->kind) {
     case N_INT:
         v->is_const = 1;
