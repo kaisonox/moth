@@ -34,7 +34,7 @@ __attribute__((noinline)) static int gen_store_global(gen_comp *g, gen_code *c, 
     if (gen_map_addr(g, c, r, sym->kind, sym->idx * 8) != 0 ||
         gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, r, v->reg, 0, 0)) != 0)
         return -1;
-    c->busy &= (uint16_t)~(1u << r);
+    gen_reg_free(c, r);
     gen_free(c, v);
     return 0;
 }
@@ -79,7 +79,8 @@ __attribute__((noinline)) static int gen_assign_percpu(gen_comp *g, gen_code *c,
     if (gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, ra, rv, 0, 0)) != 0)
         return -1;
     gen_free(c, &v);
-    c->busy &= (uint16_t)~((1u << ra) | (1u << rv));
+    gen_reg_free(c, ra);
+    gen_reg_free(c, rv);
     return 0;
 }
 
@@ -115,7 +116,7 @@ __attribute__((noinline)) static int gen_assign_index(gen_comp *g, gen_code *c, 
         return -1;
     gen_free(c, &v);
     if (reg >= 0)
-        c->busy &= (uint16_t)~(1u << reg);
+        gen_reg_free(c, reg);
     return 0;
 }
 
@@ -152,7 +153,7 @@ static int gen_assign_atomic(gen_comp *g, gen_code *c, const lang_node *n, const
     if ((r = gen_reg(g, c, n)) < 0 || gen_map_addr(g, c, r, sym->kind, sym->idx * 8) != 0 ||
         gen_emit(g, c, GEN_INSN(ISA_STX | ISA_ATOMIC | ISA_DW, r, v.reg, 0, aop)) != 0)
         return -1;
-    c->busy &= (uint16_t)~(1u << r);
+    gen_reg_free(c, r);
     gen_free(c, &v);
     return 0;
 }

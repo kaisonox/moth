@@ -25,6 +25,7 @@
 #define GEN_FP      10
 #define GEN_CTX     6       /* r1 on entry to a function the host runs, kept here */
 #define GEN_NOREG   (-1)
+#define GEN_KEPT    0x3c0u  /* r6 to r9, what a call keeps; r0 to r5 are the VM's across it */
 
 /* A value an expression has left: in a register, or a constant not yet in one. */
 typedef struct gen_val {
@@ -42,6 +43,12 @@ typedef struct gen_label {
 } gen_label;
 
 /* ---- gen.c -------------------------------------------------------------- */
+
+/* Gives back register `r`, taken by gen_reg. */
+static inline void gen_reg_free(gen_code *c, int r)
+{
+    c->busy &= (uint16_t)~(1u << r);
+}
 
 int gen_fail(gen_comp *g, const lang_node *n, const char *what);
 int gen_fail_plain(gen_comp *g, const lang_node *n, const char *what);

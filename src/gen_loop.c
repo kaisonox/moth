@@ -195,7 +195,7 @@ __attribute__((noinline)) static int gen_rolled_count(gen_comp *g, gen_code *c, 
             gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, rc, ra, 0, 0)) != 0 ||
             gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_SUB, rc, ra, 0, 0)) != 0)
             return -1;
-        c->busy &= (uint16_t)~(1u << ra);
+        gen_reg_free(c, ra);
         if (n->c != 0 && ((*kslot = gen_slot(g, c, n)) == 0 ||
                           gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, rc, *kslot, 0)) != 0))
             return -1;
@@ -207,7 +207,7 @@ __attribute__((noinline)) static int gen_rolled_count(gen_comp *g, gen_code *c, 
        holds there is not read after it: nothing waits */
     if (rc != 1 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, 1, rc, 0, 0)) != 0)
         return -1;
-    c->busy &= (uint16_t)~(1u << rc);
+    gen_reg_free(c, rc);
     return 0;
 }
 
@@ -228,11 +228,11 @@ static int gen_rolled_name(gen_comp *g, gen_code *c, const lang_node *n, gen_ran
                gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_ADD, r, ra, 0, 0)) != 0) {
         return -1;
     } else {
-        c->busy &= (uint16_t)~(1u << ra);
+        gen_reg_free(c, ra);
     }
     if (gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, r, islot, 0)) != 0)
         return -1;
-    c->busy &= (uint16_t)~(1u << r);
+    gen_reg_free(c, r);
     rg->var.konst = 0;
     rg->var.slot = islot;
     return 0;
@@ -254,7 +254,7 @@ static int gen_rolled_body(gen_comp *g, gen_code *c, const lang_node *n, gen_ran
     c->n = 0;
     c->cap = 0;
     c->self = o;
-    c->busy = around.busy & 0x3c0u;
+    c->busy = around.busy & GEN_KEPT;
     c->exit = rl;
     c->brk = bl;
     c->cont = nxt;
@@ -393,9 +393,9 @@ static int gen_copy_test(gen_comp *g, gen_code *c, const lang_node *n, const gen
                    gen_jump(g, c, ISA_JMP | ISA_X | le, r, rk, 0, out) != 0) {
             return -1;
         }
-        c->busy &= (uint16_t)~(1u << r);
+        gen_reg_free(c, r);
         if (rk >= 0)
-            c->busy &= (uint16_t)~(1u << rk);
+            gen_reg_free(c, rk);
         return 0;
     } else {
         int rl;
@@ -406,7 +406,8 @@ static int gen_copy_test(gen_comp *g, gen_code *c, const lang_node *n, const gen
             gen_jump(g, c, ISA_JMP | ISA_X |
                      (rg->var.type == MOTH_T_S64 ? ISA_JSGE : ISA_JGE), r, rl, 0, out) != 0)
             return -1;
-        c->busy &= (uint16_t)~((1u << r) | (1u << rl));
+        gen_reg_free(c, r);
+        gen_reg_free(c, rl);
         return 0;
     }
 }
@@ -453,7 +454,7 @@ static int gen_loop_unrolled(gen_comp *g, gen_code *c, const lang_node *n, gen_r
                 gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_ADD, r, 0, 0, 1)) != 0 ||
                 gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, r, rg->ivar, 0)) != 0)
                 return -1;
-            c->busy &= (uint16_t)~(1u << r);
+            gen_reg_free(c, r);
         }
         /* what one copy costs, and so what the rest of them would */
         if (i == 0) {

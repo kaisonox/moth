@@ -116,7 +116,7 @@ int gen_reg(gen_comp *g, gen_code *c, const lang_node *at)
 void gen_free(gen_code *c, gen_val *v)
 {
     if (!v->is_const && v->reg >= 0)
-        c->busy &= (uint16_t)~(1u << v->reg);
+        gen_reg_free(c, v->reg);
     v->reg = GEN_NOREG;
 }
 

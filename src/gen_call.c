@@ -107,7 +107,7 @@ __attribute__((noinline)) static int gen_swap(gen_comp *g, gen_code *c, const la
         gen_map_addr(g, c, ra, sym->kind, sym->idx * 8) != 0 ||
         gen_emit(g, c, GEN_INSN(ISA_STX | ISA_ATOMIC | ISA_DW, ra, v->reg, 0, ISA_XCHG)) != 0)
         return -1;
-    c->busy &= (uint16_t)~(1u << ra);
+    gen_reg_free(c, ra);
     v->type = sym->type;
     return 0;
 }
@@ -160,7 +160,9 @@ __attribute__((noinline)) static int gen_cas(gen_comp *g, gen_code *c, const lan
         gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_X | ISA_JEQ, 0, o.reg, 1, 0)) != 0 ||
         gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, nw.reg, 0, 0, 0)) != 0)
         return -1;
-    c->busy &= (uint16_t)~((1u << ra) | (1u << o.reg) | 1u);
+    gen_reg_free(c, ra);
+    gen_reg_free(c, o.reg);
+    gen_reg_free(c, 0);
     if (s0 != 0) {
         if (gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, 0, GEN_FP, s0, 0)) != 0)
             return -1;
@@ -250,7 +252,7 @@ __attribute__((noinline)) static int gen_fallible(gen_comp *g, gen_code *c, cons
         gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, r, GEN_FP, slot, 0)) != 0 ||
         gen_jump(g, c, ISA_JMP | ISA_K | ISA_JEQ, r, -1, 0, ok) != 0)
         return -1;
-    c->busy &= (uint16_t)~(1u << r);
+    gen_reg_free(c, r);
     if (alt->kind == N_RETURN || alt->kind == N_BREAK || alt->kind == N_CONTINUE) {
         if (gen_stmt(g, c, alt) != 0)
             return -1;

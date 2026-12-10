@@ -527,7 +527,8 @@ __attribute__((noinline)) static int gen_string_test(gen_comp *g, gen_code *c, c
             gen_jump(g, c, ISA_JMP | ISA_X | ISA_JNE, rv, rk, 0, miss) != 0)
             return -1;
     }
-    c->busy &= (uint16_t)~((1u << rv) | (1u << rk));
+    gen_reg_free(c, rv);
+    gen_reg_free(c, rk);
     if (!when)
         return 0;
     if (gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, l) != 0)
