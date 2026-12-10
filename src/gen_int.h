@@ -3,6 +3,7 @@
 
      gen.c       errors, the instruction buffer and its labels, registers
                  and the frame, names, types; and the programs, linked
+     gen_expr.c  expressions, and conditions as jumps
      gen_call.c  calls: to the host, fallible ones, swap and cas, and to the
                  chunk's own functions, inlined or compiled for a program
      gen_stmt.c  statements: assignments, lets, declarations, return, blocks
@@ -68,10 +69,17 @@ const moth_const *gen_const_find(gen_comp *g, const char *s, uint32_t n);
 int gen_is_ctx(const gen_code *c, const lang_node *n);
 const moth_libfn *gen_libfn_find(gen_comp *g, const lang_node *callee);
 int gen_conv(const lang_node *callee, int *is_signed);
+int gen_is_hidden(const gen_code *c, const lang_node *n);
 uint32_t gen_array_width(uint8_t t);
 int gen_is_int(uint8_t t);
 int gen_compatible(uint8_t to, uint8_t from);
 uint8_t gen_arith_type(uint8_t a, uint8_t b);
+int gen_body(gen_comp *g, gen_code *c, const lang_node *body, int arrow);
+int gen_compile_fn(gen_comp *g, gen_code *outer, const moth_ctx_type *ctx, const lang_node *lit,
+                   uint32_t *idx);
+
+/* ---- gen_expr.c --------------------------------------------------------- */
+
 int gen_touch_global(gen_comp *g, gen_code *c, const gen_sym *sym, int set, const lang_node *at);
 uint8_t gen_size_of(uint8_t elem);
 uint8_t gen_elem_load(const gen_local *l);
@@ -81,9 +89,6 @@ int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 int gen_bool_value(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label *l);
 const gen_local *gen_array_arg(gen_comp *g, gen_code *c, const lang_node *n, const char *what);
-int gen_body(gen_comp *g, gen_code *c, const lang_node *body, int arrow);
-int gen_compile_fn(gen_comp *g, gen_code *outer, const moth_ctx_type *ctx, const lang_node *lit,
-                   uint32_t *idx);
 
 /* ---- gen_call.c --------------------------------------------------------- */
 
