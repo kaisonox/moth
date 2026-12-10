@@ -2095,14 +2095,53 @@ static int gen_return(gen_comp *g, gen_code *c, const lang_node *n)
    A range whose start is a constant gives each copy its name as a constant,
    so what the body does with it folds; one that starts at a value keeps it in
    a slot and adds 1 at the end of each copy. */
-/* The nodes of `n` and what follows it, to a cap. */
-static uint32_t gen_count(const lang_node *n)
-{
-    uint32_t k = 0;
+#define GEN_COUNT_CAP   (1u << 20)
 
-    for (; n != 0 && k < (1u << 20); n = n->next)
-        k += 1 + gen_count(n->a) + gen_count(n->b) + gen_count(n->c);
-    return k;
+/* The copies a loop is weighed by before it is compiled: its max, or the
+   span of a range of two integers written as such when that is fewer. A
+   bound that is a constant only once compiled, a name or a sum, does not
+   lower it: then a loop around this one, weighing it before it is compiled,
+   sees what it will be. */
+static uint64_t gen_trips(const lang_node *n)
+{
+    uint64_t trips = n->ival;
+
+    if (n->kind == N_FOR && n->a->kind == N_INT && n->a->next->kind == N_INT) {
+        int64_t span = (int64_t)n->a->next->ival - (int64_t)n->a->ival;
+
+        if (span < 0)
+            span = 0;
+        if ((uint64_t)span < trips)
+            trips = (uint64_t)span;
+    }
+    return trips;
+}
+
+static uint64_t gen_count(const lang_node *n);
+
+/* What one copy of a loop's body weighs: a while's test is in each. */
+static uint64_t gen_loop_body(const lang_node *n)
+{
+    return gen_count(n->b) + (n->kind == N_WHILE ? gen_count(n->a) : 0);
+}
+
+/* The nodes of `n` and what follows it, to a cap, each as it compiles: a
+   loop the VM repeats as its body once, and one that unrolls as a body for
+   each copy, so the loops around it weigh it as they will hold it. */
+static uint64_t gen_count(const lang_node *n)
+{
+    uint64_t k = 0;
+
+    for (; n != 0 && k < GEN_COUNT_CAP; n = n->next) {
+        if (n->kind == N_FOR || n->kind == N_WHILE) {
+            uint64_t per = gen_loop_body(n), all = gen_trips(n) * per;
+
+            k += 1 + gen_count(n->a) + (all > GEN_UNROLL_NODES ? per : all) + gen_count(n->c);
+        } else {
+            k += 1 + gen_count(n->a) + gen_count(n->b) + gen_count(n->c);
+        }
+    }
+    return k < GEN_COUNT_CAP ? k : GEN_COUNT_CAP;
 }
 
 /* A loop the VM repeats: its body once, as code laid out after the program
@@ -2337,9 +2376,10 @@ __attribute__((noinline)) static int gen_loop(gen_comp *g, gen_code *c, const la
             }
         }
     }
-    /* past a few copies, the VM repeats it */
-    if (trips != 0 && trips * (gen_count(body) + (n->kind == N_WHILE ? gen_count(n->a) : 0)) >
-                      GEN_UNROLL_NODES) {
+    /* past a few copies, the VM repeats it. Weighed as gen_count weighs it
+       for the loops around it, so what they counted is what it is: no more
+       copies than gen_trips, each no more than its body counted */
+    if (trips != 0 && gen_trips(n) * gen_loop_body(n) > GEN_UNROLL_NODES) {
         r = gen_loop_rolled(g, c, n, &var, konst ? a.k : 0, konst, test, cut, trips, ilim, ivar);
         c->frame = frame;
         return r;

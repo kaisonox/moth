@@ -1217,6 +1217,32 @@ static void test_rolled(void)
     CHECK_EQ(repeats_of("let s = 0\nfor i in 0..100 max 100 { for j in 0..100 max 100 { s += j } }\nreturn s",
                         &r, __LINE__), 2);
     CHECK_EQ(r, 100 * (99 * 100 / 2));
+    /* a loop is weighed with the loops inside it as they compile: few
+       copies of few copies unroll, and nested past that, the outer ones are
+       repeated rather than refused for the instructions their copies would take */
+    CHECK_EQ(repeats_of("let s = 0\nfor i in 0..3 max 4 { for j in 0..3 max 4 { s += 1 } }\nreturn s",
+                        &r, __LINE__), 0);
+    CHECK_EQ(r, 9);
+    CHECK(repeats_of("let s = 0\nlet n = 2\nfor a in 0..n max 4 { for b in 0..n max 4 { "
+                     "for c in 0..n max 4 { for d in 0..n max 4 { for e in 0..n max 4 { s += 1 } } } } }\n"
+                     "return s", &r, __LINE__) != 0);
+    CHECK_EQ(r, 32);
+    CHECK(repeats_of("let s = 0\nlet n = 2\nfor a in 0..n max 4 { for b in 0..n max 4 { "
+                     "for c in 0..n max 4 { for d in 0..n max 4 {\nfor e in 0..n max 4 { "
+                     "for f in 0..n max 4 { for h in 0..n max 4 { for k in 0..n max 4 { s += 1 } } } } } } } }\n"
+                     "return s", &r, __LINE__) != 0);
+    CHECK_EQ(r, 256);
+    /* a while's test is in each copy it is weighed by */
+    EVAL("let s = 0\nlet n = 2\nfor a in 0..n max 4 { for b in 0..n max 4 { for c in 0..n max 4 {\n"
+         "let k = 0\nwhile k < n max 4 { for d in 0..n max 4 { for e in 0..n max 4 { s += 1 } }\nk += 1 } } } }\n"
+         "return s", 64);
+    /* a range of two integers written as such is weighed by its span, and
+       one whose bound is a name by its max */
+    CHECK_EQ(repeats_of("let s = 0\nfor i in 0..2 max 300 { for j in 0..2 max 300 { s += 1 } }\nreturn s",
+                        &r, __LINE__), 0);
+    CHECK_EQ(r, 4);
+    CHECK_EQ(repeats_of("let s = 0\nlet n = 2\nfor i in 0..n max 300 { s += 1 }\nreturn s", &r, __LINE__), 1);
+    CHECK_EQ(r, 2);
     /* ranges: of values, empty, backward, signed, past what an immediate holds */
     EVAL("let n = 10\nlet s = 0\nfor i in 2..n max 300 { s += i }\nreturn s", 44);
     EVAL("let a = 3\nlet s = 0\nfor i in a..8 max 300 { s += i }\nreturn s", 3 + 4 + 5 + 6 + 7);
