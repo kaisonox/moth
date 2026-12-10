@@ -354,20 +354,21 @@ int gen_call_site(gen_comp *g, gen_code *c, gen_ool *to, const lang_node *at, mo
     return gen_emit(g, c, call);
 }
 
-/* A function body: `=> e` answers e, a block runs. Either way a fall off the
-   end answers 0. */
-int gen_body(gen_comp *g, gen_code *c, const lang_node *body, int arrow)
+/* A program's end: a fall off it answers 0, and a return comes to EXIT. */
+static int gen_end(gen_comp *g, gen_code *c)
 {
-    if (arrow) {
-        if (gen_return(g, c, body, body) != 0)
-            return -1;
-    } else if (gen_block(g, c, body) != 0) {
-        return -1;
-    }
     if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 0, 0, 0, 0)) != 0)
         return -1;
     gen_place(c, c->exit);
     return gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_EXIT, 0, 0, 0, 0));
+}
+
+/* A function body: its block runs, and a fall off its end answers 0. */
+int gen_body(gen_comp *g, gen_code *c, const lang_node *body)
+{
+    if (gen_block(g, c, body) != 0)
+        return -1;
+    return gen_end(g, c);
 }
 
 /* Lays out after the program's body every function compiled for it, each
@@ -487,7 +488,7 @@ __attribute__((noinline)) int gen_compile_fn(gen_comp *g, gen_code *outer, const
     }
     if (lit->c != 0 && gen_when(g, &c, lit->c) != 0)
         goto fail;
-    if (gen_body(g, &c, lit->b, lit->arrow) != 0 || gen_link(g, &c) != 0)
+    if (gen_body(g, &c, lit->b) != 0 || gen_link(g, &c) != 0)
         goto fail;
     *idx = g->nprogs;
     g->progs[g->nprogs++] = c;
@@ -514,13 +515,13 @@ int gen_chunk(gen_comp *g, const lang_node *chunk)
         const moth_libfn *fn = only->a->kind == N_CALL ? gen_libfn_find(g, only->a->a) : 0;
 
         if (fn == 0 || fn->result != MOTH_T_VOID) {
-            if (gen_body(g, &c, only->a, 1) != 0 || gen_link(g, &c) != 0)
+            if (gen_return(g, &c, only->a, only->a) != 0 || gen_end(g, &c) != 0 || gen_link(g, &c) != 0)
                 goto fail;
             g->progs[0] = c;
             return 0;
         }
     }
-    if (gen_body(g, &c, chunk, 0) != 0 || gen_link(g, &c) != 0)
+    if (gen_body(g, &c, chunk) != 0 || gen_link(g, &c) != 0)
         goto fail;
     g->progs[0] = c;
     return 0;

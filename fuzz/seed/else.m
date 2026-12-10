@@ -7,4 +7,4 @@ host.later(1, fn(e) {
     }
     lost += v
 })
-host.later(2, fn(e) => host.add3(host.read(e.x) else 1, a, b))
+host.later(2, fn(e) { return host.add3(host.read(e.x) else 1, a, b) })

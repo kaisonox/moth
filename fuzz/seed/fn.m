@@ -8,8 +8,8 @@ global h = host.later(K, fn(e) {
     g += e.v(2)
     if e.x == 56 { g ^= 0x100 } else if e.s < 0 { g -= 1 }
 })
-global q = host.later(1, fn(e) => e.x > 3 && e.s != 0)
+global q = host.later(1, fn(e) { return e.x > 3 && e.s != 0 })
 host.idle(fn() { n -= 1 })
 global owner: u64
 host.later(2, fn(e) { if cas(owner, 0, e.x) { g += 1 } })
-host.later(3, fn(e) => swap(owner, 0))
+host.later(3, fn(e) { return swap(owner, 0) })

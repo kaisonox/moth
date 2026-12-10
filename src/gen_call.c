@@ -303,13 +303,9 @@ __attribute__((noinline)) static int gen_fallible(gen_comp *g, gen_code *c, cons
    can fall off its end answers 0, as one the host runs does. */
 static int gen_body_inline(gen_comp *g, gen_code *c, const lang_node *lit)
 {
-    if (lit->arrow) {
-        if (gen_return(g, c, lit->b, lit->b) != 0)
-            return -1;
-    } else if (gen_block(g, c, lit->b) != 0) {
+    if (gen_block(g, c, lit->b) != 0)
         return -1;
-    }
-    if (!lit->arrow && !gen_leaves(lit->b) &&
+    if (!gen_leaves(lit->b) &&
         gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 0, 0, 0, 0)) != 0)
         return -1;
     gen_place(c, c->exit);
@@ -528,7 +524,7 @@ static gen_ool *gen_ool_get(gen_comp *g, gen_code *c, gen_fn *f, const lang_node
     k->locals = params;
     f->inlining = 1;
     g->inlining++;
-    rc = gen_body(g, k, lit->b, lit->arrow);
+    rc = gen_body(g, k, lit->b);
     g->inlining--;
     f->inlining = 0;
     if (rc != 0)

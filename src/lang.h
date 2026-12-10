@@ -34,7 +34,7 @@ void lang_arena_free(lang_arena *ar);
 typedef enum lang_tok {
     T_EOF = 0, T_NL, T_INT, T_NAME, T_STRING,
     T_LPAREN, T_RPAREN, T_LBRACE, T_RBRACE, T_LBRACK, T_RBRACK,
-    T_COMMA, T_DOT, T_DOTDOT, T_COLON, T_SEMI, T_AT, T_DOLLAR, T_ARROW, T_FATARROW,
+    T_COMMA, T_DOT, T_DOTDOT, T_COLON, T_SEMI, T_AT, T_DOLLAR, T_ARROW,
     T_ASSIGN, T_ADDEQ, T_SUBEQ, T_OREQ, T_ANDEQ, T_XOREQ,
     T_EQ, T_NE, T_LT, T_LE, T_GT, T_GE, T_SHL, T_SHR,
     T_PLUS, T_MINUS, T_STAR, T_SLASH, T_PERCENT, T_AMP, T_PIPE, T_CARET,
@@ -87,7 +87,6 @@ typedef struct lang_node {
     uint8_t kind;
     uint8_t op;                 /* the token, for an operator or an assignment */
     uint8_t type;               /* a declared type, moth_type */
-    uint8_t arrow;              /* N_FN: `=> expr` rather than a block */
     uint8_t depth;              /* of an expression's tree, which code generation recurses */
     uint8_t elem;               /* an array's element, in bytes */
     uint8_t esign;              /* and whether a load of one extends its sign */

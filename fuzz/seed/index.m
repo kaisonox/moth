@@ -4,7 +4,7 @@ let w: s16[4]
 let s = 0
 let i = 0
 
-fn bucket(v: u64) -> u64 => v % 4
+fn bucket(v: u64) -> u64 { return v % 4 }
 
 while i < 8 max 8 {
     b[i] = i * 3

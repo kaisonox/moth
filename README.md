@@ -18,7 +18,7 @@ global seen: u64                          // one copy, shared: each write is one
 percpu bytes: u64                         // one copy per lane: written with no atomic
 global dropped: u64
 
-fn jumbo(n: u64) -> bool => n > 1500
+fn jumbo(n: u64) -> bool { return n > 1500 }
 
 global hook = net.on_packet(fn(p) {       // compiled to a program of its own
     seen += 1
@@ -229,7 +229,7 @@ The language:
 | storage | `let`; `global` with `=` and `+=` `-=` `\|=` `&=` `^=` (a function may not both read one and set it with `=`); `swap(g, v)` and `cas(g, old, new)`; `percpu` with `+=` `-=` in a function and read summed at top level; a state cut into spaces, where a later chunk in one sees its names and a name declared again keeps its value |
 | control | `if`/`else`, arithmetic, comparison, `&&` `\|\|`; `for i in a..b max N` and `while e max N`, unrolled when small and repeated by the VM when not, with `break`, `continue` and an `else` the bound falls into; `return`; a chunk that is one expression |
 | functions | `fn` with a name at top level, its parameters and result typed, called at top level or inside a function the host runs, inlined when it is small and has no loop, otherwise compiled once for each program and called |
-| the host's | a call to a host function; `else` on one that can fail (a value, `return`, or a block that leaves, with `err`); a `u8[N]` passed to one and tested with `b == "…"` and `starts(b, "…")`; a function literal passed to one, `fn(e) { … }` or `fn(e) => …`, and the fields of its parameter, of any width and sign, big-endian or not; its `when`, tests of those fields against constants that the host reads with `moth_chunk_when` and may make before the run with `moth_when_pass` |
+| the host's | a call to a host function; `else` on one that can fail (a value, `return`, or a block that leaves, with `err`); a `u8[N]` passed to one and tested with `b == "…"` and `starts(b, "…")`; a function literal passed to one, `fn(e) { … }`, and the fields of its parameter, of any width and sign, big-endian or not; its `when`, tests of those fields against constants that the host reads with `moth_chunk_when` and may make before the run with `moth_when_pass` |
 | refuses | the rest of the language, at its line and column |
 
 Both:

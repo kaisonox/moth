@@ -50,7 +50,7 @@ global sizes = host.later(SIZES, fn(e) {
     }
 })
 
-global odd = host.later(SIZES, fn(e) => e.x & 1 == 1)  // a function that answers a value
+global odd = host.later(SIZES, fn(e) { return e.x & 1 == 1 })  // one that answers a value
 ```
 
 A later chunk in the same space works on what this one left, by name:
@@ -99,16 +99,17 @@ error naming the call.
 
 ```
 fn add(a: u64, b: u64) -> u64 { return a + b }
-let twice = fn(x: u64) => x * 2
+let twice = fn(x: u64) { return x * 2 }
 host.later(1, fn(e) { … })
 ```
 
 | | |
 |---|---|
 | a named function | `fn name(params) -> type { … }`. Visible from its definition to the end of the chunk, and in later chunks. Not by the name of one of the language's own — `starts`, `swap`, `cas`, `u8` … `s64` — which a call by that name reaches first: such a declaration is refused rather than never called |
-| a function literal | `fn(params) { … }`, or `fn(params) => expr` for one expression |
+| a function literal | `fn(params) { … }` |
+| its body | a block, for a function with a name and a literal alike: one expression is `{ return e }` |
 | a parameter's type | written, except where the literal is passed straight to a host function, which gives its parameter the host's context type |
-| what it answers | what its `return`s answer, one type; `=> e` answers `e`. A function the host runs that answers nothing answers 0 |
+| what it answers | what its `return`s answer, one type. A function the host runs that answers nothing answers 0 |
 | a call | to a small function, of no loop and a dozen nodes or fewer, inlined: its body compiled where it is called. To any other, a call: its body compiled once for each program that calls it, laid after that program's body, and entered with `CALL` as the VM's own (`DESIGN.md` §4a). Either way it means the same; the second keeps a function called in many places from being copied into each. A call graph with a cycle is refused, so there is no recursion |
 | calls inside calls | at most 8 open at once, and their frames share the 512-byte stack: a chunk that passes either is refused at the function that would |
 | what a named function sees | its parameters, and the state's names and the provider's: not a `let` of the code around the call, and not the context of a function it is called inside — those are a capture, which is the literal's. So the same function called in two places reads the same names in both, and is checked against each place it is called |
@@ -129,7 +130,7 @@ sys.hook.enter(56, fn(c) when (c.tgid == 1234 || c.tgid == 5678) && s32(c.arg(0)
     if starts(b, "/data/local/tmp/secret") { return -13 }
     return 0
 })
-sys.hook.exit(56, fn(c) when c.ret == -2 => 1)
+sys.hook.exit(56, fn(c) when c.ret == -2 { return 1 })
 ```
 
 A literal a host runs with a context may say which runs it is for: after
@@ -192,7 +193,7 @@ postfix   = primary { "." NAME | "(" [ exprs ] ")" | "[" exprs "]" } [ "else" al
 alt       = unary | "return" [ expr ] | "break" | "continue" | block
 primary   = INT | STRING | "true" | "false" | NAME
           | "(" expr ")" | "[" exprs "]"
-          | "fn" "(" params ")" [ "->" type ] [ "when" expr ] ( block | "=>" expr )
+          | "fn" "(" params ")" [ "->" type ] [ "when" expr ] block
 
 width     = "u8" | "u16" | "u32" | "u64" | "s8" | "s16" | "s32" | "s64"
 type      = width | "bool" | "handle" | width "[" INT "]"

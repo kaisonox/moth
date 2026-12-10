@@ -164,7 +164,7 @@ static int lex_number(lang_lexer *lx)
 
 /* Two-character operators first, then one. */
 static const struct { char a, b; lang_tok t; } lex_ops[] = {
-    { '=', '>', T_FATARROW }, { '-', '>', T_ARROW }, { '+', '=', T_ADDEQ },
+    { '-', '>', T_ARROW }, { '+', '=', T_ADDEQ },
     { '-', '=', T_SUBEQ }, { '|', '=', T_OREQ }, { '&', '=', T_ANDEQ }, { '^', '=', T_XOREQ },
     { '=', '=', T_EQ }, { '!', '=', T_NE }, { '<', '=', T_LE }, { '>', '=', T_GE },
     { '<', '<', T_SHL }, { '>', '>', T_SHR }, { '&', '&', T_ANDAND }, { '|', '|', T_OROR },

@@ -9,7 +9,7 @@ fn fill(v: u64) -> u64 {
     for i in 0..v max 16 { t[i] = i + 1 }
     return t[v & 15] + sum(v)
 }
-fn twice(n: u64) -> u64 => sum(n) * 2
+fn twice(n: u64) -> u64 { return sum(n) * 2 }
 fn walk(a: u64, b: u64, c: u64) -> u64 {
     let s = 0
     for i in 0..3 max 3 { s += fill(a + i) + twice(b) }

@@ -240,19 +240,9 @@ __attribute__((noinline)) static lang_node *parse_fn(lang_parser *ps, int named)
         if (!ok || (fn->c = parse_expr(ps)) == 0)
             return 0;
     }
-    if (PS_TOK(ps).t == T_FATARROW) {
-        int ok = 1;
-
-        if (parse_next(ps) != 0)
-            return 0;
-        parse_skip_nl(ps, &ok);
-        fn->arrow = 1;
-        fn->b = ok ? parse_expr(ps) : 0;
-    } else if (PS_TOK(ps).t == T_LBRACE) {
-        fn->b = parse_block(ps);
-    } else {
-        return parse_fail(ps, "=> or { after a parameter list");
-    }
+    if (PS_TOK(ps).t != T_LBRACE)
+        return parse_fail(ps, "{ after a parameter list");
+    fn->b = parse_block(ps);
     return fn->b != 0 ? fn : 0;
 }
 

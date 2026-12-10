@@ -1,7 +1,7 @@
 global g: u64
 percpu n: u64
 fn add(a: u64, b: u64) -> u64 { return a + b }
-fn large(v: u64) -> bool => v > 4096
+fn large(v: u64) -> bool { return v > 4096 }
 fn note(v: u64) { g += v }
 fn pick(a: u64, b: u64, c: u64) -> u64 {
     if large(a) { return add(b, c) }
