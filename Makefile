@@ -6,6 +6,8 @@
 #   make fuzz       libFuzzer on programs for FUZZ_SECONDS (default 60)
 #   make fuzz-lang  libFuzzer on text
 #   make bench      time per run and per step, -O2, no sanitizer
+#   make same-code  whether the compiler makes the same code as at BASE (HEAD) for every
+#                   chunk of the fuzz corpus: what a refactor must keep
 
 CC        ?= clang
 ifeq ($(origin CC),default)
@@ -64,7 +66,7 @@ fuzz: $(BUILD)/fuzz
 	@mkdir -p $(BUILD)/corpus
 	$(BUILD)/fuzz -max_total_time=$(FUZZ_SECONDS) -max_len=2048 $(BUILD)/corpus fuzz/seed-vm
 
-$(BUILD)/fuzz-lang: $(SRCS) $(HDRS) fuzz/lang.c
+$(BUILD)/fuzz-lang: $(SRCS) $(HDRS) fuzz/lang.c fuzz/host.h
 	@mkdir -p $(BUILD)
 	$(CC) -std=gnu99 -O1 -g -Iinclude $(WARN) -fsanitize=fuzzer,address,undefined \
 	    -fno-sanitize-recover=all -o $@ $(SRCS) fuzz/lang.c
@@ -81,7 +83,11 @@ $(BUILD)/bench: $(SRCS) $(HDRS) bench/bench.c test/asm.h
 bench: $(BUILD)/bench
 	$(BUILD)/bench
 
+BASE ?= HEAD
+same-code:
+	BUILD=$(BUILD) CC=$(CC) sh fuzz/same-code.sh $(BASE)
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test cross fuzz fuzz-lang bench clean
+.PHONY: all test cross fuzz fuzz-lang bench same-code clean
