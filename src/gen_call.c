@@ -303,6 +303,24 @@ static int gen_body_inline(gen_comp *g, gen_code *c, const lang_node *lit)
     return 0;
 }
 
+/* A call to one of the chunk's own functions, however it is compiled: not
+   into itself, no deeper than a chunk holds, and with one argument for each
+   parameter. */
+static int gen_own_check(gen_comp *g, const lang_node *n, const gen_fn *f)
+{
+    const lang_node *p, *arg;
+
+    if (f->inlining)
+        return gen_fail_start(g, n->a, "a call to a function the call is inside: a cycle");
+    if (g->inlining == GEN_MAX_INLINE)
+        return gen_fail_start(g, n->a, "calls inside calls past what a chunk holds");
+    for (p = f->node->a, arg = n->b; p != 0 && arg != 0; p = p->next, arg = arg->next)
+        ;
+    if (p != 0 || arg != 0)
+        return gen_fail_start(g, n->a, "the wrong number of arguments");
+    return 0;
+}
+
 /* What code compiled in place of a call sees of the code around it: its
    lets, its context, where return, break and continue go, and what its
    returns answer. */
@@ -342,14 +360,8 @@ static int gen_inline_args(gen_comp *g, gen_code *c, const lang_node *n, const l
     const lang_node *p, *arg;
     gen_local *l;
     gen_val av;
-    int slot[GEN_MAX_PARAMS], np = 0, i;
+    int slot[GEN_MAX_PARAMS], i;
 
-    for (p = lit->a; p != 0; p = p->next)
-        np++;
-    for (arg = n->b, i = 0; arg != 0; arg = arg->next)
-        i++;
-    if (i != np)
-        return gen_fail_start(g, n->a, "the wrong number of arguments");
     for (arg = n->b, p = lit->a, i = 0; arg != 0; arg = arg->next, p = p->next, i++) {
         if (gen_expr(g, c, arg, &av) != 0)
             return -1;
@@ -392,10 +404,6 @@ __attribute__((noinline)) static int gen_inline(gen_comp *g, gen_code *c, const 
     uint32_t frame = c->frame;
     int s0 = 0, t, rc;
 
-    if (f->inlining)
-        return gen_fail_start(g, n->a, "a call to a function the call is inside: a cycle");
-    if (g->inlining == GEN_MAX_INLINE)
-        return gen_fail_start(g, n->a, "calls inside calls past what a chunk holds");
     if (gen_inline_args(g, c, n, lit, &params) != 0)
         return -1;
     /* r0 is where the body leaves its answer: what the caller holds there waits */
@@ -528,18 +536,8 @@ __attribute__((noinline)) static int gen_call_own(gen_comp *g, gen_code *c, cons
     const lang_node *lit = f->node, *p, *arg;
     gen_val args[GEN_MAX_PARAMS];
     gen_ool *o;
-    int np = 0, i;
+    int i;
 
-    if (f->inlining)
-        return gen_fail_start(g, n->a, "a call to a function the call is inside: a cycle");
-    if (g->inlining == GEN_MAX_INLINE)
-        return gen_fail_start(g, n->a, "calls inside calls past what a chunk holds");
-    for (p = lit->a; p != 0; p = p->next)
-        np++;
-    for (arg = n->b, i = 0; arg != 0; arg = arg->next)
-        i++;
-    if (i != np)
-        return gen_fail_start(g, n->a, "the wrong number of arguments");
     for (arg = n->b, p = lit->a, i = 0; arg != 0; arg = arg->next, p = p->next, i++) {
         if (gen_expr(g, c, arg, &args[i]) != 0)
             return -1;
@@ -548,7 +546,7 @@ __attribute__((noinline)) static int gen_call_own(gen_comp *g, gen_code *c, cons
     }
     if ((o = gen_ool_get(g, c, f, n)) == 0)
         return -1;
-    return gen_call_helper(g, c, 0, args, np, o->result, v, n, o);
+    return gen_call_helper(g, c, 0, args, i, o->result, v, n, o);
 }
 
 /* `u8(x)` to `s64(x)`: the value cut to `bits` and extended as `sg` says. */
@@ -690,6 +688,8 @@ int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     if (callee->kind == N_NAME) {
         gen_fn *own = gen_fn_find(g, callee->name, callee->nlen);
 
+        if (own != 0 && gen_own_check(g, n, own) != 0)
+            return -1;
         if (own != 0)
             return own->inline_ok ? gen_inline(g, c, n, own, v) : gen_call_own(g, c, n, own, v);
     }
