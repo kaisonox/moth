@@ -1137,6 +1137,12 @@ static void test_named_fn(void)
     REFUSE("fn f(a: u64, a: u64) -> u64 => a", 1, 14, "two parameters by one name");
     /* a name one thing already has */
     REFUSE("fn f() -> u64 => 1\nfn f() -> u64 => 2", 2, 1, "already in the chunk");
+    /* or one of the language's own, which a call by the name would reach first */
+    REFUSE("fn swap(a: u64, b: u64) -> u64 => a + b\nreturn swap(1, 2)", 1, 1, "the language's own");
+    REFUSE("fn cas(x: u64) -> u64 => x", 1, 1, "the language's own");
+    REFUSE("fn starts(x: u64) -> u64 => x", 1, 1, "the language's own");
+    REFUSE("fn u8(x: u64) -> u64 => x + 1\nreturn u8(300)", 1, 1, "the language's own");
+    REFUSE("fn s64(x: u64) -> u64 => x", 1, 1, "the language's own");
     REFUSE("fn K() -> u64 => 1", 1, 1, "name of a constant");
     REFUSE("global v: u64\nfn v() -> u64 => 1", 2, 1, "name of a value in the state");
     /* the arguments */

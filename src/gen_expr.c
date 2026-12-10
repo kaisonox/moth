@@ -635,7 +635,8 @@ int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label
 
         return bl == 0 ? -1 : gen_string_test(g, c, n, bl, s, 1, n->op == T_EQ ? when : !when, l);
     }
-    if (n->kind == N_CALL && n->a->kind == N_NAME && lang_eq(n->a->name, n->a->nlen, "starts")) {
+    if (n->kind == N_CALL && n->a->kind == N_NAME &&
+        gen_builtin(n->a->name, n->a->nlen, 0, 0) == GEN_BUILTIN_STARTS) {
         const lang_node *b = n->b, *s = b != 0 ? b->next : 0;
         const gen_local *bl;
 

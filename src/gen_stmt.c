@@ -401,6 +401,9 @@ __attribute__((noinline)) static int gen_fn_decl(gen_comp *g, const lang_node *n
     as_name.nlen = n->nlen;
     if (gen_fn_find(g, n->name, n->nlen) != 0)
         return gen_fail(g, n, "a function by this name is already in the chunk");
+    if (gen_builtin(n->name, n->nlen, 0, 0) != GEN_BUILTIN_NONE)
+        return gen_fail(g, n, "a declaration by the name of one of the language's own functions, "
+                              "which a call by the name reaches first");
     if (gen_const_find(g, n->name, n->nlen) != 0)
         return gen_fail(g, n, "a declaration by the name of a constant");
     if (gen_libfn_find(g, &as_name) != 0)

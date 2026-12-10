@@ -62,6 +62,16 @@ typedef struct gen_meaning {
     const moth_const *k;
 } gen_meaning;
 
+/* The language's own functions, which a call by the name reaches before any
+   function of the chunk's or the host's: gen_builtin tells them apart. */
+enum {
+    GEN_BUILTIN_NONE,
+    GEN_BUILTIN_STARTS,     /* starts(b, "…") */
+    GEN_BUILTIN_SWAP,       /* swap(g, v) */
+    GEN_BUILTIN_CAS,        /* cas(g, old, new) */
+    GEN_BUILTIN_CONV        /* u8(x) … s64(x) */
+};
+
 #define GEN_NO_CTX "a function with a name does not see the context of the function it is called inside"
 #define GEN_NO_CAPTURE "a function cannot read a let of the code around it: a capture is not built"
 
@@ -120,6 +130,7 @@ const gen_local *gen_array_arg(gen_comp *g, gen_code *c, const lang_node *n, con
 
 /* ---- gen_call.c --------------------------------------------------------- */
 
+int gen_builtin(const char *name, uint32_t len, int *bits, int *sg);
 int gen_call_helper(gen_comp *g, gen_code *c, int32_t id, gen_val *args, int nargs, uint8_t result,
                     gen_val *out, const lang_node *at, gen_ool *to);
 int gen_small(const lang_node *n, int budget);

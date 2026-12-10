@@ -105,7 +105,7 @@ host.later(1, fn(e) { … })
 
 | | |
 |---|---|
-| a named function | `fn name(params) -> type { … }`. Visible from its definition to the end of the chunk, and in later chunks |
+| a named function | `fn name(params) -> type { … }`. Visible from its definition to the end of the chunk, and in later chunks. Not by the name of one of the language's own — `starts`, `swap`, `cas`, `u8` … `s64` — which a call by that name reaches first: such a declaration is refused rather than never called |
 | a function literal | `fn(params) { … }`, or `fn(params) => expr` for one expression |
 | a parameter's type | written, except where the literal is passed straight to a host function, which gives its parameter the host's context type |
 | what it answers | what its `return`s answer, one type; `=> e` answers `e`. A function the host runs that answers nothing answers 0 |

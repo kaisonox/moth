@@ -560,23 +560,30 @@ __attribute__((noinline)) static int gen_call_own(gen_comp *g, gen_code *c, cons
     return gen_call_helper(g, c, 0, args, i, o->result, v, n, o);
 }
 
-/* u8 … s64(x): what width, and whether the sign extends. 0 when not one. */
-__attribute__((noinline)) static int gen_conv(const lang_node *callee, int *is_signed)
+/* Which of the language's own functions the name is, one of GEN_BUILTIN_*;
+   for a conversion, its width into `*bits` and whether it extends the sign
+   into `*sg`, where those are not 0. */
+__attribute__((noinline)) int gen_builtin(const char *name, uint32_t len, int *bits, int *sg)
 {
-    static const struct { const char *s; int w, sg; } conv[] = {
-        { "u8", 8, 0 }, { "u16", 16, 0 }, { "u32", 32, 0 }, { "u64", 64, 0 },
-        { "s8", 8, 1 }, { "s16", 16, 1 }, { "s32", 32, 1 }, { "s64", 64, 1 },
+    static const struct { const char *s; uint8_t what, w, sg; } own[] = {
+        { "starts", GEN_BUILTIN_STARTS, 0, 0 }, { "swap", GEN_BUILTIN_SWAP, 0, 0 },
+        { "cas", GEN_BUILTIN_CAS, 0, 0 },
+        { "u8", GEN_BUILTIN_CONV, 8, 0 }, { "u16", GEN_BUILTIN_CONV, 16, 0 },
+        { "u32", GEN_BUILTIN_CONV, 32, 0 }, { "u64", GEN_BUILTIN_CONV, 64, 0 },
+        { "s8", GEN_BUILTIN_CONV, 8, 1 }, { "s16", GEN_BUILTIN_CONV, 16, 1 },
+        { "s32", GEN_BUILTIN_CONV, 32, 1 }, { "s64", GEN_BUILTIN_CONV, 64, 1 },
     };
     uint32_t i;
 
-    if (callee->kind != N_NAME)
-        return 0;
-    for (i = 0; i < sizeof(conv) / sizeof(conv[0]); i++)
-        if (lang_eq(callee->name, callee->nlen, conv[i].s)) {
-            *is_signed = conv[i].sg;
-            return conv[i].w;
+    for (i = 0; i < sizeof(own) / sizeof(own[0]); i++)
+        if (lang_eq(name, len, own[i].s)) {
+            if (bits != 0)
+                *bits = own[i].w;
+            if (sg != 0)
+                *sg = own[i].sg;
+            return own[i].what;
         }
-    return 0;
+    return GEN_BUILTIN_NONE;
 }
 
 
@@ -706,8 +713,6 @@ int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 
     if (n->c != 0 && ((fn = gen_libfn_find(g, callee)) == 0 || !fn->fails))
         return gen_fail_start(g, n->c, "else follows only a call that can fail");
-    if (callee->kind == N_NAME && lang_eq(callee->name, callee->nlen, "starts"))
-        return gen_bool_value(g, c, n, v);
     if (callee->kind == N_DOT) {
         int what = gen_name_of(g, c, callee->a, 0);
 
@@ -716,12 +721,20 @@ int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
         if (what == GEN_NAME_HIDDEN)
             return gen_fail(g, callee->a, GEN_NO_CTX);
     }
-    if (callee->kind == N_NAME && lang_eq(callee->name, callee->nlen, "swap"))
-        return gen_swap(g, c, n, v);
-    if (callee->kind == N_NAME && lang_eq(callee->name, callee->nlen, "cas"))
-        return gen_cas(g, c, n, v);
-    if ((bits = gen_conv(callee, &sg)) != 0)
-        return gen_conversion(g, c, n, bits, sg, v);
+    if (callee->kind == N_NAME) {
+        switch (gen_builtin(callee->name, callee->nlen, &bits, &sg)) {
+        case GEN_BUILTIN_STARTS:
+            return gen_bool_value(g, c, n, v);
+        case GEN_BUILTIN_SWAP:
+            return gen_swap(g, c, n, v);
+        case GEN_BUILTIN_CAS:
+            return gen_cas(g, c, n, v);
+        case GEN_BUILTIN_CONV:
+            return gen_conversion(g, c, n, bits, sg, v);
+        default:
+            break;
+        }
+    }
     if (callee->kind == N_NAME) {
         gen_fn *own = gen_fn_find(g, callee->name, callee->nlen);
 
