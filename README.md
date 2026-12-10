@@ -1,6 +1,10 @@
-# moth
+<p align="center">
+  <img src="docs/moth.svg" width="112" height="112" alt="">
+</p>
 
-**Scripts for the hot path.**
+<h1 align="center">moth</h1>
+
+<p align="center"><b>Scripts for the hot path.</b></p>
 
 moth is a small scripting language that a host embeds to run callbacks
 where scripts normally cannot run: in a kernel, under an interrupt, on a
@@ -29,11 +33,11 @@ global hook = net.on_packet(fn(p) {       // compiled to a program of its own
 })
 ```
 
-The language owns none of `net.on_packet`, `net.quota`, `p.len` or
-`TCP`. They are this host's: [binding](#binding-your-library) shows the C
-that declares them. The callback compiles to one program whose
-cost the host reads before running it: 47 steps, `net.quota` counted at the
-cost the host declared. A later chunk reads what this one left behind:
+The language owns none of `net.on_packet`, `net.quota`, `p.len` or `TCP`.
+They are this host's: [binding](#binding-your-library) shows the C that
+declares them. The callback compiles to one program whose cost the host
+reads before running it: 48 steps, `net.quota` counted at the cost the host
+declared. A later chunk reads what this one left behind:
 
 ```
 return bytes                              // summed over every lane
@@ -96,12 +100,17 @@ callback, or both. It also declares the context record a callback reads
 and any constants:
 
 ```c
-struct packet { uint64_t len, proto, port; };
+struct packet {             /* the host's own: moth reads it where it lies */
+    uint16_t len;
+    uint8_t proto, ttl;
+    uint16_t port;          /* network order */
+};
 
 static const moth_field packet_fields[] = {
-    { "len",   0,  0, MOTH_T_U64 },
-    { "proto", 8,  0, MOTH_T_U64 },
-    { "port",  16, 0, MOTH_T_U64 },
+    /* name, offset, count, type */
+    { "len",   0, 0, MOTH_T_U16 },
+    { "proto", 2, 0, MOTH_T_U8 },
+    { "port",  4, 0, MOTH_T_U16 | MOTH_BE },
 };
 static const moth_ctx_type packet = { packet_fields, 3, sizeof(struct packet) };
 
@@ -119,56 +128,49 @@ static const moth_const consts[] = { { "TCP", 6 } };
 static const moth_provider net = { fns, 2, helpers, 2, consts, 1 };
 ```
 
-The host then:
-
-1. makes a state against the provider with `moth_state_new`
-2. compiles a chunk with `moth_compile`
-3. runs its top level once with `moth_chunk_run`
-4. runs a callback with `moth_run`, using the program `moth_chunk_prog` gives for the index the host function was handed, the context in `x->ctx` and the lane in `x->cpu`
-
-[`include/moth_lang.h`](include/moth_lang.h) is the whole API.
-
 A host function is a C function of up to five 64-bit arguments, as a BPF
 helper is. One that can fail takes at most four, and reports its error
-through the register after them. A context field is an integer of 1, 2, 4
-or 8 bytes, signed or not, little- or big-endian (`MOTH_T_U16 | MOTH_BE` for
-a port), at its offset in the host's own struct.
+through the register after them:
 
-## Under the hood
-
-A chunk compiles to BPF: the instruction set of
-[RFC 9669](https://www.rfc-editor.org/rfc/rfc9669), a subset of it, run by
-an interpreter in this repository. Every check a run relies on is made when
-a program is loaded. A run then checks one thing: where a load or a store
-lands, for the ones the load could not prove. The VM is [`docs/DESIGN.md`](docs/DESIGN.md). The language, including
-what is specified and not yet built, is [`docs/LANGUAGE.md`](docs/LANGUAGE.md).
-
-Freestanding C99. GPL-2.0.
-
-## State
-
-| | |
-|---|---|
-| runs | RFC 9669 base32, base64, divmul32, divmul64, atomic32, atomic64 |
-| calls | a helper by id, and a function of the program's own, forward, nested at most 8 deep, each with a frame of the 512-byte stack; and, moth's own, a function called up to N times in its caller's frame, which is how a loop runs without a jump back |
-| refuses | backward jumps and calls, the legacy packet loads, every 64-bit immediate but an integer and a map value |
-| maps | array, per-CPU array |
-| compiles | `s64` `u64` `bool` `handle`, `let`, `if`/`else`, arithmetic, comparison, `&&` `||`, `u8`…`s64()`, `global` with `=` and `+=` `-=` `\|=` `&=` `^=` (a function may not both read one and set it with `=`), `swap(g, v)` and `cas(g, old, new)`, `percpu` with `+=` `-=` in a function and read summed at top level, a state cut into spaces, where a later chunk in one sees its names and a name declared again keeps its value, a call to a host function, `else` on one that can fail (a value, `return`, or a block that leaves, with `err`), `let a: w[N]` of any width, indexed with `a[i]` and written with `a[i] = e` and `+=` and the rest, a `u8[N]` of it passed to one and tested with `b == "…"` and `starts(b, "…")`, a function literal passed to one, `fn(e) { … }` or `fn(e) => …`, the fields of its parameter, of any width and sign, big-endian or not, `fn` with a name at top level, its parameters and result typed, called at top level or inside a function the host runs, inlined when it is small and has no loop, otherwise compiled once for each program and called, `for i in a..b max N` and `while e max N`, unrolled when small and repeated by the VM when not, with `break`, `continue` and an `else` the bound falls into, `return`, a chunk that is one expression |
-| refuses | the rest of the language, at its line and column |
-| exercised | host: every class, every refusal, every fault; the language's forms and refusals, under ASan and UBSan. libFuzzer: any bytes as a program, any bytes as a chunk |
-| not built | a hash map, and not meant to be: its helpers are the table, so a provider's own costs the same call and leaves `DESIGN.md` §4 alone — `LANGUAGE.md` §12 says why. Also a keyed percpu value, reading a percpu value in a function, walking a table or an array with `for`, an array built from others or outside a `let`, a function as a value or kept in the state for a later chunk, a capture, `drop` |
-
-## Build
-
-```sh
-make test      # host tests, ASan and UBSan
-make cross     # aarch64, -mgeneral-regs-only -ffixed-x18, no libc
-make fuzz      # libFuzzer on programs, FUZZ_SECONDS=60
-make fuzz-lang # libFuzzer on text
-make bench     # time per run and per step, -O2, no sanitizer
+```c
+static uint64_t quota(moth_exec *x, uint64_t port, uint64_t err,
+                      uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    if (port >= 1024) {
+        *(uint64_t *)(uintptr_t)err = EPERM;    /* the call's else runs, with err */
+        return 0;
+    }
+    return 1500;
+}
 ```
 
-`make cross` fails if the object needs anything but `memset` and `memcpy`.
+A context field is an integer of 1, 2, 4 or 8 bytes, signed or not, little-
+or big-endian, at its offset in the host's own struct, so the host copies
+nothing to run a callback. A host function that takes a function, as
+`net.on_packet` does, is handed the index of the program it compiled to,
+and runs that program when it chooses:
+
+```c
+moth_state *s;
+moth_chunk *c;
+moth_lang_error err;
+moth_exec x;
+uint64_t r;
+
+moth_state_new(&s, &net, 64, 64, ncpu, &alloc);         /* globals, percpu values, lanes */
+if (moth_compile(&c, s, 0, src, len, 0, &alloc, &err) != 0)
+    printf("%u:%u: %s\n", err.line, err.col, err.what);  /* and nothing has run */
+moth_chunk_run(c, &x, host, &r);                        /* the top level, once */
+
+/* on each packet, on lane `cpu`: idx is what net.on_packet was handed */
+memset(&x, 0, sizeof(x));
+x.prog = moth_chunk_prog(c, idx);
+x.ctx = pkt;
+x.cpu = cpu;
+moth_run(&x, &r);                                       /* r is 1: drop it */
+```
+
+[`include/moth_lang.h`](include/moth_lang.h) is the whole API.
 
 ## Embedding
 
@@ -182,6 +184,47 @@ make bench     # time per run and per step, -O2, no sanitizer
 | bounds a helper | its `cost` is what the load counts it as; nothing measures it |
 | bounds the compiler | `moth_lang_limits`: the bytes of its tree, of stack below `moth_compile`, the instructions in one program, 4096 unless it allows up to 32768, and the steps of a program's longest run, 2²⁰ unless it says. Each nesting is also counted |
 
+## Under the hood
+
+A chunk compiles to BPF: the instruction set of
+[RFC 9669](https://www.rfc-editor.org/rfc/rfc9669), a subset of it, run by
+an interpreter in this repository. Every check a run relies on is made when
+a program is loaded. A run then checks one thing: where a load or a store
+lands, for the ones the load could not prove. The VM is
+[`docs/DESIGN.md`](docs/DESIGN.md). The language, including what is
+specified and not yet built, is [`docs/LANGUAGE.md`](docs/LANGUAGE.md).
+
+Freestanding C99. GPL-2.0.
+
+## State
+
+The VM:
+
+| | |
+|---|---|
+| runs | RFC 9669 base32, base64, divmul32, divmul64, atomic32, atomic64 |
+| calls | a helper by id, and a function of the program's own, forward, nested at most 8 deep, each with a frame of the 512-byte stack; and, moth's own, a function called up to N times in its caller's frame, which is how a loop runs without a jump back |
+| refuses | backward jumps and calls, the legacy packet loads, every 64-bit immediate but an integer and a map value |
+| maps | array, per-CPU array |
+
+The language:
+
+| | |
+|---|---|
+| values | `s64` `u64` `bool` `handle`; `u8`…`s64()`; `let a: w[N]` of any width, indexed with `a[i]` and written with `a[i] = e` and `+=` and the rest |
+| storage | `let`; `global` with `=` and `+=` `-=` `\|=` `&=` `^=` (a function may not both read one and set it with `=`); `swap(g, v)` and `cas(g, old, new)`; `percpu` with `+=` `-=` in a function and read summed at top level; a state cut into spaces, where a later chunk in one sees its names and a name declared again keeps its value |
+| control | `if`/`else`, arithmetic, comparison, `&&` `\|\|`; `for i in a..b max N` and `while e max N`, unrolled when small and repeated by the VM when not, with `break`, `continue` and an `else` the bound falls into; `return`; a chunk that is one expression |
+| functions | `fn` with a name at top level, its parameters and result typed, called at top level or inside a function the host runs, inlined when it is small and has no loop, otherwise compiled once for each program and called |
+| the host's | a call to a host function; `else` on one that can fail (a value, `return`, or a block that leaves, with `err`); a `u8[N]` passed to one and tested with `b == "…"` and `starts(b, "…")`; a function literal passed to one, `fn(e) { … }` or `fn(e) => …`, and the fields of its parameter, of any width and sign, big-endian or not |
+| refuses | the rest of the language, at its line and column |
+
+Both:
+
+| | |
+|---|---|
+| exercised | host: every class, every refusal, every fault; the language's forms and refusals, under ASan and UBSan. libFuzzer: any bytes as a program, any bytes as a chunk |
+| not built | a hash map, and not meant to be: its helpers are the table, so a provider's own costs the same call and leaves `DESIGN.md` §4 alone — `LANGUAGE.md` §12 says why. Also a keyed percpu value, reading a percpu value in a function, walking a table or an array with `for`, an array built from others or outside a `let`, a function as a value or kept in the state for a later chunk, a capture, `drop` |
+
 ## Not solved
 
 | | |
@@ -189,3 +232,15 @@ make bench     # time per run and per step, -O2, no sanitizer
 | a loop with no bound | no jump goes backward: a long loop is repeated by the VM up to its `max`, at about twice the steps of an unrolled copy, and its count is a value, so an index by it is checked when it runs. A loop a chunk cannot bound cannot be written, and one whose bound times its body passes what a run may take is refused |
 | the cost of a memory check | the load proves an access through `r10`, a map's value or the context at a constant offset, and a run makes it unchecked. One at an index that is not a constant still scans the stack, the context and each map, at 1.5 to 2 times a proved one |
 | a long chain | `a + b + c …` is compiled by recursing once per operator, so it is a nesting like any other: past 32 operators it is refused, and the stack an embedder gives may refuse it sooner |
+
+## Build
+
+```sh
+make test      # host tests, ASan and UBSan
+make cross     # aarch64, -mgeneral-regs-only -ffixed-x18, no libc
+make fuzz      # libFuzzer on programs, FUZZ_SECONDS=60
+make fuzz-lang # libFuzzer on text
+make bench     # time per run and per step, -O2, no sanitizer
+```
+
+`make cross` fails if the object needs anything but `memset` and `memcpy`.

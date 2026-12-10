@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="moth">
+  <title>moth</title>
+  <!-- One closed line: the outline of the wings. Its top is an M, and it crosses itself in an X. -->
+  <rect width="128" height="128" rx="28" fill="#111"/>
+  <path fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"
+        d="M64 70 L33 32 C25 23 15 27 16 39 L20 62 Q21.5 69 31 71 Q23 75 24 87 C25 101 37 105 46 95 L64 70 L95 32 C103 23 113 27 112 39 L108 62 Q106.5 69 97 71 Q105 75 104 87 C103 101 91 105 82 95 Z"/>
+</svg>
