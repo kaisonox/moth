@@ -1471,6 +1471,8 @@ static void test_named_fn(void)
     REFUSE("host.later(1, fn(e) => 1)", 1, 21, "{ after a parameter list");
     REFUSE("host.later(1, fn(e) when e.x == 1 => 1)", 1, 35, "{ after a parameter list");
     REFUSE("fn f() -> u64 return 1", 1, 15, "{ after a parameter list");
+    REFUSE("host.later(1, fn(e: u64) { return 1 })", 1, 19, "write fn(e)");
+    REFUSE("host.later(1, fn(e) -> u64 { return 1 })", 1, 21, "write no -> type");
     REFUSE("fn f(a) -> u64 { return 1 }", 1, 7, "says its type");
     REFUSE("fn f(b: u8[4]) -> u64 { return 1 }", 1, 14, "a parameter is one word");
     REFUSE("fn f() -> u8[4] { return 1 }", 1, 17, "answers one word");

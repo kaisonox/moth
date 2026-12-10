@@ -203,7 +203,7 @@ __attribute__((noinline)) static lang_node *parse_fn(lang_parser *ps, int named)
             return 0;
         if (PS_TOK(ps).t == T_COLON) {
             if (!named)
-                return parse_fail(ps, "a parameter's type is not built: it comes from the library function");
+                return parse_fail(ps, "a literal's parameter takes its type from the host function: write fn(e)");
             if (parse_next(ps) != 0 || parse_type(ps, p) != 0)
                 return 0;
             if (p->type == MOTH_T_U8_ARRAY)
@@ -222,7 +222,7 @@ __attribute__((noinline)) static lang_node *parse_fn(lang_parser *ps, int named)
         return 0;
     if (PS_TOK(ps).t == T_ARROW) {
         if (!named)
-            return parse_fail(ps, "a result type is not built");
+            return parse_fail(ps, "a literal answers the host one word: write no -> type");
         if (parse_next(ps) != 0 || parse_type(ps, fn) != 0)
             return 0;
         if (fn->type == MOTH_T_U8_ARRAY)
