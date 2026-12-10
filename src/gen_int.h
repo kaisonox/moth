@@ -1,0 +1,67 @@
+/* What the code generator's files share. gen.h is what the chunk sees of
+   it; this is what its files see of one another:
+
+     gen.c       errors, the instruction buffer and its labels, registers
+                 and the frame, names, types; and the programs, linked
+     gen_loop.c  loops, unrolled or repeated by the VM
+
+   They call one another round: an expression holds a call, a call to a
+   function of the chunk's own inlines its block, a block holds statements,
+   and statements hold expressions and loops. */
+#ifndef MOTH_GEN_INT_H
+#define MOTH_GEN_INT_H
+
+#include "lang.h"
+#include "gen.h"
+#include "isa.h"
+
+#define GEN_INSN(op_, d, s, o, k) \
+    ((moth_insn){ .op = (uint8_t)(op_), .regs = (uint8_t)(((s) << 4) | (d)), .off = (int16_t)(o), .imm = (int32_t)(k) })
+
+#define GEN_FP      10
+#define GEN_CTX     6       /* r1 on entry to a function the host runs, kept here */
+#define GEN_NOREG   (-1)
+
+/* A value an expression has left: in a register, or a constant not yet in one. */
+typedef struct gen_val {
+    int reg;
+    uint8_t type;
+    uint8_t is_const;
+    uint8_t copy;           /* a constant only in this copy of an unrolled loop, which knows
+                               the loop's name: where the VM repeats the loop it is a value */
+    int64_t k;
+} gen_val;
+
+typedef struct gen_label {
+    int32_t head;           /* the last jump to it, chained through off; -1 for none */
+    int32_t pos;            /* -1 until placed */
+} gen_label;
+
+#define GEN_NO_CTX "a function with a name does not see the context of the function it is called inside"
+
+/* ---- gen.c -------------------------------------------------------------- */
+
+int gen_fail(gen_comp *g, const lang_node *n, const char *what);
+int gen_fail_plain(gen_comp *g, const lang_node *n, const char *what);
+int gen_emit(gen_comp *g, gen_code *c, moth_insn in);
+gen_label *gen_label_new(gen_comp *g);
+int gen_jump(gen_comp *g, gen_code *c, uint8_t op, int dst, int src, int32_t imm, gen_label *l);
+void gen_place(gen_code *c, gen_label *l);
+int gen_reg(gen_comp *g, gen_code *c, const lang_node *at);
+void gen_free(gen_code *c, gen_val *v);
+int gen_slot(gen_comp *g, gen_code *c, const lang_node *at);
+int gen_fits32(int64_t k);
+int gen_mov_k(gen_comp *g, gen_code *c, int dst, int64_t k);
+int gen_inreg(gen_comp *g, gen_code *c, gen_val *v, const lang_node *at);
+gen_local *gen_local_find(gen_code *c, const char *s, uint32_t n);
+int gen_is_int(uint8_t t);
+uint8_t gen_arith_type(uint8_t a, uint8_t b);
+int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
+int gen_block(gen_comp *g, gen_code *c, const lang_node *b);
+int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label *l);
+
+/* ---- gen_loop.c --------------------------------------------------------- */
+
+int gen_loop(gen_comp *g, gen_code *c, const lang_node *n);
+
+#endif
