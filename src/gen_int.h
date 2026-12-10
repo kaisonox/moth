@@ -101,7 +101,7 @@ int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 
 /* ---- gen_stmt.c --------------------------------------------------------- */
 
-int gen_return(gen_comp *g, gen_code *c, const lang_node *n);
+int gen_return(gen_comp *g, gen_code *c, const lang_node *at, const lang_node *e);
 int gen_stmt(gen_comp *g, gen_code *c, const lang_node *n);
 int gen_block(gen_comp *g, gen_code *c, const lang_node *b);
 

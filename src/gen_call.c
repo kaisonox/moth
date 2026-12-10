@@ -305,14 +305,7 @@ __attribute__((noinline)) static int gen_fallible(gen_comp *g, gen_code *c, cons
 static int gen_body_inline(gen_comp *g, gen_code *c, const lang_node *lit)
 {
     if (lit->arrow) {
-        lang_node ret;
-
-        __builtin_memset(&ret, 0, sizeof(ret));
-        ret.kind = N_RETURN;
-        ret.line = lit->b->line;
-        ret.col = lit->b->col;
-        ret.a = (lang_node *)lit->b;
-        if (gen_return(g, c, &ret) != 0)
+        if (gen_return(g, c, lit->b, lit->b) != 0)
             return -1;
     } else if (gen_block(g, c, lit->b) != 0) {
         return -1;

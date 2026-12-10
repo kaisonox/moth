@@ -360,14 +360,7 @@ int gen_call_site(gen_comp *g, gen_code *c, gen_ool *to, const lang_node *at, mo
 int gen_body(gen_comp *g, gen_code *c, const lang_node *body, int arrow)
 {
     if (arrow) {
-        lang_node ret;
-
-        __builtin_memset(&ret, 0, sizeof(ret));
-        ret.kind = N_RETURN;
-        ret.line = body->line;
-        ret.col = body->col;
-        ret.a = (lang_node *)body;
-        if (gen_return(g, c, &ret) != 0)
+        if (gen_return(g, c, body, body) != 0)
             return -1;
     } else if (gen_block(g, c, body) != 0) {
         return -1;

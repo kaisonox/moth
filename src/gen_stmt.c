@@ -197,10 +197,7 @@ __attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const 
     if (!gen_compatible(type, v.type))
         return gen_fail_plain(g, n, "a value of the wrong type");
     if (n->op != T_ASSIGN) {
-        lang_node fake = *lv;
-
-        fake.next = 0;
-        if (gen_expr(g, c, &fake, &old) != 0 || gen_inreg(g, c, &v, n) != 0)
+        if (gen_expr(g, c, lv, &old) != 0 || gen_inreg(g, c, &v, n) != 0)
             return -1;
         if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | gen_compound_code(n->op),
                                     old.reg, v.reg, 0, 0)) != 0)
@@ -424,23 +421,24 @@ __attribute__((noinline)) static int gen_percpu_decl(gen_comp *g, const lang_nod
     return 0;
 }
 
-int gen_return(gen_comp *g, gen_code *c, const lang_node *n)
+/* `return e`, or `return` with `e` 0: refused at `at`. */
+int gen_return(gen_comp *g, gen_code *c, const lang_node *at, const lang_node *e)
 {
     gen_val v;
 
-    if (n->a == 0) {
+    if (e == 0) {
         if (c->answer != MOTH_T_VOID)
-            return gen_fail_plain(g, n, "a return with no value where another returns one");
+            return gen_fail_plain(g, at, "a return with no value where another returns one");
         c->returns_void = 1;
         if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 0, 0, 0, 0)) != 0)
             return -1;
         return gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, c->exit);
     }
-    if (gen_expr(g, c, n->a, &v) != 0)
+    if (gen_expr(g, c, e, &v) != 0)
         return -1;
     if (v.type == MOTH_T_VOID || c->returns_void ||
         (c->answer != MOTH_T_VOID && !gen_compatible(c->answer, v.type)))
-        return gen_fail_plain(g, n, "a return of another type than this function's other returns");
+        return gen_fail_plain(g, at, "a return of another type than this function's other returns");
     if (c->answer == MOTH_T_VOID)
         c->answer = v.type;
     if (v.is_const) {
@@ -495,7 +493,7 @@ int gen_stmt(gen_comp *g, gen_code *c, const lang_node *n)
         return 0;
     }
     case N_RETURN:
-        return gen_return(g, c, n);
+        return gen_return(g, c, n, n->a);
     case N_FOR: case N_WHILE:
         return gen_loop(g, c, n);
     case N_BREAK: case N_CONTINUE: {
