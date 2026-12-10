@@ -73,9 +73,10 @@ typedef struct gen_range {
     int64_t from;               /* its start, where that is a constant */
     uint64_t trips;             /* the copies at most: max, or a constant range's span if fewer */
     int konst;                  /* the start is a constant */
-    int test;                   /* a copy is tested before it runs: a while, or an end that is a value */
     int cut;                    /* the bound and not the range ends it, so its else may run */
-    int ilim, ivar;             /* the slots of the end and of the name, where they are values */
+    int ilim;                   /* the slot of the end, unless both ends are constants: a copy
+                                   is then tested against it, as a while's is against its test */
+    int ivar;                   /* the slot of the name, where its start is a value */
     uint32_t start;             /* where the loop's code begins, its range's included */
 } gen_range;
 
@@ -89,7 +90,6 @@ static int gen_loop_range(gen_comp *g, gen_code *c, const lang_node *n, gen_rang
     __builtin_memset(rg, 0, sizeof(*rg));
     rg->start = c->n;
     rg->trips = n->ival;
-    rg->test = 1;
     rg->cut = 1;
     if (n->kind != N_FOR)
         return 0;
@@ -110,7 +110,6 @@ static int gen_loop_range(gen_comp *g, gen_code *c, const lang_node *n, gen_rang
     if (a.is_const && b.is_const) {
         int64_t span = b.k - a.k;
 
-        rg->test = 0;
         if (span < 0)
             span = 0;
         rg->cut = (uint64_t)span > rg->trips;   /* the bound, not the range, ended it */
@@ -169,13 +168,13 @@ static int gen_range_start(gen_comp *g, gen_code *c, const gen_range *rg, int r)
 /* The count a repeated loop's body runs for, into r1: a range's span where an
    end is a value, kept in a slot `*kslot` too for its else, or else its max. */
 __attribute__((noinline)) static int gen_rolled_count(gen_comp *g, gen_code *c, const lang_node *n,
-                                                      const gen_range *rg, int span, int *kslot)
+                                                      const gen_range *rg, int *kslot)
 {
     int rc, ra;
 
     if ((rc = gen_reg(g, c, n)) < 0)
         return -1;
-    if (span) {
+    if (rg->ilim != 0) {
         if ((ra = gen_reg(g, c, n)) < 0 ||
             gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, rc, GEN_FP, rg->ilim, 0)) != 0 ||
             gen_range_start(g, c, rg, ra) != 0 ||
@@ -295,7 +294,7 @@ fail:
 /* After a repeated loop: r0 says how it ended, and so whether a return in it
    leaves, and whether its else, which follows, is stepped over for `out`. */
 __attribute__((noinline)) static int gen_rolled_after(gen_comp *g, gen_code *c, const lang_node *n,
-                                                      const gen_range *rg, int span, int kslot,
+                                                      const gen_range *rg, int kslot,
                                                       int rslot, int returned, gen_label *out)
 {
     if (returned &&
@@ -304,12 +303,12 @@ __attribute__((noinline)) static int gen_rolled_after(gen_comp *g, gen_code *c, 
          gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, c->exit) != 0))
         return -1;
     if (n->c != 0) {
-        if (n->kind == N_FOR && !rg->test && !rg->cut) {
+        if (!rg->cut) {
             if (gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, out) != 0)   /* the range ends first */
                 return -1;
         } else if (gen_jump(g, c, ISA_JMP | ISA_K | ISA_JNE, 0, -1, 0, out) != 0) {
             return -1;
-        } else if (span) {
+        } else if (kslot != 0) {       /* the span, which may be fewer than the max */
             if (gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, 0, GEN_FP, kslot, 0)) != 0 ||
                 gen_jump(g, c, ISA_JMP | ISA_K | ISA_JLT, 0, -1, (int32_t)rg->trips, out) != 0)
                 return -1;
@@ -331,12 +330,11 @@ __attribute__((noinline)) static int gen_loop_rolled(gen_comp *g, gen_code *c, c
 {
     gen_label *out;
     gen_ool *o;
-    int span = n->kind == N_FOR && rg->test;
     int islot = 0, rslot, kslot = 0, returned = 0;
 
     if ((rslot = gen_slot(g, c, n)) == 0 || (n->kind == N_FOR && (islot = gen_slot(g, c, n)) == 0))
         return -1;
-    if (gen_rolled_count(g, c, n, rg, span, &kslot) != 0)
+    if (gen_rolled_count(g, c, n, rg, &kslot) != 0)
         return -1;
     if ((o = lang_new(g->ar, sizeof(*o))) == 0)
         return lang_fail(g->e, n->line, n->col, "the chunk is past the compile arena", 0, 0);
@@ -347,7 +345,7 @@ __attribute__((noinline)) static int gen_loop_rolled(gen_comp *g, gen_code *c, c
     if (gen_call_site(g, c, o, n,
                       GEN_INSN(ISA_JMP | ISA_CALL, 0, ISA_MOTH_REPEAT, (int32_t)rg->trips, 0)) != 0 ||
         (out = gen_label_new(g)) == 0 || gen_rolled_body(g, c, n, rg, o, islot, rslot, &returned) != 0 ||
-        gen_rolled_after(g, c, n, rg, span, kslot, rslot, returned, out) != 0)
+        gen_rolled_after(g, c, n, rg, kslot, rslot, returned, out) != 0)
         return -1;
     if (n->c != 0 && gen_block(g, c, n->c) != 0)
         return -1;
@@ -364,7 +362,7 @@ static int gen_copy_test(gen_comp *g, gen_code *c, const lang_node *n, const gen
 
     if (n->kind == N_WHILE)
         return gen_branch(g, c, n->a, 0, out);         /* false: out of the loop */
-    if (!rg->test)
+    if (rg->ilim == 0)
         return 0;
     if (rg->konst) {
         /* this copy's name is a constant: the limit needs a register, and
