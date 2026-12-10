@@ -2147,31 +2147,31 @@ static uint64_t gen_trips(const lang_node *n)
     return trips;
 }
 
-static uint64_t gen_count(const lang_node *n);
+static uint64_t gen_count(const lang_node *n, uint32_t unroll);
 
 /* What one copy of a loop's body weighs: a while's test is in each. */
-static uint64_t gen_loop_body(const lang_node *n)
+static uint64_t gen_loop_body(const lang_node *n, uint32_t unroll)
 {
-    return gen_count(n->b) + (n->kind == N_WHILE ? gen_count(n->a) : 0);
+    return gen_count(n->b, unroll) + (n->kind == N_WHILE ? gen_count(n->a, unroll) : 0);
 }
 
 /* The nodes of `n` and what follows it, to a cap, each as it compiles: a
    loop the VM repeats as its body once, and one that unrolls as a body for
    each copy, so the loops around it weigh it as they will hold it. */
-static uint64_t gen_count(const lang_node *n)
+static uint64_t gen_count(const lang_node *n, uint32_t unroll)
 {
     uint64_t k = 0;
 
     for (; n != 0 && k < GEN_COUNT_CAP; n = n->next) {
         if (n->kind == N_FOR || n->kind == N_WHILE) {
-            uint64_t per = gen_loop_body(n), all = gen_trips(n) * per;
+            uint64_t per = gen_loop_body(n, unroll), all = gen_trips(n) * per;
 
             if (all == 0)
                 all = per;              /* no copies: the body, compiled where no run reaches */
 
-            k += 1 + gen_count(n->a) + (all > GEN_UNROLL_NODES ? per : all) + gen_count(n->c);
+            k += 1 + gen_count(n->a, unroll) + (all > unroll ? per : all) + gen_count(n->c, unroll);
         } else {
-            k += 1 + gen_count(n->a) + gen_count(n->b) + gen_count(n->c);
+            k += 1 + gen_count(n->a, unroll) + gen_count(n->b, unroll) + gen_count(n->c, unroll);
         }
     }
     return k < GEN_COUNT_CAP ? k : GEN_COUNT_CAP;
@@ -2412,7 +2412,7 @@ __attribute__((noinline)) static int gen_loop(gen_comp *g, gen_code *c, const la
     /* past a few copies, the VM repeats it. Weighed as gen_count weighs it
        for the loops around it, so what they counted is what it is: no more
        copies than gen_trips, each no more than its body counted */
-    if (trips != 0 && gen_trips(n) * gen_loop_body(n) > GEN_UNROLL_NODES) {
+    if (trips != 0 && gen_trips(n) * gen_loop_body(n, g->unroll) > g->unroll) {
         r = gen_loop_rolled(g, c, n, &var, konst ? a.k : 0, konst, test, cut, trips, ilim, ivar);
         c->frame = frame;
         return r;

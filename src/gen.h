@@ -159,6 +159,8 @@ typedef struct gen_comp {
     uint32_t inlining;          /* calls open at once */
     uint32_t ctx_size;
     uint32_t max_insns;         /* in one program */
+    uint32_t unroll;            /* the nodes a loop's copies may weigh and be unrolled:
+                                   GEN_UNROLL_NODES but where a test compares */
     uint64_t max_cost;          /* the steps of its longest run, as the env's */
     uintptr_t floor;
 } gen_comp;

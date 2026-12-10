@@ -127,6 +127,16 @@ static inline int lang_too_deep(uintptr_t floor)
 int lang_eq(const char *a, uint32_t alen, const char *z);    /* a[0..alen) == z */
 int lang_same(const char *a, const char *b, uint32_t n);    /* memcmp(a, b, n) == 0 */
 
+/* ---- compiling ------------------------------------------------------------ */
+
+/* moth_compile, with the nodes a loop's copies may weigh and be unrolled
+   given: moth_compile gives GEN_UNROLL_NODES. 0 has the VM repeat every loop
+   with a body, and UINT32_MAX unrolls every one the instructions allow. A
+   chunk means the same whichever it is given, which is what a test that
+   compiles it more than one way checks. */
+int lang_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *src, size_t len,
+                 const moth_lang_limits *lim, uint32_t unroll, const moth_alloc *a, moth_lang_error *e);
+
 /* ---- the language's own helpers ------------------------------------------- */
 
 #define LANG_H_FAULT    (MOTH_LANG_HELPERS + 1)     /* r1: a moth_lang_fault */

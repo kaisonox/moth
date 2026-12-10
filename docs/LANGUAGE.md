@@ -440,6 +440,7 @@ advance that this table should exist.
 | L9 | A percpu value summed at top level is the sum of every add made to it | many CPUs adding at once under load; the sum against a count the host keeps |
 | L10 | A chunk run twice unchanged changes nothing but what its initializers assign | a chunk run twice: every global and percpu value as it was |
 | L11 | Nothing a `drop` frees is still inside a run | drop under load, many times; the host's fault count stays 0 |
+| L12 | A chunk means the same however its loops compile: unrolled, repeated by the VM, or as the compiler chooses. One way may be refused where another is not only for a limit, of instructions, steps, calls or stack | `make fuzz-lang`, which compiles each chunk all three ways and compares every run's end and every name's value |
 
 ## 14. Open
 

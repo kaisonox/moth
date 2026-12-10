@@ -243,8 +243,8 @@ static int chunk_build(moth_chunk *c, moth_state *s, gen_comp *g, const moth_all
     return 0;
 }
 
-int moth_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *src, size_t len,
-                 const moth_lang_limits *lim, const moth_alloc *a, moth_lang_error *e)
+int lang_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *src, size_t len,
+                 const moth_lang_limits *lim, uint32_t unroll, const moth_alloc *a, moth_lang_error *e)
 {
     lang_arena ar = { a, 0, 0, 0 };
     uint32_t arena = lim != 0 ? lim->arena : 0;      /* no limits is every default */
@@ -284,6 +284,7 @@ int moth_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *sr
     g->floor = ps->floor;
     g->max_insns = insns;
     g->max_cost = lim != 0 ? lim->cost : 0;
+    g->unroll = unroll;
     if (gen_chunk(g, chunk) != 0)
         goto out;
     if ((c = a->alloc(a->ud, sizeof(*c))) == 0) {
@@ -310,6 +311,12 @@ out:
     }
     lang_arena_free(&ar);
     return rc;
+}
+
+int moth_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *src, size_t len,
+                 const moth_lang_limits *lim, const moth_alloc *a, moth_lang_error *e)
+{
+    return lang_compile(out, s, space, src, len, lim, GEN_UNROLL_NODES, a, e);
 }
 
 int moth_chunk_run(moth_chunk *c, moth_exec *x, void *user, uint64_t *answer)
