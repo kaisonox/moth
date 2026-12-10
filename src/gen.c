@@ -13,6 +13,18 @@ int gen_fail_plain(gen_comp *g, const lang_node *n, const char *what)
     return lang_fail(g->e, n->line, n->col, what, 0, 0);
 }
 
+/* `size` bytes of the compile arena, zeroed, or 0 with the chunk refused at
+   `at`, or at the line being compiled where `at` is 0. */
+void *gen_new(gen_comp *g, const lang_node *at, uint32_t size)
+{
+    void *p = lang_new(g->ar, size);
+
+    if (p == 0)
+        lang_fail(g->e, at != 0 ? at->line : g->line, at != 0 ? at->col : 0,
+                  "the chunk is past the compile arena", 0, 0);
+    return p;
+}
+
 /* An error about a whole expression points at where it starts. */
 int gen_fail_start(gen_comp *g, const lang_node *n, const char *what)
 {
@@ -49,12 +61,10 @@ int gen_emit(gen_comp *g, gen_code *c, moth_insn in)
 
 gen_label *gen_label_new(gen_comp *g)
 {
-    gen_label *l = lang_new(g->ar, sizeof(*l));
+    gen_label *l = gen_new(g, 0, sizeof(*l));
 
-    if (l == 0) {
-        lang_fail(g->e, g->line, 0, "the chunk is past the compile arena", 0, 0);
+    if (l == 0)
         return 0;
-    }
     l->head = -1;
     l->pos = -1;
     return l;
@@ -209,10 +219,8 @@ gen_sym *gen_sym_find(gen_comp *g, const char *s, uint32_t n)
             return v;
     if ((cn = gen_state_find(g, s, n)) == 0)
         return 0;
-    if ((v = lang_new(g->ar, sizeof(*v))) == 0) {
-        lang_fail(g->e, g->line, 0, "the chunk is past the compile arena", 0, 0);
+    if ((v = gen_new(g, 0, sizeof(*v))) == 0)
         return 0;
-    }
     v->name = cn->name;
     v->nlen = cn->nlen;
     v->idx = cn->slot;
@@ -343,10 +351,10 @@ uint8_t gen_arith_type(uint8_t a, uint8_t b)
    where it is, to be patched once the program is laid out. */
 int gen_call_site(gen_comp *g, gen_code *c, gen_ool *to, const lang_node *at, moth_insn call)
 {
-    gen_site *site = lang_new(g->ar, sizeof(*site));
+    gen_site *site = gen_new(g, at, sizeof(*site));
 
     if (site == 0)
-        return lang_fail(g->e, at->line, at->col, "the chunk is past the compile arena", 0, 0);
+        return -1;
     site->from = c->self;
     site->pc = c->n;
     site->to = to;
@@ -420,8 +428,8 @@ static int gen_link(gen_comp *g, gen_code *prog)
         n++;
     if (n == 0)
         return 0;
-    if ((order = lang_new(g->ar, n * sizeof(*order))) == 0)
-        return lang_fail(g->e, g->line, 0, "the chunk is past the compile arena", 0, 0);
+    if ((order = gen_new(g, 0, n * sizeof(*order))) == 0)
+        return -1;
     at = n;
     gen_order(prog, 0, order, &at);
 

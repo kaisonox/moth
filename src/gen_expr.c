@@ -14,8 +14,8 @@ int gen_touch_global(gen_comp *g, gen_code *c, const gen_sym *sym, int set, cons
     for (t = c->touched; t != 0 && t->sym != sym; t = t->next)
         ;
     if (t == 0) {
-        if ((t = lang_new(g->ar, sizeof(*t))) == 0)
-            return lang_fail(g->e, at->line, at->col, "the chunk is past the compile arena", 0, 0);
+        if ((t = gen_new(g, at, sizeof(*t))) == 0)
+            return -1;
         t->sym = sym;
         t->next = c->touched;
         c->touched = t;

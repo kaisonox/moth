@@ -255,10 +255,10 @@ __attribute__((noinline)) static int gen_fallible(gen_comp *g, gen_code *c, cons
         if (gen_stmt(g, c, alt) != 0)
             return -1;
     } else if (alt->kind == N_BLOCK) {
-        gen_local *scope = c->locals, *err = lang_new(g->ar, sizeof(*err));
+        gen_local *scope = c->locals, *err = gen_new(g, alt, sizeof(*err));
 
         if (err == 0)
-            return lang_fail(g->e, alt->line, alt->col, "the chunk is past the compile arena", 0, 0);
+            return -1;
         err->name = "err";
         err->nlen = 3;
         err->type = MOTH_T_S64;
@@ -374,8 +374,8 @@ static int gen_inline_args(gen_comp *g, gen_code *c, const lang_node *n, const l
     }
     *params = 0;
     for (p = lit->a, i = 0; p != 0; p = p->next, i++) {
-        if ((l = lang_new(g->ar, sizeof(*l))) == 0)
-            return lang_fail(g->e, n->line, n->col, "the chunk is past the compile arena", 0, 0);
+        if ((l = gen_new(g, n, sizeof(*l))) == 0)
+            return -1;
         l->name = p->name;
         l->nlen = p->nlen;
         l->type = p->type;
@@ -481,10 +481,8 @@ static gen_ool *gen_ool_get(gen_comp *g, gen_code *c, gen_fn *f, const lang_node
     for (o = prog->ools; o != 0; o = o->next)
         if (o->f == f)
             return o;
-    if ((o = lang_new(g->ar, sizeof(*o))) == 0) {
-        lang_fail(g->e, at->line, at->col, "the chunk is past the compile arena", 0, 0);
+    if ((o = gen_new(g, at, sizeof(*o))) == 0)
         return 0;
-    }
     o->f = f;
     o->at = f->node;
     o->all = g->ools;
@@ -503,10 +501,8 @@ static gen_ool *gen_ool_get(gen_comp *g, gen_code *c, gen_fn *f, const lang_node
         if ((s = gen_slot(g, k, p)) == 0 ||
             gen_emit(g, k, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, i, s, 0)) != 0)
             return 0;
-        if ((l = lang_new(g->ar, sizeof(*l))) == 0) {
-            lang_fail(g->e, p->line, p->col, "the chunk is past the compile arena", 0, 0);
+        if ((l = gen_new(g, p, sizeof(*l))) == 0)
             return 0;
-        }
         l->name = p->name;
         l->nlen = p->nlen;
         l->type = p->type;

@@ -48,6 +48,7 @@ typedef struct gen_label {
 int gen_fail(gen_comp *g, const lang_node *n, const char *what);
 int gen_fail_plain(gen_comp *g, const lang_node *n, const char *what);
 int gen_fail_start(gen_comp *g, const lang_node *n, const char *what);
+void *gen_new(gen_comp *g, const lang_node *at, uint32_t size);
 int gen_emit(gen_comp *g, gen_code *c, moth_insn in);
 gen_label *gen_label_new(gen_comp *g);
 int gen_jump(gen_comp *g, gen_code *c, uint8_t op, int dst, int src, int32_t imm, gen_label *l);

@@ -336,8 +336,8 @@ __attribute__((noinline)) static int gen_loop_rolled(gen_comp *g, gen_code *c, c
         return -1;
     if (gen_rolled_count(g, c, n, rg, &kslot) != 0)
         return -1;
-    if ((o = lang_new(g->ar, sizeof(*o))) == 0)
-        return lang_fail(g->e, n->line, n->col, "the chunk is past the compile arena", 0, 0);
+    if ((o = gen_new(g, n, sizeof(*o))) == 0)
+        return -1;
     o->at = n;
     o->share = c;
     o->all = g->ools;

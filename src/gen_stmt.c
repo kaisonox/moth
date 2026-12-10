@@ -224,8 +224,8 @@ static int gen_let_array(gen_comp *g, gen_code *c, const lang_node *n)
 
     if (c->frame + size > MOTH_STACK)
         return gen_fail(g, n, "a program's values past its 512-byte stack");
-    if ((l = lang_new(g->ar, sizeof(*l))) == 0)
-        return lang_fail(g->e, n->line, n->col, "the chunk is past the compile arena", 0, 0);
+    if ((l = gen_new(g, n, sizeof(*l))) == 0)
+        return -1;
     c->frame += size;
     if (c->frame > c->frame_max)
         c->frame_max = c->frame;
@@ -259,8 +259,8 @@ __attribute__((noinline)) static int gen_let(gen_comp *g, gen_code *c, const lan
         return gen_fail(g, n, "a let needs a value");
     if (n->type != MOTH_T_VOID && !gen_compatible(n->type, v.type))
         return gen_fail(g, n, "a value of another type than the let says");
-    if ((l = lang_new(g->ar, sizeof(*l))) == 0)
-        return lang_fail(g->e, n->line, n->col, "the chunk is past the compile arena", 0, 0);
+    if ((l = gen_new(g, n, sizeof(*l))) == 0)
+        return -1;
     l->name = n->name;
     l->nlen = n->nlen;
     l->type = n->type != MOTH_T_VOID ? n->type : v.type;
@@ -333,8 +333,8 @@ __attribute__((noinline)) static int gen_global_decl(gen_comp *g, gen_code *c, c
     } else {
         if (g->e->what != 0)
             return -1;
-        if ((sym = lang_new(g->ar, sizeof(*sym))) == 0)
-            return lang_fail(g->e, n->line, n->col, "the chunk is past the compile arena", 0, 0);
+        if ((sym = gen_new(g, n, sizeof(*sym))) == 0)
+            return -1;
         if (gen_state_slot(g, n, MOTH_K_GLOBAL, &sym->idx) != 0)
             return -1;
         sym->name = n->name;
@@ -382,8 +382,8 @@ __attribute__((noinline)) static int gen_fn_decl(gen_comp *g, const lang_node *n
     }
     if (np > GEN_MAX_PARAMS)
         return gen_fail(g, n, "a function of more parameters than a chunk holds");
-    if ((f = lang_new(g->ar, sizeof(*f))) == 0)
-        return lang_fail(g->e, n->line, n->col, "the chunk is past the compile arena", 0, 0);
+    if ((f = gen_new(g, n, sizeof(*f))) == 0)
+        return -1;
     f->name = n->name;
     f->nlen = n->nlen;
     f->node = n;
@@ -405,8 +405,8 @@ __attribute__((noinline)) static int gen_percpu_decl(gen_comp *g, const lang_nod
     } else {
         if (g->e->what != 0)
             return -1;
-        if ((sym = lang_new(g->ar, sizeof(*sym))) == 0)
-            return lang_fail(g->e, n->line, n->col, "the chunk is past the compile arena", 0, 0);
+        if ((sym = gen_new(g, n, sizeof(*sym))) == 0)
+            return -1;
         if (gen_state_slot(g, n, MOTH_K_PERCPU, &sym->idx) != 0)
             return -1;
         sym->name = n->name;
