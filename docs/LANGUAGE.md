@@ -266,9 +266,9 @@ host reports, per function or per table.
 | `[a, b, c]` | an array whose length is a constant. `for x in` it, or index it |
 
 `u8(e)` … `s64(e)` convert: keep the low bits of the width, then extend, with
-the sign for `s*`. A host field that carries a 32-bit `int` in the low half
-of 64 bits reads `-100` as `0xffffff9c`, so `s32(e.v(0)) == -100` is the
-comparison that holds. A mask does not do it: `e.v(0) & 0xffffffff` is
+the sign for `s*`. A host field declared `u64` that carries a 32-bit `int`
+in the low half of 64 bits reads `-100` as `0xffffff9c`, so `s32(e.v(0)) ==
+-100` is the comparison that holds; one declared `s32` reads `-100` (§10). A mask does not do it: `e.v(0) & 0xffffffff` is
 still `0xffffff9c`.
 
 Signedness follows C: a comparison or a shift is unsigned when either side is.
@@ -332,8 +332,16 @@ provider when the chunk is compiled.
 | The provider declares | Each with | So the compiler can |
 |---|---|---|
 | **host functions** | name, parameter and result types — a function among them — the errors it may return, cost, and where it may be called | type-check `host.later(1, fn(e) {…})`, demand `else`, refuse a call in the wrong place |
-| **context types** | the fields of the record a function it takes is run with: name, offset, type, and a count for an indexed one | compile `e.x`, `e.v(1)` and `e.v(i)`; refuse `e.z` |
+| **context types** | the fields of the record a function it takes is run with: name, offset, type, and a count for an indexed one. A field's type is its width and sign, `u8` … `u64` and `s8` … `s64`, and whether it is stored big-endian | compile `e.x`, `e.v(1)` and `e.v(i)`; refuse `e.z` |
 | **constants** | name, value | `SIZES`, `EFAULT` |
+
+A field is read as the host's record holds it, so the host passes its own
+struct and copies nothing: `e.f` loads the field's width at its offset, at
+any alignment, and widens it to `u64`, or to `s64` with its sign for an
+`s*` field; a big-endian one, a port in a packet header, is turned into the
+number it holds as it is read. An indexed field's elements lie a width
+apart. A field that does not lie inside its record's size, every element of
+it, is refused where it is read: the host declared it wrong.
 
 A host function that takes a function gets the index of the program it
 compiled to. The host fetches that program from the chunk and runs it, with

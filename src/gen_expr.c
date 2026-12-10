@@ -324,18 +324,73 @@ int gen_bool_value(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     return 0;
 }
 
-/* The field of the context `n`, a dot, names; or 0, refused. */
+/* A field's width in bytes, or 0 for a type no field has; whether it is
+   signed into *sg. */
+static uint32_t gen_field_width(uint8_t type, int *sg)
+{
+    uint8_t t = (uint8_t)(type & ~MOTH_BE);
+
+    *sg = t == MOTH_T_S8 || t == MOTH_T_S16 || t == MOTH_T_S32 || t == MOTH_T_S64;
+    if (t == MOTH_T_U8 || t == MOTH_T_S8)
+        return 1;
+    if (t == MOTH_T_U16 || t == MOTH_T_S16)
+        return 2;
+    if (t == MOTH_T_U32 || t == MOTH_T_S32)
+        return 4;
+    return t == MOTH_T_U64 || t == MOTH_T_S64 ? 8 : 0;
+}
+
+/* The field of the context `n`, a dot, names; or 0, refused. A field is
+   read only where it lies inside its record, every element of it, and
+   where a load's offset reaches its last element. */
 static const moth_field *gen_ctx_field(gen_comp *g, gen_code *c, const lang_node *n)
 {
     const moth_field *f = 0;
-    uint32_t i;
+    uint32_t i, w, end;
+    int sg;
 
     for (i = 0; i < c->ctx->nfields; i++)
         if (lang_eq(n->name, n->nlen, c->ctx->fields[i].name))
             f = &c->ctx->fields[i];
-    if (f == 0)
+    if (f == 0) {
         gen_fail(g, n, "the context has no such field");
+        return 0;
+    }
+    if ((w = gen_field_width(f->type, &sg)) == 0) {
+        gen_fail(g, n, "the host declared this field with a type no field has");
+        return 0;
+    }
+    end = f->off + w * (f->count != 0 ? f->count : 1);
+    if (end > c->ctx->size) {
+        gen_fail(g, n, "the host declared this field past its context's size");
+        return 0;
+    }
+    if (end > 32768) {
+        gen_fail(g, n, "the host declared this field past the 32 KiB a load of the context reaches");
+        return 0;
+    }
     return f;
+}
+
+/* A field into `dst`, from `base` plus `off`: its width, turned from
+   big-endian when it is stored so, and widened as its sign says. */
+__attribute__((noinline)) static int gen_field_load(gen_comp *g, gen_code *c, const moth_field *f,
+                                                    int dst, int base, int off, gen_val *v)
+{
+    int sg;
+    uint32_t w = gen_field_width(f->type, &sg);
+    int swap = (f->type & MOTH_BE) && w > 1, sx = sg && w < 8;
+
+    v->type = sg ? MOTH_T_S64 : MOTH_T_U64;
+    v->reg = dst;
+    if (gen_emit(g, c, GEN_INSN(ISA_LDX | (sx && !swap ? ISA_MEMSX : ISA_MEM) | gen_size_of((uint8_t)w),
+                                dst, base, off, 0)) != 0)
+        return -1;
+    if (swap && gen_emit(g, c, GEN_INSN(ISA_ALU | ISA_X | ISA_END, dst, 0, 0, 8 * w)) != 0)
+        return -1;
+    if (swap && sx && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, dst, dst, 8 * w, 0)) != 0)
+        return -1;
+    return 0;
 }
 
 /* `e.field(i)`: a field of the context that takes an index. */
@@ -344,6 +399,8 @@ __attribute__((noinline)) int gen_ctx_index(gen_comp *g, gen_code *c, const lang
     const lang_node *callee = n->a;
     const moth_field *f;
     gen_val iv;
+    uint32_t w;
+    int sg, r;
 
     if ((f = gen_ctx_field(g, c, callee)) == 0)
         return -1;
@@ -355,8 +412,8 @@ __attribute__((noinline)) int gen_ctx_index(gen_comp *g, gen_code *c, const lang
         return -1;
     if (!gen_is_int(iv.type))
         return gen_fail_plain(g, n->b, "an index is an integer");
+    w = gen_field_width(f->type, &sg);
     v->is_const = 0;
-    v->type = f->type;
     /* a constant one is an offset, and the load proves the read; one past
        the count is refused, unless only this copy of an unrolled loop
        knows it, which ends the run where it runs, as a[i] does */
@@ -369,20 +426,18 @@ __attribute__((noinline)) int gen_ctx_index(gen_comp *g, gen_code *c, const lang
             if (gen_fault_now(g, c, MOTH_LANG_RANGE) != 0)
                 return -1;
         }
-        if ((v->reg = gen_reg(g, c, n)) < 0)
+        if ((r = gen_reg(g, c, n)) < 0)
             return -1;
-        return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, GEN_CTX,
-                                       f->off + 8 * (int)k, 0));
+        return gen_field_load(g, c, f, r, GEN_CTX, f->off + (int)w * (int)k, v);
     }
     /* one that is a value is tested against the count, read as unsigned,
-       and the read is checked where it lands as it runs */
+       scaled by the width, and the read is checked where it lands as it runs */
     if (gen_range_check(g, c, iv.reg, f->count) != 0 ||
-        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_LSH, iv.reg, 0, 0, 3)) != 0 ||
-        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_ADD, iv.reg, GEN_CTX, 0, 0)) != 0 ||
-        gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, iv.reg, iv.reg, f->off, 0)) != 0)
+        (w > 1 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_LSH, iv.reg, 0, 0,
+                                          w == 8 ? 3 : w == 4 ? 2 : 1)) != 0) ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_ADD, iv.reg, GEN_CTX, 0, 0)) != 0)
         return -1;
-    v->reg = iv.reg;                    /* the index's register holds the value */
-    return 0;
+    return gen_field_load(g, c, f, iv.reg, iv.reg, f->off, v);    /* in the index's register */
 }
 
 int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
@@ -424,8 +479,7 @@ int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
             return gen_fail(g, n, "this field takes an index: name(i)");
         if ((v->reg = gen_reg(g, c, n)) < 0)
             return -1;
-        v->type = f->type;
-        return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, GEN_CTX, f->off, 0));
+        return gen_field_load(g, c, f, v->reg, GEN_CTX, f->off, v);
     }
     case N_CALL:
         if (gen_call(g, c, n, v) != 0)

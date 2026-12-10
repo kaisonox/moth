@@ -17,15 +17,29 @@ typedef enum moth_type {
     MOTH_T_FN,          /* a parameter only: a function literal, compiled to a program */
     MOTH_T_U8_ARRAY,    /* a parameter only: a `let b: u8[N]` by name, in two registers:
                            its address, then N. The helper writes at most N elements there */
+    MOTH_T_U8,          /* a field only: so many bytes, read as a u64 */
+    MOTH_T_U16,
+    MOTH_T_U32,
+    MOTH_T_S8,          /* a field only: so many bytes, its sign extended, read as an s64 */
+    MOTH_T_S16,
+    MOTH_T_S32,
 } moth_type;
 
-/* One field of a context. `e.name` reads 8 bytes at `off`; with `count` n,
-   `e.name(i)` reads the i-th of n, 8 bytes apart, i a constant. */
+/* Or'd into a field's type: the field is stored big-endian, in network
+   order, and read as the number it holds. */
+#define MOTH_BE         0x80
+
+/* One field of a context, as the host's own record lays it out. `e.name`
+   reads the field's width at `off`, at any alignment, and widens it to 64
+   bits as its type says; with `count` n, `e.name(i)` reads the i-th of n,
+   a width apart. The whole field, every element of it, lies inside the
+   record's `size`: a chunk that reads one that does not is refused. */
 typedef struct moth_field {
     const char *name;
     uint16_t off;
     uint8_t count;
-    uint8_t type;               /* MOTH_T_S64 or MOTH_T_U64 */
+    uint8_t type;               /* MOTH_T_U8 … MOTH_T_U64 or MOTH_T_S8 … MOTH_T_S64,
+                                   | MOTH_BE when it is stored big-endian */
 } moth_field;
 
 /* The read-only record the host passes a function it runs, as its one

@@ -90,6 +90,26 @@ static const moth_field rec_fields[] = {
 };
 static const moth_ctx_type rec = { rec_fields, 3, sizeof(trec) };
 
+/* A record as a host's own struct lays it out, 40 bytes: narrow fields, at
+   offsets no width divides, some big-endian. */
+static const moth_field net_fields[] = {
+    { "u8", 0, 0, MOTH_T_U8 },
+    { "s8", 1, 0, MOTH_T_S8 },
+    { "port", 2, 0, MOTH_T_U16 | MOTH_BE },
+    { "s16", 4, 0, MOTH_T_S16 },
+    { "w", 6, 3, MOTH_T_U16 },                  /* 6, 8, 10 */
+    { "s32", 12, 0, MOTH_T_S32 },
+    { "u32", 17, 0, MOTH_T_U32 },               /* at an odd offset */
+    { "b32", 21, 0, MOTH_T_S32 | MOTH_BE },
+    { "b64", 25, 0, MOTH_T_U64 | MOTH_BE },
+    { "bs", 33, 3, MOTH_T_S8 | MOTH_BE },       /* a byte has no order: 33, 34, 35 */
+    { "end", 36, 0, MOTH_T_U32 },               /* its last byte the record's */
+    { "past", 38, 0, MOTH_T_U32 },              /* two bytes past the record */
+    { "wpast", 36, 3, MOTH_T_U16 },             /* its last element past it */
+    { "bad", 0, 0, MOTH_T_HANDLE },             /* a type no field has */
+};
+static const moth_ctx_type net = { net_fields, 14, 40 };
+
 /* host.read(a): mem[a] for a below 8; past it, no answer, and the error 14. */
 static const uint64_t mem[8] = { 10, 11, 12, 13, 14, 15, 16, 17 };
 
@@ -144,6 +164,7 @@ static const moth_libfn fns[] = {
     { "host.two", 106, 3, 0, { MOTH_T_U8_ARRAY, MOTH_T_U8_ARRAY, MOTH_T_U64 }, MOTH_T_U64, MOTH_AT_TOP, 0, 1 },
     { "host.wide", 103, 5, 0, { MOTH_T_U64, MOTH_T_U64, MOTH_T_U64, MOTH_T_U64, MOTH_T_U64 },
       MOTH_T_U64, MOTH_AT_TOP, 0, 1 },
+    { "host.net", 100, 2, 0, { MOTH_T_U64, MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, &net, 0 },
 };
 static const moth_helper helpers[] = {
     { 100, 10, t_later, "host.later" },
@@ -155,7 +176,7 @@ static const moth_helper helpers[] = {
     { 106, 4, t_cstr, "host.cstr" },
 };
 static const moth_const consts[] = { { "K", 56 }, { "BIG", -5000000000LL } };
-static const moth_provider pv = { fns, 9, helpers, 7, consts, 2 };
+static const moth_provider pv = { fns, 10, helpers, 7, consts, 2 };
 static const moth_lang_limits lim = { 0, 0, 0, 0 };
 
 /* ---- harness -------------------------------------------------------------- */
@@ -805,7 +826,7 @@ static void test_index(void)
 /* Compiles `src`, runs its top level, and then its first function on `ctx`:
    that run's rc, the language's fault it ended with, and then the value of
    the global `name`, read before the chunk, and maybe the state, is freed. */
-static int ctx_run(const char *src, const trec *ctx, const char *name, uint64_t *value,
+static int ctx_run(const char *src, const void *ctx, const char *name, uint64_t *value,
                    moth_lang_fault *lf, int line)
 {
     moth_lang_error e;
@@ -927,6 +948,75 @@ static void test_ctx_index(void)
 }
 
 /* A loop, unrolled: `max` bounds it, `else` catches the bound. */
+/* A field is read as the host's record holds it: its width at its offset,
+   at any alignment, widened as its sign says, and turned from big-endian
+   when it is stored so. One that does not lie inside the record is refused
+   where it is read. */
+static void test_ctx_widths(void)
+{
+    uint8_t r[40];
+    moth_lang_fault lf;
+    uint64_t v;
+    int32_t s32 = -100000;
+    uint32_t u32 = 0xdeadbeef, end = 0x01020304;
+    int16_t s16 = -300;
+    uint16_t w[3] = { 7, 0xfffe, 9 };
+
+    memset(r, 0, sizeof(r));
+    r[0] = 0xf0;
+    r[1] = 0x80;                                /* -128 */
+    r[2] = 0x1f; r[3] = 0x90;                   /* 8080, in network order */
+    memcpy(r + 4, &s16, 2);
+    memcpy(r + 6, w, 6);
+    memcpy(r + 12, &s32, 4);
+    memcpy(r + 17, &u32, 4);
+    r[21] = 0xff; r[22] = 0xff; r[23] = 0xff; r[24] = 0xfe;    /* -2, big-endian */
+    r[25] = 0x01; r[26] = 0x02; r[32] = 0x08;   /* 0x0102000000000008 */
+    r[33] = 0xff; r[34] = 0x01; r[35] = 0x80;
+    memcpy(r + 36, &end, 4);
+
+#define NET(f) "global " f "\nhost.net(1, fn(p) { "
+    CHECK_EQ(ctx_run(NET("nw1: u64") "nw1 = p.u8 })", r, "nw1", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 0xf0);
+    CHECK_EQ(ctx_run(NET("nw2: s64") "nw2 = p.s8 })", r, "nw2", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, (uint64_t)-128);
+    CHECK_EQ(ctx_run(NET("nw3: u64") "nw3 = p.port })", r, "nw3", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 8080);
+    CHECK_EQ(ctx_run(NET("nw4: s64") "nw4 = p.s16 })", r, "nw4", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, (uint64_t)-300);
+    CHECK_EQ(ctx_run(NET("nw5: s64") "nw5 = p.s32 })", r, "nw5", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, (uint64_t)-100000);
+    CHECK_EQ(ctx_run(NET("nw6: u64") "nw6 = p.u32 })", r, "nw6", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 0xdeadbeef);
+    CHECK_EQ(ctx_run(NET("nw7: s64") "nw7 = p.b32 })", r, "nw7", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, (uint64_t)-2);
+    CHECK_EQ(ctx_run(NET("nw8: u64") "nw8 = p.b64 })", r, "nw8", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 0x0102000000000008ULL);
+    CHECK_EQ(ctx_run(NET("nw9: u64") "nw9 = p.end })", r, "nw9", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 0x01020304);
+
+    /* the sign is the field's: an s* field compares below 0, a u* one does not */
+    CHECK_EQ(ctx_run(NET("nwa: u64") "if p.s8 < 0 && p.b32 < 0 && p.u8 > 0 { nwa = 1 } })", r, "nwa", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 1);
+
+    /* indexed: a width apart, by a constant and by a value, past the count a fault */
+    CHECK_EQ(ctx_run(NET("nwb: u64") "nwb = p.w(0) + p.w(1) + p.w(2) })", r, "nwb", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 7 + 0xfffe + 9);
+    CHECK(ctx_run(NET("nwc: u64") "for i in 0..p.u8 max 4 { nwc += p.w(i) } })", r, "nwc", &v, &lf, __LINE__) < 0);
+    CHECK_EQ(lf, MOTH_LANG_RANGE);
+    CHECK_EQ(v, 7 + 0xfffe + 9);                /* what it added before stays */
+    CHECK_EQ(ctx_run(NET("nwd: s64") "for i in 0..u64(p.bs(1)) + 2 max 3 { nwd += p.bs(i) } })", r, "nwd", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, (uint64_t)(-1 + 1 - 128));
+    CHECK_EQ(ctx_run(NET("nwe: s64") "for i in 0..3 max 3 { nwe += p.bs(i) } })", r, "nwe", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, (uint64_t)(-1 + 1 - 128));
+#undef NET
+
+    /* a field the host laid past its record, or gave a type no field has */
+    REFUSE("host.net(1, fn(p) { let y = p.past })", 1, 30, "past its context's size");
+    REFUSE("host.net(1, fn(p) { let y = p.wpast(0) })", 1, 30, "past its context's size");
+    REFUSE("host.net(1, fn(p) { let y = p.bad })", 1, 30, "a type no field has");
+}
+
 static void test_loop(void)
 {
     const char *src =
@@ -2057,6 +2147,7 @@ int main(void)
     test_rolled();
     test_loop();
     test_ctx_index();
+    test_ctx_widths();
     test_named_scope();
     test_names();
     test_state();
