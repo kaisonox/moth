@@ -1135,6 +1135,9 @@ static void test_when(void)
     WHEN(L("(e.x & 2) != 0"), &t, 1);
     WHEN(L("(e.x & 4) != 0"), &t, 0);
     WHEN(L("(4 & e.x) == 0"), &t, 1);
+    WHEN(L("e.x & 2 != 0"), &t, 1);             /* & binds tighter than != */
+    WHEN(L("e.x & 4 != 0"), &t, 0);
+    WHEN(L("s8(e.v(0)) & 0xff == 0x9c && e.x & 3 == 3"), &t, 1);
     WHEN(L("(s8(e.v(0)) & 0xff) == 0x9c"), &t, 1);
     WHEN(L("(e.s & BIG) == BIG"), &t9, 1);      /* a mask of 64 bits */
 
@@ -1220,6 +1223,44 @@ static void test_when(void)
     strcat(many, " => 1)");
     REFUSE(many, 0, 0, "at most 16 tests");
 #undef L
+}
+
+/* The order operators bind in: C's, but for & ^ |, which bind tighter than
+   the comparisons. C's reading of a mix puts a bool under & ^ |, which is
+   refused, so no chunk that compiled means another thing. */
+static void test_precedence(void)
+{
+    trec t;
+    uint64_t v;
+    moth_lang_fault lf;
+
+    /* a mask compared, constant and not */
+    EVAL("return 6 & 3 == 2", 1);
+    EVAL("let x = 6; return x & 3 == 2", 1);
+    EVAL("let x = 6; return x & 1 == 1", 0);
+    EVAL("let x = 1; return x | 2 == 3", 1);
+    EVAL("let x = 5; return x ^ 1 == 4", 1);
+    EVAL("let x = 6; return x & 3 < 3", 1);
+    EVAL("let x = 6; return 2 == x & 3", 1);
+    EVAL("let x = 6; return x & 3 != 0 && x | 1 == 7", 1);
+    EVAL("let x = 6; if x & 4 != 0 { return 1 }\nreturn 0", 1);
+
+    /* among themselves, and against shifts and sums, as in C */
+    EVAL("let x = 1; return x | 2 ^ 3 & 1", 3);         /* 1 | (2 ^ (3 & 1)) */
+    EVAL("let x = 1; return x << 2 & 4", 4);            /* (1 << 2) & 4 */
+    EVAL("let x = 1; return x & 2 + 1", 1);             /* 1 & 3 */
+    EVAL("let x = 6; return x & 3 == 2 == true", 1);    /* ((x & 3) == 2) == true */
+
+    /* the language's example: an odd field */
+    memset(&t, 0, sizeof(t));
+    t.x = 7;
+    CHECK_EQ(ctx_run("global pr1: u64\nhost.later(1, fn(e) { if e.x & 1 == 1 { pr1 = 1 } })", &t, "pr1",
+                     &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 1);
+
+    /* a bool under & ^ | is still refused */
+    REFUSE("let x = 1; return x == 1 & x == 1", 1, 30, "a comparison of two things that do not compare");
+    REFUSE("let x = 1; let b = x == 1; return b & true", 1, 37, "not an integer");
 }
 
 static void test_loop(void)
@@ -2335,6 +2376,7 @@ static void test_u8_array(void)
 int main(void)
 {
     test_expressions();
+    test_precedence();
     test_arith();
     test_fold();
     test_insns_limit();

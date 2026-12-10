@@ -152,11 +152,11 @@ static int parse_prec(lang_tok t)
     switch (t) {
     case T_OROR: return 1;
     case T_ANDAND: return 2;
-    case T_PIPE: return 3;
-    case T_CARET: return 4;
-    case T_AMP: return 5;
-    case T_EQ: case T_NE: return 6;
-    case T_LT: case T_LE: case T_GT: case T_GE: return 7;
+    case T_EQ: case T_NE: return 3;
+    case T_LT: case T_LE: case T_GT: case T_GE: return 4;
+    case T_PIPE: return 5;      /* above the comparisons, unlike C: x & 1 == 1 is (x & 1) == 1 */
+    case T_CARET: return 6;
+    case T_AMP: return 7;
     case T_SHL: case T_SHR: return 8;
     case T_PLUS: case T_MINUS: return 9;
     case T_STAR: case T_SLASH: case T_PERCENT: return 10;

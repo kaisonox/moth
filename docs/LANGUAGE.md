@@ -143,7 +143,7 @@ the host's, and the function means the same either way (L14).
 |---|---|
 | on what | a literal passed straight to a host function that gives it a context. On a literal it gives none, `when` is refused: there is nothing to test. A named function has none: what it answered when its test failed would be a 0 that a caller wanting a `bool` or a count cannot tell from an answer |
 | its shape | clauses joined by `&&`, each one test or tests joined by `\|\|`, as a host can index them: a clause of `==` on one field is a set of keys. `\|\|` binds looser than `&&`, so one inside a `&&` is in parentheses, `(a \|\| b) && c`; a `\|\|` around a `&&` is refused, with that as the fix. Parentheses are for grouping only: the test itself, like an `if`'s, takes none |
-| a test | a field of the context and a constant, compared by `==` `!=` `<` `<=` `>` `>=`, the field on either side. The field is `c.f`, or `c.f(K)` with a constant index; it may be read through one conversion, `s32(c.f)`, and masked, `(c.f & K) != 0` — `&` binds looser than `==`, as in C, so a mask is in parentheses. Signed or not as §8 says for the same comparison in a body |
+| a test | a field of the context and a constant, compared by `==` `!=` `<` `<=` `>` `>=`, the field on either side. The field is `c.f`, or `c.f(K)` with a constant index; it may be read through one conversion, `s32(c.f)`, and masked, `c.f & K != 0` — `&` binds tighter than a comparison (§6). Signed or not as §8 says for the same comparison in a body |
 | a constant | an integer, a constant of the provider's, or an expression of them that folds. Not a global: the host may have read the test before a write the run would see. Not a `let`, whose value the compiler does not know — §14 |
 | not in it | a call. A host function's may fail and costs what the host declared: it is the work a run is for, and it belongs in the body. A named function's body is code the host cannot read. `starts` and `==` on a string wait for a context with a `u8[N]` field — §14 |
 | how many | at most 16 tests |
@@ -185,7 +185,8 @@ stmt      = "let" NAME [ ":" type ] "=" expr
 params    = [ NAME [ ":" type ] { "," NAME [ ":" type ] } ]
 block     = "{" { stmt } "}"
 
-expr      = C's binary operators and precedence, `||` lowest; no `?:`, no `,`
+expr      = binary operators, loosest first: || && == != < <= > >= | ^ & << >> + - * / %
+            (== and != one level, < … >= the next, and so on), each left to right; no ?:, no ,
 unary     = ( "-" | "!" | "~" ) unary | postfix
 postfix   = primary { "." NAME | "(" [ exprs ] ")" | "[" exprs "]" } [ "else" alt ]
 alt       = unary | "return" [ expr ] | "break" | "continue" | block
@@ -197,6 +198,13 @@ width     = "u8" | "u16" | "u32" | "u64" | "s8" | "s16" | "s32" | "s64"
 type      = width | "bool" | "handle" | width "[" INT "]"
           | "map" "[" type { "," type } "]" type "max" INT
 ```
+
+The order is C's but for `&`, `^` and `|`, which C puts below the
+comparisons and moth puts above them, as Rust and Go do: `x & 1 == 1` is
+`(x & 1) == 1`, and `when c.flags & O_CREAT != 0` needs no parentheses. C's
+reading would put a comparison under `&`, `^` or `|`, which moth refuses
+(§8: a `bool` is not an integer), so the order changes what compiles and
+never what a chunk that compiles means.
 
 An expression statement followed by an assignment operator must be a name or
 an index. `else` takes a unary, so `a + f(x) else 0` is `a + (f(x) else 0)`,
