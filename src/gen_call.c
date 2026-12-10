@@ -9,9 +9,9 @@
    to one of the chunk's own functions compiled for this program, which
    keeps the same registers a helper does. */
 __attribute__((noinline)) int gen_call_helper(gen_comp *g, gen_code *c, int32_t id, gen_val *args, int nargs,
-                    uint8_t result, gen_val *out, const lang_node *at, gen_ool *to)
+                                              uint8_t result, gen_val *out, const lang_node *at, gen_ool *to)
 {
-    int slot[5], spill[6], spilled = 0, i, r, res;
+    int slot[5], spill[6], spilled = 0, i, r, s = 0, t;
     uint32_t frame = c->frame;
 
     for (i = 0; i < nargs; i++) {
@@ -49,37 +49,23 @@ __attribute__((noinline)) int gen_call_helper(gen_comp *g, gen_code *c, int32_t 
     out->is_const = 0;
     out->type = result;
     out->reg = GEN_NOREG;
-    if (result == MOTH_T_VOID) {
-        res = 0;
-    } else if (!spilled) {
-        int t = gen_reg(g, c, at);
-
-        if (t < 0 || (t != 0 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, t, 0, 0, 0)) != 0))
+    /* the answer in r0 waits in a slot while what was spilled comes back */
+    if (spilled && result != MOTH_T_VOID &&
+        ((s = gen_slot(g, c, at)) == 0 ||
+         gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, 0, s, 0)) != 0))
+        return -1;
+    for (r = 0; r <= 5; r++)
+        if (spill[r] != 0 && gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, r, GEN_FP, spill[r], 0)) != 0)
             return -1;
-        out->reg = t;
-        res = 0;
-    } else {
-        int s = gen_slot(g, c, at), t;
-
-        if (s == 0 || gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, 0, s, 0)) != 0)
-            return -1;
-        for (r = 0; r <= 5; r++)
-            if (spill[r] != 0 &&
-                gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, r, GEN_FP, spill[r], 0)) != 0)
-                return -1;
+    if (result != MOTH_T_VOID) {
         if ((t = gen_reg(g, c, at)) < 0 ||
-            gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, t, GEN_FP, s, 0)) != 0)
+            (spilled ? gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, t, GEN_FP, s, 0))
+                     : t != 0 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, t, 0, 0, 0))) != 0)
             return -1;
         out->reg = t;
-        res = 0;
     }
-    if (spilled && result == MOTH_T_VOID)
-        for (r = 0; r <= 5; r++)
-            if (spill[r] != 0 &&
-                gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, r, GEN_FP, spill[r], 0)) != 0)
-                return -1;
     c->frame = frame;
-    return res;
+    return 0;
 }
 
 /* The global `swap` and `cas` act on: their first argument, by name. */
