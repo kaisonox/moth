@@ -637,8 +637,8 @@ static int gen_host_arg(gen_comp *g, gen_code *c, const moth_libfn *fn, uint8_t 
 /* A call to a function of the host's: checked against where it may be
    called and what it takes, its arguments into registers, and the helper
    called, through its else where it can fail. */
-__attribute__((noinline)) static int gen_call_host(gen_comp *g, gen_code *c, const lang_node *n,
-                                                   const moth_libfn *fn, gen_val *v)
+static int gen_call_host(gen_comp *g, gen_code *c, const lang_node *n,
+                         const moth_libfn *fn, gen_val *v)
 {
     const lang_node *callee = n->a, *arg;
     gen_val args[5];
