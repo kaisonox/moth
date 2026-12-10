@@ -1,6 +1,7 @@
 /* The syntax tree into instructions, checking types and places on the way.
    One program for the top level, and one for each function literal a host
-   function takes. Jumps only go forward, because nothing here loops. */
+   function takes. Jumps only go forward: a loop is copies of its body, or
+   its body repeated by the VM (gen_loop.c). */
 #include "gen_int.h"
 
 int gen_fail(gen_comp *g, const lang_node *n, const char *what)
@@ -143,25 +144,6 @@ int gen_mov_k(gen_comp *g, gen_code *c, int dst, int64_t k)
     return gen_emit(g, c, GEN_INSN(0, 0, 0, 0, (int32_t)(uint32_t)((uint64_t)k >> 32)));
 }
 
-/* Ends the run here with `code`, whatever the registers hold. The load does
-   not know the helper never returns, so what follows is code it walks and
-   counts, and no run reaches. */
-int gen_fault_now(gen_comp *g, gen_code *c, int32_t code)
-{
-    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 1, 0, 0, code)) != 0)
-        return -1;
-    return gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, 0, 0, LANG_H_FAULT));
-}
-
-/* Ends the run with MOTH_LANG_RANGE unless `reg` is below `count`, read as
-   unsigned, so a negative index is past it too. */
-int gen_range_check(gen_comp *g, gen_code *c, int reg, uint32_t count)
-{
-    if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_K | ISA_JLT, reg, 0, 2, (int32_t)count)) != 0)
-        return -1;
-    return gen_fault_now(g, c, MOTH_LANG_RANGE);
-}
-
 /* Into a register, whatever it was. */
 int gen_inreg(gen_comp *g, gen_code *c, gen_val *v, const lang_node *at)
 {
@@ -295,34 +277,7 @@ __attribute__((noinline)) const moth_libfn *gen_libfn_find(gen_comp *g, const la
     return 0;
 }
 
-/* u8 … s64(x): what width, and whether the sign extends. 0 when not one. */
-__attribute__((noinline)) int gen_conv(const lang_node *callee, int *is_signed)
-{
-    static const struct { const char *s; int w, sg; } conv[] = {
-        { "u8", 8, 0 }, { "u16", 16, 0 }, { "u32", 32, 0 }, { "u64", 64, 0 },
-        { "s8", 8, 1 }, { "s16", 16, 1 }, { "s32", 32, 1 }, { "s64", 64, 1 },
-    };
-    uint32_t i;
-
-    if (callee->kind != N_NAME)
-        return 0;
-    for (i = 0; i < sizeof(conv) / sizeof(conv[0]); i++)
-        if (lang_eq(callee->name, callee->nlen, conv[i].s)) {
-            *is_signed = conv[i].sg;
-            return conv[i].w;
-        }
-    return 0;
-}
-
-/* ---- expressions ---------------------------------------------------------- */
-
-/* The context of the function a `fn` with a name is called inside: named
-   there, it is not in scope, and that is what to say. */
-int gen_is_hidden(const gen_code *c, const lang_node *n)
-{
-    return c->hidden != 0 && n->kind == N_NAME && n->nlen == c->hiddenlen &&
-           lang_same(n->name, c->hidden, c->hiddenlen);
-}
+/* ---- types ---------------------------------------------------------------- */
 
 /* An array type's element width in bytes, or 0. */
 uint32_t gen_array_width(uint8_t t)

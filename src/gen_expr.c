@@ -2,6 +2,35 @@
    how its files divide. */
 #include "gen_int.h"
 
+#define GEN_NO_CTX "a function with a name does not see the context of the function it is called inside"
+
+/* The context of the function a `fn` with a name is called inside: named
+   there, it is not in scope, and that is what to say. */
+static int gen_is_hidden(const gen_code *c, const lang_node *n)
+{
+    return c->hidden != 0 && n->kind == N_NAME && n->nlen == c->hiddenlen &&
+           lang_same(n->name, c->hidden, c->hiddenlen);
+}
+
+/* Ends the run here with `code`, whatever the registers hold. The load does
+   not know the helper never returns, so what follows is code it walks and
+   counts, and no run reaches. */
+static int gen_fault_now(gen_comp *g, gen_code *c, int32_t code)
+{
+    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 1, 0, 0, code)) != 0)
+        return -1;
+    return gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, 0, 0, LANG_H_FAULT));
+}
+
+/* Ends the run with MOTH_LANG_RANGE unless `reg` is below `count`, read as
+   unsigned, so a negative index is past it too. */
+static int gen_range_check(gen_comp *g, gen_code *c, int reg, uint32_t count)
+{
+    if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_K | ISA_JLT, reg, 0, 2, (int32_t)count)) != 0)
+        return -1;
+    return gen_fault_now(g, c, MOTH_LANG_RANGE);
+}
+
 /* Inside a function, a global read and also set with `=` is a read and a
    write another CPU can come between. */
 int gen_touch_global(gen_comp *g, gen_code *c, const gen_sym *sym, int set, const lang_node *at)
@@ -445,7 +474,6 @@ int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     }
 }
 
-/* Jumps to `l` when the condition is `when`, and falls through otherwise. */
 /* A `let b: u8[N]` of this code, named where an array goes. */
 const gen_local *gen_array_arg(gen_comp *g, gen_code *c, const lang_node *n, const char *what)
 {
@@ -584,6 +612,7 @@ __attribute__((noinline)) static int gen_compare(gen_comp *g, gen_code *c, const
     return 0;
 }
 
+/* Jumps to `l` when the condition is `when`, and falls through otherwise. */
 int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label *l)
 {
     gen_val a;

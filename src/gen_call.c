@@ -545,6 +545,26 @@ __attribute__((noinline)) static int gen_call_own(gen_comp *g, gen_code *c, cons
     return gen_call_helper(g, c, 0, args, i, o->result, v, n, o);
 }
 
+/* u8 … s64(x): what width, and whether the sign extends. 0 when not one. */
+__attribute__((noinline)) static int gen_conv(const lang_node *callee, int *is_signed)
+{
+    static const struct { const char *s; int w, sg; } conv[] = {
+        { "u8", 8, 0 }, { "u16", 16, 0 }, { "u32", 32, 0 }, { "u64", 64, 0 },
+        { "s8", 8, 1 }, { "s16", 16, 1 }, { "s32", 32, 1 }, { "s64", 64, 1 },
+    };
+    uint32_t i;
+
+    if (callee->kind != N_NAME)
+        return 0;
+    for (i = 0; i < sizeof(conv) / sizeof(conv[0]); i++)
+        if (lang_eq(callee->name, callee->nlen, conv[i].s)) {
+            *is_signed = conv[i].sg;
+            return conv[i].w;
+        }
+    return 0;
+}
+
+
 /* `u8(x)` to `s64(x)`: the value cut to `bits` and extended as `sg` says. */
 static int gen_conversion(gen_comp *g, gen_code *c, const lang_node *n, int bits, int sg, gen_val *v)
 {

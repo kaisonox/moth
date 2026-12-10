@@ -41,8 +41,6 @@ typedef struct gen_label {
     int32_t pos;            /* -1 until placed */
 } gen_label;
 
-#define GEN_NO_CTX "a function with a name does not see the context of the function it is called inside"
-
 /* ---- gen.c -------------------------------------------------------------- */
 
 int gen_fail(gen_comp *g, const lang_node *n, const char *what);
@@ -58,8 +56,6 @@ void gen_free(gen_code *c, gen_val *v);
 int gen_slot(gen_comp *g, gen_code *c, const lang_node *at);
 int gen_fits32(int64_t k);
 int gen_mov_k(gen_comp *g, gen_code *c, int dst, int64_t k);
-int gen_fault_now(gen_comp *g, gen_code *c, int32_t code);
-int gen_range_check(gen_comp *g, gen_code *c, int reg, uint32_t count);
 int gen_inreg(gen_comp *g, gen_code *c, gen_val *v, const lang_node *at);
 int gen_map_addr(gen_comp *g, gen_code *c, int dst, uint32_t map, uint32_t off);
 gen_local *gen_local_find(gen_code *c, const char *s, uint32_t n);
@@ -69,8 +65,6 @@ gen_fn *gen_fn_find(gen_comp *g, const char *s, uint32_t n);
 const moth_const *gen_const_find(gen_comp *g, const char *s, uint32_t n);
 int gen_is_ctx(const gen_code *c, const lang_node *n);
 const moth_libfn *gen_libfn_find(gen_comp *g, const lang_node *callee);
-int gen_conv(const lang_node *callee, int *is_signed);
-int gen_is_hidden(const gen_code *c, const lang_node *n);
 uint32_t gen_array_width(uint8_t t);
 int gen_is_int(uint8_t t);
 int gen_compatible(uint8_t to, uint8_t from);
