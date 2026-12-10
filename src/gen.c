@@ -2392,16 +2392,25 @@ __attribute__((noinline)) static int gen_loop(gen_comp *g, gen_code *c, const la
             if (gen_branch(g, c, n->a, 0, out) != 0)       /* false: out of the loop */
                 return -1;
         } else if (test && konst) {
-            /* this copy's name is a constant: the limit alone needs a register */
+            /* this copy's name is a constant: the limit needs a register, and
+               the name one too where an instruction's 32 bits do not hold it */
+            int64_t at = (int64_t)((uint64_t)a.k + i);
+            uint8_t le = var.type == MOTH_T_S64 ? ISA_JSLE : ISA_JLE;
+            int rk = -1;
+
             if ((r = gen_reg(g, c, n)) < 0 ||
-                gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, r, GEN_FP, ilim, 0)) != 0 ||
-                !gen_fits32(a.k + (int64_t)i))
-                return r < 0 ? -1 : gen_fail_plain(g, n, "a range past what one instruction holds");
-            if (gen_jump(g, c, ISA_JMP | ISA_K |
-                         (var.type == MOTH_T_S64 ? ISA_JSLE : ISA_JLE),
-                         r, -1, (int32_t)(a.k + (int64_t)i), out) != 0)
+                gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, r, GEN_FP, ilim, 0)) != 0)
                 return -1;
+            if (gen_fits32(at)) {
+                if (gen_jump(g, c, ISA_JMP | ISA_K | le, r, -1, (int32_t)at, out) != 0)
+                    return -1;
+            } else if ((rk = gen_reg(g, c, n)) < 0 || gen_mov_k(g, c, rk, at) != 0 ||
+                       gen_jump(g, c, ISA_JMP | ISA_X | le, r, rk, 0, out) != 0) {
+                return -1;
+            }
             c->busy &= (uint16_t)~(1u << r);
+            if (rk >= 0)
+                c->busy &= (uint16_t)~(1u << rk);
         } else if (test) {
             int rl;
 
@@ -2415,7 +2424,7 @@ __attribute__((noinline)) static int gen_loop(gen_comp *g, gen_code *c, const la
         }
         if (n->kind == N_FOR) {
             var.konst = (uint8_t)konst;
-            var.k = konst ? a.k + (int64_t)i : 0;
+            var.k = konst ? (int64_t)((uint64_t)a.k + i) : 0;
             var.next = scope;
             c->locals = &var;
         }

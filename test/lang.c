@@ -1253,6 +1253,12 @@ static void test_rolled(void)
     EVAL("let n = -3\nlet s = 0\nfor i in -6..n max 300 { s += i }\nreturn s", (uint64_t)(-6 - 5 - 4));
     EVAL("let s = 0\nfor i in 5000000000..5000000300 max 300 { s += i - 5000000000 }\nreturn s",
          299 * 300 / 2);
+    /* a start past 32 bits, unrolled, its end a value: each copy's test holds its name in a register */
+    EVAL("global n: u64\nn = 5000000002\nlet s = 0\nfor i in 5000000000..n max 4 { s += i - 4999999999 }\nreturn s",
+         1 + 2);
+    EVAL("global n: u64\nn = 5000000009\nlet s = 0\nfor i in 5000000000..n max 4 { s += 1 } else { s += 100 }\n"
+         "return s", 104);
+    EVAL("global n: s64\nn = BIG + 1\nlet s = 0\nfor i in BIG..n max 4 { s += 1 }\nreturn s", 1);
     /* break, continue, and a return from inside, at top level and in a function */
     EVAL("let s = 0\nfor i in 0..300 max 300 { if i == 7 { break }\ns += i }\nreturn s", 21);
     EVAL("let s = 0\nfor i in 0..300 max 300 { if i > 100 { continue }\ns += i }\nreturn s", 5050);
