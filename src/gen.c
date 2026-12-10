@@ -157,6 +157,25 @@ static int gen_mov_k(gen_comp *g, gen_code *c, int dst, int64_t k)
     return gen_emit(g, c, GEN_INSN(0, 0, 0, 0, (int32_t)(uint32_t)((uint64_t)k >> 32)));
 }
 
+/* Ends the run here with `code`, whatever the registers hold. The load does
+   not know the helper never returns, so what follows is code it walks and
+   counts, and no run reaches. */
+static int gen_fault_now(gen_comp *g, gen_code *c, int32_t code)
+{
+    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 1, 0, 0, code)) != 0)
+        return -1;
+    return gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, 0, 0, LANG_H_FAULT));
+}
+
+/* Ends the run with MOTH_LANG_RANGE unless `reg` is below `count`, read as
+   unsigned, so a negative index is past it too. */
+static int gen_range_check(gen_comp *g, gen_code *c, int reg, uint32_t count)
+{
+    if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_K | ISA_JLT, reg, 0, 2, (int32_t)count)) != 0)
+        return -1;
+    return gen_fault_now(g, c, MOTH_LANG_RANGE);
+}
+
 /* Into a register, whatever it was. */
 static int gen_inreg(gen_comp *g, gen_code *c, gen_val *v, const lang_node *at)
 {
@@ -931,14 +950,36 @@ static int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
             return gen_fail(g, callee, "an indexed field takes one index");
         if (gen_expr(g, c, n->b, &args[0]) != 0)
             return -1;
-        if (!args[0].is_const || args[0].k < 0 || args[0].k >= f->count)
-            return gen_fail(g, callee, "the index is a constant inside the field's count");
-        if ((v->reg = gen_reg(g, c, n)) < 0)
-            return -1;
+        if (!gen_is_int(args[0].type))
+            return gen_fail_plain(g, n->b, "an index is an integer");
         v->is_const = 0;
         v->type = f->type;
-        return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, GEN_CTX,
-                                       f->off + 8 * (int)args[0].k, 0));
+        /* a constant one is an offset, and the load proves the read; one past
+           the count is refused, unless only this copy of an unrolled loop
+           knows it, which ends the run where it runs, as a[i] does */
+        if (args[0].is_const) {
+            int64_t k = (uint64_t)args[0].k < f->count ? args[0].k : 0;
+
+            if (k != args[0].k) {
+                if (!args[0].copy)
+                    return gen_fail(g, callee, "an index outside the field's count");
+                if (gen_fault_now(g, c, MOTH_LANG_RANGE) != 0)
+                    return -1;
+            }
+            if ((v->reg = gen_reg(g, c, n)) < 0)
+                return -1;
+            return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, GEN_CTX,
+                                           f->off + 8 * (int)k, 0));
+        }
+        /* one that is a value is tested against the count, read as unsigned,
+           and the read is checked where it lands as it runs */
+        if (gen_range_check(g, c, args[0].reg, f->count) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_LSH, args[0].reg, 0, 0, 3)) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_ADD, args[0].reg, GEN_CTX, 0, 0)) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, args[0].reg, args[0].reg, f->off, 0)) != 0)
+            return -1;
+        v->reg = args[0].reg;           /* the index's register holds the value */
+        return 0;
     }
 
     if (callee->kind == N_NAME && lang_eq(callee->name, callee->nlen, "swap"))
@@ -1206,16 +1247,6 @@ static uint8_t gen_elem_load(const gen_local *l)
     return (uint8_t)(ISA_LDX | (l->esign && l->elem < 8 ? ISA_MEMSX : ISA_MEM) | gen_size_of(l->elem));
 }
 
-/* Ends the run here with `code`, whatever the registers hold. The load does
-   not know the helper never returns, so what follows is code it walks and
-   counts, and no run reaches. */
-static int gen_fault_now(gen_comp *g, gen_code *c, int32_t code)
-{
-    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 1, 0, 0, code)) != 0)
-        return -1;
-    return gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, 0, 0, LANG_H_FAULT));
-}
-
 /* Where `a[i]` is: `*reg` a register holding its address, or -1 and `*off`
    an offset off the frame when the index is a constant. An index that is not
    ends the run with MOTH_LANG_RANGE when it is past the last element; it is
@@ -1252,8 +1283,7 @@ __attribute__((noinline)) static int gen_index_at(gen_comp *g, gen_code *c, cons
     }
     if (gen_inreg(g, c, &iv, n) != 0)
         return -1;
-    if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_K | ISA_JLT, iv.reg, 0, 2, (int32_t)l->count)) != 0 ||
-        gen_fault_now(g, c, MOTH_LANG_RANGE) != 0)
+    if (gen_range_check(g, c, iv.reg, l->count) != 0)
         return -1;
     /* r10 and the slot first: the load sees where the array is, and counts
        it in the frame a call of the program's own goes below */

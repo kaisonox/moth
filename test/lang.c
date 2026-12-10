@@ -802,6 +802,86 @@ static void test_index(void)
     REFUSE("let a: u32[4]\nlet n = host.cstr(0, a) else 0", 2, 22, "an array of u8");
 }
 
+/* Compiles `src`, runs its top level, and then its first function on `ctx`:
+   that run's rc, the language's fault it ended with, and then the value of
+   the global `name`, read before the chunk, and maybe the state, is freed. */
+static int ctx_run(const char *src, const trec *ctx, const char *name, uint64_t *value,
+                   moth_lang_fault *lf, int line)
+{
+    moth_lang_error e;
+    moth_chunk *c = compile(src, &e);
+    tuser u = { 0 };
+    moth_exec x;
+    uint64_t r;
+    int rc;
+
+    *lf = MOTH_LANG_NONE;
+    *value = 0xbad;
+    checks++;
+    if (c == 0) {
+        fails++;
+        printf("%s:%d: compile: %u:%u %s\n", __FILE__, line, e.line, e.col, e.what);
+        return -1000;
+    }
+    CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
+    memset(&x, 0, sizeof(x));
+    x.prog = moth_chunk_prog(c, 1);
+    x.ctx = ctx;
+    rc = moth_run(&x, &r);
+    CHECK(x.steps <= x.prog->cost);
+    *lf = moth_lang_fault_of(&x);
+    *value = value_of(c, name);
+    release(c);
+    return rc;
+}
+
+/* An indexed field of the context: a constant index is an offset, one that is
+   a value is tested against the count when it runs, as a[i] is. */
+static void test_ctx_index(void)
+{
+    trec ctx;
+    moth_lang_fault lf;
+    uint64_t v;
+
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.v[0] = 5; ctx.v[1] = 6; ctx.v[2] = 7; ctx.v[3] = 8; ctx.v[4] = 9; ctx.v[5] = 10;
+
+    /* a value: the field's element, or past the count, a fault; negative is past it */
+    ctx.x = 2;
+    CHECK_EQ(ctx_run("global cx1: u64\nhost.later(1, fn(e) { cx1 = e.v(e.x) })", &ctx, "cx1", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 7);
+    ctx.x = 6;
+    CHECK(ctx_run("global cx1: u64\nhost.later(1, fn(e) { cx1 = e.v(e.x) })", &ctx, "cx1", &v, &lf, __LINE__) < 0);
+    CHECK_EQ(lf, MOTH_LANG_RANGE);
+    ctx.x = (uint64_t)-1;
+    CHECK(ctx_run("global cx1: u64\nhost.later(1, fn(e) { cx1 = e.v(e.x) })", &ctx, "cx1", &v, &lf, __LINE__) < 0);
+    CHECK_EQ(lf, MOTH_LANG_RANGE);
+
+    /* a loop the VM repeats, its name a value */
+    ctx.x = 4;
+    CHECK_EQ(ctx_run("global cx2: u64\nhost.later(1, fn(e) {\nfor i in 0..e.x max 300 { cx2 += e.v(i) } })",
+                     &ctx, "cx2", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 5 + 6 + 7 + 8);
+    ctx.x = 9;
+    CHECK(ctx_run("global cx3: u64\nhost.later(1, fn(e) {\nfor i in 0..e.x max 300 { cx3 += e.v(i) } })",
+                  &ctx, "cx3", &v, &lf, __LINE__) < 0);
+    CHECK_EQ(lf, MOTH_LANG_RANGE);
+    CHECK_EQ(v, 5 + 6 + 7 + 8 + 9 + 10);   /* what it added before stays */
+
+    /* unrolled, a copy's constant past the count: stepped over, or a fault where it runs */
+    CHECK_EQ(ctx_run("global cx4: u64\nhost.later(1, fn(e) {\nfor i in 0..8 max 8 { if i < 6 { cx4 += e.v(i) } } })",
+                     &ctx, "cx4", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 5 + 6 + 7 + 8 + 9 + 10);
+    CHECK(ctx_run("global cx5: u64\nhost.later(1, fn(e) {\nfor i in 0..8 max 8 { cx5 += e.v(i) } })",
+                  &ctx, "cx5", &v, &lf, __LINE__) < 0);
+    CHECK_EQ(lf, MOTH_LANG_RANGE);
+    CHECK_EQ(v, 5 + 6 + 7 + 8 + 9 + 10);
+
+    /* a constant written past the count, and an index that is no integer */
+    REFUSE("host.later(1, fn(e) { let y = e.v(0 - 1) })", 1, 32, "outside the field's count");
+    REFUSE("host.later(1, fn(e) { let y = e.v(true) })", 1, 35, "an index is an integer");
+}
+
 /* A loop, unrolled: `max` bounds it, `else` catches the bound. */
 static void test_loop(void)
 {
@@ -1357,7 +1437,7 @@ static void test_refusals(void)
     REFUSE("global g: u64\nhost.idle(fn() { g = 1\n if g == 1 { host.put(0) } })", 3, 5, "reading it is not whole");
     REFUSE("global g: u64\nhost.later(1, fn(e) { if e.x == 0 { let t = g } else { g = 2 } })", 2, 56, "reads it");
     REFUSE("host.later(1, fn(e) { let y = e.z })", 1, 32, "no such field");
-    REFUSE("host.later(1, fn(e) { let y = e.v(6) })", 1, 32, "inside the field");
+    REFUSE("host.later(1, fn(e) { let y = e.v(6) })", 1, 32, "outside the field's count");
     REFUSE("host.later(1, fn(e) { let y = e.v })", 1, 32, "takes an index");
     REFUSE("host.later(1, fn(e) { e.x = 1 })", 1, 24, "read only");
     REFUSE("host.idle(fn() { host.idle(fn() {}) })", 1, 18, "top level only");
@@ -1922,6 +2002,7 @@ int main(void)
     test_own_calls();
     test_rolled();
     test_loop();
+    test_ctx_index();
     test_state();
     test_spaces();
     test_refusals();

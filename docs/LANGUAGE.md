@@ -266,7 +266,7 @@ Signedness follows C: a comparison or a shift is unsigned when either side is.
 | Operation | Answers |
 |---|---|
 | `x / 0`, `x % 0` | a fault: the run ends, and the host is told `div0`. The ISA's 0 is not used, because 0 would be an answer. A constant 0 is refused where it is written instead, unless it is a constant only in a copy of an unrolled loop (§11): that copy faults when it runs, as the loop the VM repeats would; a test that steps over it keeps the run from it |
-| `a[i]` with `i` past the last element | a fault, `range`. The index is read as unsigned, so a negative one is past it too. A constant one is refused where it is written instead, unless it is a constant only in a copy of an unrolled loop: as with `div0`, that copy faults when it runs |
+| `a[i]` with `i` past the last element, or `e.f(i)` past an indexed field's count | a fault, `range`. The index is read as unsigned, so a negative one is past it too. A constant one is refused where it is written instead, unless it is a constant only in a copy of an unrolled loop: as with `div0`, that copy faults when it runs |
 | overflow | wraps |
 | a shift by 64 or more | masked to 63 |
 
@@ -322,7 +322,7 @@ provider when the chunk is compiled.
 | The provider declares | Each with | So the compiler can |
 |---|---|---|
 | **host functions** | name, parameter and result types — a function among them — the errors it may return, cost, and where it may be called | type-check `host.later(1, fn(e) {…})`, demand `else`, refuse a call in the wrong place |
-| **context types** | the fields of the record a function it takes is run with: name, offset, type, and a count for an indexed one | compile `e.x` and `e.v(1)`; refuse `e.z` |
+| **context types** | the fields of the record a function it takes is run with: name, offset, type, and a count for an indexed one | compile `e.x`, `e.v(1)` and `e.v(i)`; refuse `e.z` |
 | **constants** | name, value | `SIZES`, `EFAULT` |
 
 A host function that takes a function gets the index of the program it
