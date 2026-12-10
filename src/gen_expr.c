@@ -312,6 +312,67 @@ int gen_bool_value(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     return 0;
 }
 
+/* The field of the context `n`, a dot, names; or 0, refused. */
+static const moth_field *gen_ctx_field(gen_comp *g, gen_code *c, const lang_node *n)
+{
+    const moth_field *f = 0;
+    uint32_t i;
+
+    for (i = 0; i < c->ctx->nfields; i++)
+        if (lang_eq(n->name, n->nlen, c->ctx->fields[i].name))
+            f = &c->ctx->fields[i];
+    if (f == 0)
+        gen_fail(g, n, "the context has no such field");
+    return f;
+}
+
+/* `e.field(i)`: a field of the context that takes an index. */
+__attribute__((noinline)) int gen_ctx_index(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+{
+    const lang_node *callee = n->a;
+    const moth_field *f;
+    gen_val iv;
+
+    if ((f = gen_ctx_field(g, c, callee)) == 0)
+        return -1;
+    if (f->count == 0)
+        return gen_fail(g, callee, "this field takes no index");
+    if (n->b == 0 || n->b->next != 0)
+        return gen_fail(g, callee, "an indexed field takes one index");
+    if (gen_expr(g, c, n->b, &iv) != 0)
+        return -1;
+    if (!gen_is_int(iv.type))
+        return gen_fail_plain(g, n->b, "an index is an integer");
+    v->is_const = 0;
+    v->type = f->type;
+    /* a constant one is an offset, and the load proves the read; one past
+       the count is refused, unless only this copy of an unrolled loop
+       knows it, which ends the run where it runs, as a[i] does */
+    if (iv.is_const) {
+        int64_t k = (uint64_t)iv.k < f->count ? iv.k : 0;
+
+        if (k != iv.k) {
+            if (!iv.copy)
+                return gen_fail(g, callee, "an index outside the field's count");
+            if (gen_fault_now(g, c, MOTH_LANG_RANGE) != 0)
+                return -1;
+        }
+        if ((v->reg = gen_reg(g, c, n)) < 0)
+            return -1;
+        return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, GEN_CTX,
+                                       f->off + 8 * (int)k, 0));
+    }
+    /* one that is a value is tested against the count, read as unsigned,
+       and the read is checked where it lands as it runs */
+    if (gen_range_check(g, c, iv.reg, f->count) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_LSH, iv.reg, 0, 0, 3)) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_ADD, iv.reg, GEN_CTX, 0, 0)) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, iv.reg, iv.reg, f->off, 0)) != 0)
+        return -1;
+    v->reg = iv.reg;                    /* the index's register holds the value */
+    return 0;
+}
+
 int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 {
     if (lang_too_deep(g->floor))
@@ -338,18 +399,14 @@ int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     case N_INDEX:
         return gen_index(g, c, n, v);
     case N_DOT: {
-        const moth_field *f = 0;
-        uint32_t i;
+        const moth_field *f;
 
         if (gen_is_hidden(c, n->a))
             return gen_fail(g, n->a, GEN_NO_CTX);
         if (!gen_is_ctx(c, n->a))
             return gen_fail_plain(g, n, "a name with a dot is a library function, and this one is not called");
-        for (i = 0; i < c->ctx->nfields; i++)
-            if (lang_eq(n->name, n->nlen, c->ctx->fields[i].name))
-                f = &c->ctx->fields[i];
-        if (f == 0)
-            return gen_fail(g, n, "the context has no such field");
+        if ((f = gen_ctx_field(g, c, n)) == 0)
+            return -1;
         if (f->count != 0)
             return gen_fail(g, n, "this field takes an index: name(i)");
         if ((v->reg = gen_reg(g, c, n)) < 0)

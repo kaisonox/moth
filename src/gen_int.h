@@ -85,6 +85,7 @@ uint8_t gen_size_of(uint8_t elem);
 uint8_t gen_elem_load(const gen_local *l);
 int gen_index_at(gen_comp *g, gen_code *c, const lang_node *n, const gen_local **out, int *reg,
                  int *off);
+int gen_ctx_index(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 int gen_bool_value(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label *l);

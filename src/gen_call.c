@@ -549,108 +549,101 @@ __attribute__((noinline)) static int gen_call_own(gen_comp *g, gen_code *c, cons
     return gen_call_helper(g, c, 0, args, np, o->result, v, n, o);
 }
 
-int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+/* `u8(x)` to `s64(x)`: the value cut to `bits` and extended as `sg` says. */
+static int gen_conversion(gen_comp *g, gen_code *c, const lang_node *n, int bits, int sg, gen_val *v)
 {
-    const lang_node *callee = n->a, *arg;
-    const moth_libfn *fn;
-    gen_val args[5];
-    int nargs = 0, conv, sg, p, argc = 0;
+    const lang_node *callee = n->a;
 
-    if (n->c != 0 && ((fn = gen_libfn_find(g, callee)) == 0 || !fn->fails))
-        return gen_fail_start(g, n->c, "else follows only a call that can fail");
-    if (callee->kind == N_NAME && lang_eq(callee->name, callee->nlen, "starts"))
-        return gen_bool_value(g, c, n, v);
+    if (n->b == 0 || n->b->next != 0)
+        return gen_fail(g, callee, "a conversion takes one value");
+    if (gen_expr(g, c, n->b, v) != 0)
+        return -1;
+    if (!gen_is_int(v->type))
+        return gen_fail(g, callee, "a conversion takes an integer");
+    v->type = sg ? MOTH_T_S64 : MOTH_T_U64;
+    if (v->is_const) {
+        uint64_t k = (uint64_t)v->k;
 
-    /* e.field(i), on the context */
-    if (callee->kind == N_DOT && gen_is_ctx(c, callee->a)) {
-        const moth_field *f = 0;
-        uint32_t i;
-
-        for (i = 0; i < c->ctx->nfields; i++)
-            if (lang_eq(callee->name, callee->nlen, c->ctx->fields[i].name))
-                f = &c->ctx->fields[i];
-        if (f == 0)
-            return gen_fail(g, callee, "the context has no such field");
-        if (f->count == 0)
-            return gen_fail(g, callee, "this field takes no index");
-        if (n->b == 0 || n->b->next != 0)
-            return gen_fail(g, callee, "an indexed field takes one index");
-        if (gen_expr(g, c, n->b, &args[0]) != 0)
-            return -1;
-        if (!gen_is_int(args[0].type))
-            return gen_fail_plain(g, n->b, "an index is an integer");
-        v->is_const = 0;
-        v->type = f->type;
-        /* a constant one is an offset, and the load proves the read; one past
-           the count is refused, unless only this copy of an unrolled loop
-           knows it, which ends the run where it runs, as a[i] does */
-        if (args[0].is_const) {
-            int64_t k = (uint64_t)args[0].k < f->count ? args[0].k : 0;
-
-            if (k != args[0].k) {
-                if (!args[0].copy)
-                    return gen_fail(g, callee, "an index outside the field's count");
-                if (gen_fault_now(g, c, MOTH_LANG_RANGE) != 0)
-                    return -1;
-            }
-            if ((v->reg = gen_reg(g, c, n)) < 0)
-                return -1;
-            return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, GEN_CTX,
-                                           f->off + 8 * (int)k, 0));
+        if (bits < 64) {
+            k &= (1ULL << bits) - 1;
+            if (sg && (k >> (bits - 1)) & 1)
+                k |= ~((1ULL << bits) - 1);
         }
-        /* one that is a value is tested against the count, read as unsigned,
-           and the read is checked where it lands as it runs */
-        if (gen_range_check(g, c, args[0].reg, f->count) != 0 ||
-            gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_LSH, args[0].reg, 0, 0, 3)) != 0 ||
-            gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_ADD, args[0].reg, GEN_CTX, 0, 0)) != 0 ||
-            gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, args[0].reg, args[0].reg, f->off, 0)) != 0)
-            return -1;
-        v->reg = args[0].reg;           /* the index's register holds the value */
+        v->k = (int64_t)k;
         return 0;
     }
+    if (bits == 64)
+        return 0;
+    if (sg)
+        return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, v->reg, v->reg, bits, 0));
+    if (bits == 32)
+        return gen_emit(g, c, GEN_INSN(ISA_ALU | ISA_X | ISA_MOV, v->reg, v->reg, 0, 0));
+    return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_AND, v->reg, 0, 0, (1 << bits) - 1));
+}
 
-    if (callee->kind == N_NAME && lang_eq(callee->name, callee->nlen, "swap"))
-        return gen_swap(g, c, n, v);
-    if (callee->kind == N_NAME && lang_eq(callee->name, callee->nlen, "cas"))
-        return gen_cas(g, c, n, v);
+/* One argument to a host function, onto `args` at `*nargs`: a u8 array as
+   its address and its length, a function literal as the program it compiles
+   to, and any other as its value. */
+static int gen_host_arg(gen_comp *g, gen_code *c, const moth_libfn *fn, uint8_t want,
+                        const lang_node *arg, gen_val *args, int *nargs)
+{
+    gen_val *a = &args[*nargs];
 
-    if ((conv = gen_conv(callee, &sg)) != 0) {
-        if (n->b == 0 || n->b->next != 0)
-            return gen_fail(g, callee, "a conversion takes one value");
-        if (gen_expr(g, c, n->b, v) != 0)
+    if (gen_array_width(want) != 0) {
+        const gen_local *bl = gen_array_arg(g, c, arg, "a u8 array by name goes here: a let b: u8[N]");
+        int r;
+
+        if (bl == 0 || (r = gen_reg(g, c, arg)) < 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, r, GEN_FP, 0, 0)) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_ADD, r, 0, 0, bl->slot)) != 0)
             return -1;
-        if (!gen_is_int(v->type))
-            return gen_fail(g, callee, "a conversion takes an integer");
-        v->type = sg ? MOTH_T_S64 : MOTH_T_U64;
-        if (v->is_const) {
-            uint64_t k = (uint64_t)v->k;
-
-            if (conv < 64) {
-                k &= (1ULL << conv) - 1;
-                if (sg && (k >> (conv - 1)) & 1)
-                    k |= ~((1ULL << conv) - 1);
-            }
-            v->k = (int64_t)k;
-            return 0;
-        }
-        if (conv == 64)
-            return 0;
-        if (sg)
-            return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, v->reg, v->reg, conv, 0));
-        if (conv == 32)
-            return gen_emit(g, c, GEN_INSN(ISA_ALU | ISA_X | ISA_MOV, v->reg, v->reg, 0, 0));
-        return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_AND, v->reg, 0, 0, (1 << conv) - 1));
+        a[0].is_const = 0;
+        a[0].reg = r;
+        a[0].type = MOTH_T_U64;
+        (*nargs)++;
+        a[1].is_const = 1;
+        if (bl->elem != 1)
+            return gen_fail_start(g, arg, "a host function takes an array of u8");
+        a[1].k = bl->count;
+        a[1].type = MOTH_T_U64;
+        a[1].reg = GEN_NOREG;
+        (*nargs)++;
+        return 0;
     }
+    if (want == MOTH_T_FN) {
+        uint32_t idx;
 
-    if (callee->kind == N_NAME) {
-        gen_fn *own = gen_fn_find(g, callee->name, callee->nlen);
-
-        if (own != 0)
-            return own->inline_ok ? gen_inline(g, c, n, own, v) : gen_call_own(g, c, n, own, v);
+        if (arg->kind != N_FN)
+            return gen_fail_start(g, arg, "a function literal goes here: fn(e) { … }");
+        if (gen_compile_fn(g, c, fn->ctx, arg, &idx) != 0)
+            return -1;
+        a->is_const = 1;
+        a->k = idx;
+        a->type = MOTH_T_U64;
+        a->reg = GEN_NOREG;
+        (*nargs)++;
+        return 0;
     }
+    if (arg->kind == N_FN)
+        return gen_fail_start(g, arg, "a function where a value goes");
+    if (gen_expr(g, c, arg, a) != 0)
+        return -1;
+    if (!gen_compatible(want, a->type))
+        return gen_fail_start(g, arg, "an argument of the wrong type");
+    (*nargs)++;
+    return 0;
+}
 
-    if ((fn = gen_libfn_find(g, callee)) == 0)
-        return gen_fail_start(g, callee, "no such function");
+/* A call to a function of the host's: checked against where it may be
+   called and what it takes, its arguments into registers, and the helper
+   called, through its else where it can fail. */
+__attribute__((noinline)) static int gen_call_host(gen_comp *g, gen_code *c, const lang_node *n,
+                                                   const moth_libfn *fn, gen_val *v)
+{
+    const lang_node *callee = n->a, *arg;
+    gen_val args[5];
+    int nargs = 0, p, argc = 0;
+
     if (!(fn->where & (c->in_fn ? MOTH_AT_FN : MOTH_AT_TOP)))
         return gen_fail_start(g, callee, c->in_fn ? "this host function is called at top level only"
                                                   : "this host function is called only inside a function it runs");
@@ -662,53 +655,9 @@ int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     if (gen_fn_regs(fn) > 5)
         return gen_fail_start(g, callee, "this host function takes more than five registers");
     arg = n->b;
-    for (p = 0; p < fn->nparams && arg != 0; p++, arg = arg->next) {
-        uint8_t want = fn->param[p];
-
-        if (gen_array_width(want) != 0) {
-            const gen_local *bl = gen_array_arg(g, c, arg, "a u8 array by name goes here: a let b: u8[N]");
-            int r;
-
-            if (bl == 0 || (r = gen_reg(g, c, arg)) < 0 ||
-                gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, r, GEN_FP, 0, 0)) != 0 ||
-                gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_ADD, r, 0, 0, bl->slot)) != 0)
-                return -1;
-            args[nargs].is_const = 0;
-            args[nargs].reg = r;
-            args[nargs].type = MOTH_T_U64;
-            nargs++;
-            args[nargs].is_const = 1;
-            if (bl->elem != 1)
-                return gen_fail_start(g, arg, "a host function takes an array of u8");
-            args[nargs].k = bl->count;
-            args[nargs].type = MOTH_T_U64;
-            args[nargs].reg = GEN_NOREG;
-            nargs++;
-            continue;
-        }
-
-        if (want == MOTH_T_FN) {
-            uint32_t idx;
-
-            if (arg->kind != N_FN)
-                return gen_fail_start(g, arg, "a function literal goes here: fn(e) { … }");
-            if (gen_compile_fn(g, c, fn->ctx, arg, &idx) != 0)
-                return -1;
-            args[nargs].is_const = 1;
-            args[nargs].k = idx;
-            args[nargs].type = MOTH_T_U64;
-            args[nargs].reg = GEN_NOREG;
-            nargs++;
-            continue;
-        }
-        if (arg->kind == N_FN)
-            return gen_fail_start(g, arg, "a function where a value goes");
-        if (gen_expr(g, c, arg, &args[nargs]) != 0)
+    for (p = 0; p < fn->nparams && arg != 0; p++, arg = arg->next)
+        if (gen_host_arg(g, c, fn, fn->param[p], arg, args, &nargs) != 0)
             return -1;
-        if (!gen_compatible(want, args[nargs].type))
-            return gen_fail_start(g, arg, "an argument of the wrong type");
-        nargs++;
-    }
     if (fn->fails && n->c == 0)
         return gen_fail_start(g, callee, "this call can fail: say what then with else");
     if (fn->fails)
@@ -716,3 +665,33 @@ int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     return gen_call_helper(g, c, fn->helper, args, nargs, fn->result, v, n, 0);
 }
 
+/* A call: which kind it is, by its name. The language's own first, then the
+   chunk's functions, then the host's. */
+int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+{
+    const lang_node *callee = n->a;
+    const moth_libfn *fn;
+    int bits, sg;
+
+    if (n->c != 0 && ((fn = gen_libfn_find(g, callee)) == 0 || !fn->fails))
+        return gen_fail_start(g, n->c, "else follows only a call that can fail");
+    if (callee->kind == N_NAME && lang_eq(callee->name, callee->nlen, "starts"))
+        return gen_bool_value(g, c, n, v);
+    if (callee->kind == N_DOT && gen_is_ctx(c, callee->a))
+        return gen_ctx_index(g, c, n, v);
+    if (callee->kind == N_NAME && lang_eq(callee->name, callee->nlen, "swap"))
+        return gen_swap(g, c, n, v);
+    if (callee->kind == N_NAME && lang_eq(callee->name, callee->nlen, "cas"))
+        return gen_cas(g, c, n, v);
+    if ((bits = gen_conv(callee, &sg)) != 0)
+        return gen_conversion(g, c, n, bits, sg, v);
+    if (callee->kind == N_NAME) {
+        gen_fn *own = gen_fn_find(g, callee->name, callee->nlen);
+
+        if (own != 0)
+            return own->inline_ok ? gen_inline(g, c, n, own, v) : gen_call_own(g, c, n, own, v);
+    }
+    if ((fn = gen_libfn_find(g, callee)) == 0)
+        return gen_fail_start(g, callee, "no such function");
+    return gen_call_host(g, c, n, fn, v);
+}
