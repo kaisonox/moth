@@ -905,6 +905,10 @@ static void test_loop(void)
     EVAL("let s = 0\nfor i in 1..4 max 8 { s = s * 10 + i }\nreturn s", 123);
     EVAL("let s = 0\nfor i in 0..0 max 8 { s += 1 }\nreturn s", 0);
     EVAL("let s = 0\nfor i in 5..0 max 8 { s += 1 }\nreturn s", 0);
+    /* a range of no copies: its body is checked all the same, as where the VM repeats it */
+    REFUSE("let s = 0\nfor i in 5..0 max 8 { if 3 { s += 1 } }", 2, 26, "a condition is a bool");
+    REFUSE("let s = 0\nfor i in 0..2 max 2 { for j in 5..i max 100 { s += j < !6 } }", 2, 57, "a condition is a bool");
+    EVAL("let a: u64[2]\nlet s = 7\nfor i in 5..0 max 8 { s += a[i] } else { s = 99 }\nreturn s", 7);
     EVAL("let s = 0\nfor i in -2..2 max 8 { s += 1 }\nreturn s", 4);
     /* max cuts the range short, and the else says it did */
     EVAL("let s = 0\nfor i in 0..100 max 3 { s += 1 }\nreturn s", 3);

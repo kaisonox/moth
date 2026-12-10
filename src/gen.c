@@ -2166,6 +2166,9 @@ static uint64_t gen_count(const lang_node *n)
         if (n->kind == N_FOR || n->kind == N_WHILE) {
             uint64_t per = gen_loop_body(n), all = gen_trips(n) * per;
 
+            if (all == 0)
+                all = per;              /* no copies: the body, compiled where no run reaches */
+
             k += 1 + gen_count(n->a) + (all > GEN_UNROLL_NODES ? per : all) + gen_count(n->c);
         } else {
             k += 1 + gen_count(n->a) + gen_count(n->b) + gen_count(n->c);
@@ -2416,6 +2419,14 @@ __attribute__((noinline)) static int gen_loop(gen_comp *g, gen_code *c, const la
     }
     if ((out = gen_label_new(g)) == 0 || (nxt = gen_label_new(g)) == 0)
         return -1;
+    /* a range of no copies has its body compiled and checked all the same,
+       once, where no run reaches, as its else is: what it says is refused
+       here as it is where the VM repeats it */
+    if (trips == 0) {
+        if (gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, out) != 0)
+            return -1;
+        trips = 1;
+    }
 
     for (i = 0; i < trips; i++) {
         if (n->kind == N_WHILE) {
