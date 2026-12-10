@@ -324,10 +324,11 @@ static int gen_own_check(gen_comp *g, const lang_node *n, const gen_fn *f)
 }
 
 /* What code compiled in place of a call sees of the code around it: its
-   lets, its context, where return, break and continue go, and what its
-   returns answer. */
+   lets and those of the code around that, its context, where return, break
+   and continue go, and what its returns answer. */
 typedef struct gen_scope {
     gen_local *locals;
+    gen_code *outer;
     const char *cname, *hidden;
     uint32_t cnlen, hiddenlen;
     gen_label *exit, *brk, *cont;
@@ -338,10 +339,11 @@ typedef struct gen_scope {
    caller's back, with the body's as it ended left in `s`. */
 static void gen_scope_swap(gen_code *c, gen_scope *s)
 {
-    gen_scope t = { c->locals, c->cname, c->hidden, c->cnlen, c->hiddenlen,
+    gen_scope t = { c->locals, c->outer, c->cname, c->hidden, c->cnlen, c->hiddenlen,
                     c->exit, c->brk, c->cont, c->answer, c->returns_void };
 
     c->locals = s->locals;
+    c->outer = s->outer;
     c->cname = s->cname;
     c->hidden = s->hidden;
     c->cnlen = s->cnlen;
@@ -417,6 +419,7 @@ __attribute__((noinline)) static int gen_inline(gen_comp *g, gen_code *c, const 
         return -1;
 
     in.locals = params;
+    in.outer = 0;                       /* no let around the call, however deep */
     in.cname = 0;                       /* nor the context of a function around it */
     in.cnlen = 0;
     in.hidden = c->cname;
@@ -493,7 +496,6 @@ static gen_ool *gen_ool_get(gen_comp *g, gen_code *c, gen_fn *f, const lang_node
     k->in_fn = prog->in_fn;
     k->prog = prog;
     k->self = o;
-    k->outer = c->outer;
     k->hidden = prog->cname;    /* the context of the program is not the function's */
     k->hiddenlen = prog->cnlen;
     k->answer = lit->type;

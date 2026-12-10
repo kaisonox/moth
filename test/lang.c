@@ -835,6 +835,25 @@ static int ctx_run(const char *src, const trec *ctx, const char *name, uint64_t 
     return rc;
 }
 
+/* A named function sees no let around its call, however deep: called
+   inside a host's function, it reads the state's name as at top level. */
+static void test_named_scope(void)
+{
+    trec ctx;
+    moth_lang_fault lf;
+    uint64_t v;
+
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ(ctx_run("global nm2 = 7\nglobal nm3: u64\nlet nm2 = 1\nfn f() -> u64 => nm2\n"
+                     "host.later(1, fn(e) { nm3 += f() })", &ctx, "nm3", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 7);
+    CHECK_EQ(ctx_run("global nm4 = 7\nglobal nm5: u64\nlet nm4 = 1\n"
+                     "fn f() -> u64 { let s = 0\nfor i in 0..2 max 2 { s += nm4 }\nreturn s }\n"
+                     "host.later(1, fn(e) { nm5 += f() })", &ctx, "nm5", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 14);                            /* not inlined: compiled for the program, the same */
+    REFUSE("let z = 1\nfn f() -> u64 => z\nhost.idle(fn() { let t = f() })", 2, 18, "no such name");
+}
+
 /* An indexed field of the context: a constant index is an offset, one that is
    a value is tested against the count when it runs, as a[i] is. */
 static void test_ctx_index(void)
@@ -2007,6 +2026,7 @@ int main(void)
     test_rolled();
     test_loop();
     test_ctx_index();
+    test_named_scope();
     test_state();
     test_spaces();
     test_refusals();
