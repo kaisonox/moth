@@ -69,16 +69,27 @@ __attribute__((noinline)) int gen_call_helper(gen_comp *g, gen_code *c, int32_t 
 }
 
 /* The global `swap` and `cas` act on: their first argument, by name. */
-static const gen_sym *gen_atomic_target(gen_comp *g, const lang_node *callee, const lang_node *arg)
+static const gen_sym *gen_atomic_target(gen_comp *g, gen_code *c, const lang_node *callee,
+                                        const lang_node *arg)
 {
     const gen_sym *sym;
+    gen_meaning m;
 
     if (arg == 0 || arg->kind != N_NAME)
         return gen_fail_start(g, arg != 0 ? arg : callee, "the first argument is a global, by name"), (const gen_sym *)0;
-    if ((sym = gen_sym_find(g, arg->name, arg->nlen)) == 0 || sym->kind != MOTH_K_GLOBAL) {
-        gen_fail(g, arg, sym != 0 && sym->kind == MOTH_K_PERCPU
-                             ? "a percpu value only adds: += or -="
-                             : "the first argument is a global, by name");
+    switch (gen_name_of(g, c, arg, &m)) {
+    case GEN_NAME_SYM:
+        break;
+    case GEN_NAME_OUTER:
+        return gen_fail(g, arg, GEN_NO_CAPTURE), (const gen_sym *)0;
+    case GEN_NAME_HIDDEN:
+        return gen_fail(g, arg, GEN_NO_CTX), (const gen_sym *)0;
+    default:
+        return gen_fail(g, arg, "the first argument is a global, by name"), (const gen_sym *)0;
+    }
+    if ((sym = m.sym)->kind != MOTH_K_GLOBAL) {
+        gen_fail(g, arg, sym->kind == MOTH_K_PERCPU ? "a percpu value only adds: += or -="
+                                                    : "the first argument is a global, by name");
         return 0;
     }
     if (!gen_is_int(sym->type) && sym->type != MOTH_T_BOOL && sym->type != MOTH_T_HANDLE) {
@@ -97,7 +108,7 @@ __attribute__((noinline)) static int gen_swap(gen_comp *g, gen_code *c, const la
 
     if (n->b == 0 || n->b->next == 0 || n->b->next->next != 0)
         return gen_fail_start(g, callee, "swap takes a global and a value: swap(g, v)");
-    if ((sym = gen_atomic_target(g, callee, n->b)) == 0)
+    if ((sym = gen_atomic_target(g, c, callee, n->b)) == 0)
         return -1;
     if (gen_expr(g, c, n->b->next, v) != 0)
         return -1;
@@ -125,7 +136,7 @@ __attribute__((noinline)) static int gen_cas(gen_comp *g, gen_code *c, const lan
 
     if (n->b == 0 || n->b->next == 0 || n->b->next->next == 0 || n->b->next->next->next != 0)
         return gen_fail_start(g, callee, "cas takes a global, the value it holds, and a new one: cas(g, old, new)");
-    if ((sym = gen_atomic_target(g, callee, n->b)) == 0)
+    if ((sym = gen_atomic_target(g, c, callee, n->b)) == 0)
         return -1;
     if (gen_expr(g, c, n->b->next, &o) != 0 || gen_inreg(g, c, &o, n) != 0)
         return -1;
@@ -697,8 +708,14 @@ int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
         return gen_fail_start(g, n->c, "else follows only a call that can fail");
     if (callee->kind == N_NAME && lang_eq(callee->name, callee->nlen, "starts"))
         return gen_bool_value(g, c, n, v);
-    if (callee->kind == N_DOT && gen_is_ctx(c, callee->a))
-        return gen_ctx_index(g, c, n, v);
+    if (callee->kind == N_DOT) {
+        int what = gen_name_of(g, c, callee->a, 0);
+
+        if (what == GEN_NAME_CTX)
+            return gen_ctx_index(g, c, n, v);
+        if (what == GEN_NAME_HIDDEN)
+            return gen_fail(g, callee->a, GEN_NO_CTX);
+    }
     if (callee->kind == N_NAME && lang_eq(callee->name, callee->nlen, "swap"))
         return gen_swap(g, c, n, v);
     if (callee->kind == N_NAME && lang_eq(callee->name, callee->nlen, "cas"))

@@ -122,8 +122,8 @@ __attribute__((noinline)) static int gen_assign_index(gen_comp *g, gen_code *c, 
 
 /* `g = e` and `g += e` and the rest on a global inside a function the host
    runs: any CPU may run it at once, so only operations that are whole. */
-static int gen_assign_atomic(gen_comp *g, gen_code *c, const lang_node *n, const gen_sym *sym,
-                             uint8_t type)
+__attribute__((noinline)) static int gen_assign_atomic(gen_comp *g, gen_code *c, const lang_node *n,
+                                                       const gen_sym *sym, uint8_t type)
 {
     const lang_node *lv = n->a;
     uint8_t aop;
@@ -158,34 +158,60 @@ static int gen_assign_atomic(gen_comp *g, gen_code *c, const lang_node *n, const
     return 0;
 }
 
+/* What the name `lv` assigned to is: a let of this code into `*l`, or a name
+   of the state into `*sym`, the other 0; anything else is refused. */
+__attribute__((noinline)) static int gen_assign_target(gen_comp *g, gen_code *c, const lang_node *lv,
+                                                       gen_local **l, gen_sym **sym)
+{
+    gen_meaning m;
+
+    switch (gen_name_of(g, c, lv, &m)) {
+    case GEN_NAME_CTX:
+        return gen_fail(g, lv, "the context is read only");
+    case GEN_NAME_LOCAL:
+        if (m.l->fixed)
+            return gen_fail(g, lv, "a loop's own name is read, not assigned");
+        break;
+    case GEN_NAME_OUTER:
+        return gen_fail(g, lv, "a function cannot write a let of the code around it");
+    case GEN_NAME_SYM:
+        break;
+    case GEN_NAME_CONST:
+        return gen_fail(g, lv, "a constant is not assigned");
+    case GEN_NAME_HIDDEN:
+        return gen_fail(g, lv, GEN_NO_CTX);
+    default:
+        return gen_fail(g, lv, "no such name");
+    }
+    *l = m.l;
+    *sym = m.sym;
+    return 0;
+}
+
 __attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const lang_node *n)
 {
     const lang_node *lv = n->a;
-    gen_local *l = 0;
-    gen_sym *sym = 0;
+    gen_local *l;
+    gen_sym *sym;
     gen_val v, old;
     uint8_t type;
 
-    if (lv->kind == N_DOT && gen_is_ctx(c, lv->a))
-        return gen_fail(g, lv, "the context is read only");
+    if (lv->kind == N_DOT) {
+        int what = gen_name_of(g, c, lv->a, 0);
+
+        if (what == GEN_NAME_CTX)
+            return gen_fail(g, lv, "the context is read only");
+        if (what == GEN_NAME_HIDDEN)
+            return gen_fail(g, lv->a, GEN_NO_CTX);
+    }
     if (lv->kind == N_INDEX)
         return gen_assign_index(g, c, n);
     if (lv->kind != N_NAME)
         return gen_fail_plain(g, lv, "only a name is assigned to");
-    if (gen_is_ctx(c, lv))
-        return gen_fail(g, lv, "the context is read only");
-    if ((l = gen_local_find(c, lv->name, lv->nlen)) == 0) {
-        if ((sym = gen_sym_find(g, lv->name, lv->nlen)) != 0 && sym->kind == MOTH_K_PERCPU)
-            return gen_assign_percpu(g, c, n, sym);
-        if (sym == 0) {
-            if (c->outer != 0 && gen_local_find(c->outer, lv->name, lv->nlen) != 0)
-                return gen_fail(g, lv, "a function cannot write a let of the code around it");
-            return gen_fail(g, lv, gen_const_find(g, lv->name, lv->nlen) ? "a constant is not assigned"
-                                                                           : "no such name");
-        }
-    }
-    if (l != 0 && l->fixed)
-        return gen_fail(g, lv, "a loop's own name is read, not assigned");
+    if (gen_assign_target(g, c, lv, &l, &sym) != 0)
+        return -1;
+    if (sym != 0 && sym->kind == MOTH_K_PERCPU)
+        return gen_assign_percpu(g, c, n, sym);
     type = l != 0 ? l->type : sym->type;
     if (n->op != T_ASSIGN && !gen_is_int(type))
         return gen_fail(g, lv, "+= and the rest take an integer");

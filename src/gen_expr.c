@@ -2,16 +2,6 @@
    how its files divide. */
 #include "gen_int.h"
 
-#define GEN_NO_CTX "a function with a name does not see the context of the function it is called inside"
-
-/* The context of the function a `fn` with a name is called inside: named
-   there, it is not in scope, and that is what to say. */
-static int gen_is_hidden(const gen_code *c, const lang_node *n)
-{
-    return c->hidden != 0 && n->kind == N_NAME && n->nlen == c->hiddenlen &&
-           lang_same(n->name, c->hidden, c->hiddenlen);
-}
-
 /* Ends the run here with `code`, whatever the registers hold. The load does
    not know the helper never returns, so what follows is code it walks and
    counts, and no run reaches. */
@@ -63,43 +53,43 @@ int gen_touch_global(gen_comp *g, gen_code *c, const gen_sym *sym, int set, cons
 
 __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 {
-    gen_local *l;
+    gen_meaning m;
     gen_sym *sym;
-    const moth_const *k;
 
-    if (gen_is_ctx(c, n))
+    switch (gen_name_of(g, c, n, &m)) {
+    case GEN_NAME_CTX:
         return gen_fail(g, n, "the context is not a value: read one of its fields");
-    if ((l = gen_local_find(c, n->name, n->nlen)) != 0) {
-        if (gen_array_width(l->type) != 0)
+    case GEN_NAME_LOCAL:
+        if (gen_array_width(m.l->type) != 0)
             return gen_fail(g, n, "an array is indexed, compared with a string, or passed to a host function");
-        if (l->konst) {
+        if (m.l->konst) {
             v->is_const = 1;
             v->copy = 1;
-            v->k = l->k;
-            v->type = l->type;
+            v->k = m.l->k;
+            v->type = m.l->type;
             v->reg = GEN_NOREG;
             return 0;
         }
         if ((v->reg = gen_reg(g, c, n)) < 0)
             return -1;
         v->is_const = 0;
-        v->type = l->type;
-        return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, GEN_FP, l->slot, 0));
-    }
-    if (c->outer != 0 && gen_local_find(c->outer, n->name, n->nlen) != 0)
-        return gen_fail(g, n, "a function cannot read a let of the code around it: a capture is not built");
-    if ((sym = gen_sym_find(g, n->name, n->nlen)) != 0 && sym->kind == MOTH_K_PERCPU) {
-        gen_val slot;
+        v->type = m.l->type;
+        return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, GEN_FP, m.l->slot, 0));
+    case GEN_NAME_OUTER:
+        return gen_fail(g, n, GEN_NO_CAPTURE);
+    case GEN_NAME_SYM:
+        sym = m.sym;
+        if (sym->kind == MOTH_K_PERCPU) {
+            gen_val slot;
 
-        if (c->in_fn)
-            return gen_fail(g, n, "a percpu value is read summed at top level; "
-                                  "reading one in a function is not built");
-        slot.is_const = 1;
-        slot.k = sym->idx;
-        slot.type = MOTH_T_U64;
-        return gen_call_helper(g, c, LANG_H_SUM, &slot, 1, sym->type, v, n, 0);
-    }
-    if (sym != 0) {
+            if (c->in_fn)
+                return gen_fail(g, n, "a percpu value is read summed at top level; "
+                                      "reading one in a function is not built");
+            slot.is_const = 1;
+            slot.k = sym->idx;
+            slot.type = MOTH_T_U64;
+            return gen_call_helper(g, c, LANG_H_SUM, &slot, 1, sym->type, v, n, 0);
+        }
         if (gen_touch_global(g, c, sym, 0, n) != 0)
             return -1;
         if ((v->reg = gen_reg(g, c, n)) < 0 || gen_map_addr(g, c, v->reg, sym->kind, sym->idx * 8) != 0)
@@ -107,17 +97,17 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
         v->is_const = 0;
         v->type = sym->type;
         return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, v->reg, 0, 0));
-    }
-    if ((k = gen_const_find(g, n->name, n->nlen)) != 0) {
+    case GEN_NAME_CONST:
         v->is_const = 1;
-        v->k = k->value;
+        v->k = m.k->value;
         v->type = MOTH_T_S64;
         v->reg = GEN_NOREG;
         return 0;
-    }
-    if (gen_is_hidden(c, n))
+    case GEN_NAME_HIDDEN:
         return gen_fail(g, n, GEN_NO_CTX);
-    return gen_fail(g, n, "no such name");
+    default:
+        return gen_fail(g, n, "no such name");
+    }
 }
 
 /* Folds two constants the way the instructions would compute them; 1 when
@@ -422,10 +412,11 @@ int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
         return gen_index(g, c, n, v);
     case N_DOT: {
         const moth_field *f;
+        int what = gen_name_of(g, c, n->a, 0);
 
-        if (gen_is_hidden(c, n->a))
+        if (what == GEN_NAME_HIDDEN)
             return gen_fail(g, n->a, GEN_NO_CTX);
-        if (!gen_is_ctx(c, n->a))
+        if (what != GEN_NAME_CTX)
             return gen_fail_plain(g, n, "a name with a dot is a library function, and this one is not called");
         if ((f = gen_ctx_field(g, c, n)) == 0)
             return -1;
@@ -470,20 +461,23 @@ int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 /* A `let b: u8[N]` of this code, named where an array goes. */
 const gen_local *gen_array_arg(gen_comp *g, gen_code *c, const lang_node *n, const char *what)
 {
-    const gen_local *l;
+    gen_meaning m;
 
     if (n->kind != N_NAME)
         return gen_fail_start(g, n, what), (const gen_local *)0;
-    if ((l = gen_local_find(c, n->name, n->nlen)) == 0) {
-        if (c->outer != 0 && gen_local_find(c->outer, n->name, n->nlen) != 0)
-            gen_fail(g, n, "a function cannot read a let of the code around it: a capture is not built");
-        else
-            gen_fail(g, n, what);
-        return 0;
+    switch (gen_name_of(g, c, n, &m)) {
+    case GEN_NAME_LOCAL:
+        if (m.l->type != MOTH_T_U8_ARRAY)
+            break;
+        return m.l;
+    case GEN_NAME_OUTER:
+        return gen_fail(g, n, GEN_NO_CAPTURE), (const gen_local *)0;
+    case GEN_NAME_HIDDEN:
+        return gen_fail(g, n, GEN_NO_CTX), (const gen_local *)0;
+    default:
+        break;
     }
-    if (l->type != MOTH_T_U8_ARRAY)
-        return gen_fail(g, n, what), (const gen_local *)0;
-    return l;
+    return gen_fail(g, n, what), (const gen_local *)0;
 }
 
 /* Jumps to `l` when a u8 array matches the string as `when` says: `whole`,

@@ -835,6 +835,31 @@ static int ctx_run(const char *src, const trec *ctx, const char *name, uint64_t 
     return rc;
 }
 
+/* What a name means is the first scope that has it, as they nest: the
+   context, this code's lets, the lets of the code around it, the state, the
+   provider's constants; and last a context out of sight. Read, written, given
+   to swap or cas or starts, or with a dot, a name means the same. */
+static void test_names(void)
+{
+    /* a let of the code around a host's function hides the state's name there:
+       not read, not written, not swapped */
+    REFUSE("global nm1: u64\nlet nm1 = 1\nhost.idle(fn() { let t = nm1 })", 3, 26, "cannot read a let");
+    REFUSE("global nm1: u64\nlet nm1 = 1\nhost.idle(fn() { nm1 += 1 })", 3, 18, "cannot write a let");
+    REFUSE("global nm1: u64\nlet nm1 = 1\nhost.idle(fn() { nm1 = 2 })", 3, 18, "cannot write a let");
+    REFUSE("global nm1: u64\nlet nm1 = 1\nhost.idle(fn() { let t = swap(nm1, 2) })", 3, 31, "cannot read a let");
+    REFUSE("global nm1: u64\nhost.idle(fn() { let nm1 = 1\nlet t = cas(nm1, 1, 2) })", 3, 13,
+           "the first argument is a global");
+
+    /* the context of the function it is called inside, out of sight however named */
+    REFUSE("fn f() -> u64 => e\nhost.later(1, fn(e) { let t = f() })", 1, 18, "does not see the context");
+    REFUSE("fn f() { e = 1 }\nhost.later(1, fn(e) { f() })", 1, 10, "does not see the context");
+    REFUSE("fn f() { e += 1 }\nhost.later(1, fn(e) { f() })", 1, 10, "does not see the context");
+    REFUSE("fn f() { e.x = 1 }\nhost.later(1, fn(e) { f() })", 1, 10, "does not see the context");
+    REFUSE("fn f() -> u64 => e.v(0)\nhost.later(1, fn(e) { let t = f() })", 1, 18, "does not see the context");
+    REFUSE("fn f() -> bool => starts(e, \"a\")\nhost.later(1, fn(e) { let t = f() })", 1, 26,
+           "does not see the context");
+}
+
 /* A named function sees no let around its call, however deep: called
    inside a host's function, it reads the state's name as at top level. */
 static void test_named_scope(void)
@@ -2027,6 +2052,7 @@ int main(void)
     test_loop();
     test_ctx_index();
     test_named_scope();
+    test_names();
     test_state();
     test_spaces();
     test_refusals();

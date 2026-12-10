@@ -42,6 +42,29 @@ typedef struct gen_label {
     int32_t pos;            /* -1 until placed */
 } gen_label;
 
+/* What a name means where code reads or writes it: the first scope that has
+   it, in the order they nest. gen_name_of decides it for every use of a name,
+   so a name read, written, given to swap, cas or starts, or with a dot after
+   it means one thing. */
+enum {
+    GEN_NAME_NONE,
+    GEN_NAME_CTX,           /* the context of the function the host runs */
+    GEN_NAME_LOCAL,         /* a let of this code */
+    GEN_NAME_OUTER,         /* a let of the code around a literal: a capture, not built */
+    GEN_NAME_SYM,           /* a name of the state */
+    GEN_NAME_CONST,         /* the provider's constant */
+    GEN_NAME_HIDDEN         /* the context of the function a named one is called inside */
+};
+
+typedef struct gen_meaning {
+    gen_local *l;
+    gen_sym *sym;
+    const moth_const *k;
+} gen_meaning;
+
+#define GEN_NO_CTX "a function with a name does not see the context of the function it is called inside"
+#define GEN_NO_CAPTURE "a function cannot read a let of the code around it: a capture is not built"
+
 /* ---- gen.c -------------------------------------------------------------- */
 
 /* Gives back register `r`, taken by gen_reg. */
@@ -71,6 +94,7 @@ gen_sym *gen_sym_of(gen_comp *g, const char *s, uint32_t n, uint8_t kind);
 gen_fn *gen_fn_find(gen_comp *g, const char *s, uint32_t n);
 const moth_const *gen_const_find(gen_comp *g, const char *s, uint32_t n);
 int gen_is_ctx(const gen_code *c, const lang_node *n);
+int gen_name_of(gen_comp *g, gen_code *c, const lang_node *n, gen_meaning *m);
 const moth_libfn *gen_libfn_find(gen_comp *g, const lang_node *callee);
 uint32_t gen_array_width(uint8_t t);
 int gen_is_int(uint8_t t);

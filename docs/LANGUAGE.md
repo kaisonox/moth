@@ -191,6 +191,16 @@ concurrency model.
 **A function that writes no global writes no line another CPU writes.** The
 compiler knows which function writes which name, and reports it.
 
+A name means what the first of these that has it says, in the order they
+nest: the context of the function the host runs; a `let` of the code it is
+in; a `let` of the code around a literal, which is a capture; a name of the
+state; a constant of the provider's. So a `let` hides a global of its name
+from the code inside it, function literals included: there `x += 1` is a
+write of the captured `let`, refused, and not an add to the global. A name
+means the same however it is used — read, assigned, given to `swap`, `cas`
+or `starts`, or with a dot after it. A named function's code is its own:
+its parameters, then the state, wherever it is called (§4).
+
 A `let` is 8 bytes of the 512 a run's stack has, or an array's rounded up
 to 8, and a block gives back what it took: its names are out of scope
 after it, so nothing can reach the bytes. So what a program needs is its
@@ -441,6 +451,7 @@ advance that this table should exist.
 | L10 | A chunk run twice unchanged changes nothing but what its initializers assign | a chunk run twice: every global and percpu value as it was |
 | L11 | Nothing a `drop` frees is still inside a run | drop under load, many times; the host's fault count stays 0 |
 | L12 | A chunk means the same however its loops compile: unrolled, repeated by the VM, or as the compiler chooses. One way may be refused where another is not only for a limit, of instructions, steps, calls or stack | `make fuzz-lang`, which compiles each chunk all three ways and compares every run's end and every name's value |
+| L13 | A name means one thing in one place, however it is used, and a named function reads the same names wherever it is called | `test_names` and `test_named_scope` in `test/lang.c`: a name a `let` hides, read, written and swapped; one function called at top level and inside a host's function |
 
 ## 14. Open
 

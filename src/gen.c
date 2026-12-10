@@ -248,6 +248,42 @@ int gen_is_ctx(const gen_code *c, const lang_node *n)
            lang_same(n->name, c->cname, n->nlen);
 }
 
+/* The context of the function a `fn` with a name is called inside: named
+   there, it is not in scope, and that is what to say. */
+static int gen_is_hidden(const gen_code *c, const lang_node *n)
+{
+    return c->hidden != 0 && n->kind == N_NAME && n->nlen == c->hiddenlen &&
+           lang_same(n->name, c->hidden, c->hiddenlen);
+}
+
+/* What `n` means here, one of GEN_NAME_*, with what it is in `m` where that
+   is not 0. Anything but a name is GEN_NAME_NONE. */
+int gen_name_of(gen_comp *g, gen_code *c, const lang_node *n, gen_meaning *m)
+{
+    gen_meaning none;
+
+    if (m == 0)
+        m = &none;
+    m->l = 0;
+    m->sym = 0;
+    m->k = 0;
+    if (n->kind != N_NAME)
+        return GEN_NAME_NONE;
+    if (gen_is_ctx(c, n))
+        return GEN_NAME_CTX;
+    if ((m->l = gen_local_find(c, n->name, n->nlen)) != 0)
+        return GEN_NAME_LOCAL;
+    if (c->outer != 0 && gen_local_find(c->outer, n->name, n->nlen) != 0)
+        return GEN_NAME_OUTER;
+    if ((m->sym = gen_sym_find(g, n->name, n->nlen)) != 0)
+        return GEN_NAME_SYM;
+    if ((m->k = gen_const_find(g, n->name, n->nlen)) != 0)
+        return GEN_NAME_CONST;
+    if (gen_is_hidden(c, n))
+        return GEN_NAME_HIDDEN;
+    return GEN_NAME_NONE;
+}
+
 /* `a.b.c` as the text of a dotted path, or 0 when it is not one. The path
    is matched segment by segment, so it needs no buffer. */
 static int gen_path_eq(const lang_node *n, const char *z, uint32_t zlen)
