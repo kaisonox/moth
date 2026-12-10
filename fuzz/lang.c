@@ -2,7 +2,8 @@
    level and every function the host keeps must run to EXIT or to a fault, under ASan and
    UBSan; what does not compile must say where. And a chunk means the same
    however its loops compile: unrolled, repeated by the VM, or as moth_compile
-   chooses. */
+   chooses; and whether its host tests a function's `when` before running it
+   or not. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -11,15 +12,31 @@
 
 #include "host.h"
 
-/* Compiles and runs `src` against `s`: 0 if it compiled. */
+/* Every name's value in `s`, as many as fit; how many. */
+static uint32_t fz_values(const moth_state *s, uint64_t *v, uint32_t max)
+{
+    moth_name nm;
+    uint32_t i;
+
+    for (i = 0; i < max && moth_state_name(s, i, &nm) == 0; i++)
+        v[i] = nm.value;
+    return i;
+}
+
+/* Compiles and runs `src` against `s`: 0 if it compiled. Each function runs
+   on two contexts that differ by CPU and on one of zeros, and where its
+   `when` would have the host skip the run, the run answers 0 and changes
+   nothing (L14). */
 static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size)
 {
     static const moth_lang_limits lim = { 16 << 10, 0, 0, 0 };
-    uint64_t ctx[8], r;
+    uint64_t ctx[8], r, before[32], after[32];
     moth_lang_error e;
+    const moth_test *t;
     moth_chunk *c;
     moth_exec x;
-    uint32_t i, cpu;
+    uint32_t i, k, cpu, n, nb = 0;
+    int rc, skip;
 
     if (moth_compile(&c, s, space, src, size, &lim, &A, &e) != 0) {
         if (e.what == 0)
@@ -30,15 +47,22 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size)
     if (x.steps > moth_chunk_prog(c, 0)->cost)
         abort();
     for (i = 1; i < moth_chunk_nprogs(c); i++)
-        for (cpu = 0; cpu < 2; cpu++) {
+        for (k = 0; k < 3; k++) {
+            cpu = k & 1;
             memset(&x, 0, sizeof(x));
             for (r = 0; r < 8; r++)
-                ctx[r] = r * 0x9e3779b97f4a7c15ull ^ (cpu + i);
+                ctx[r] = k == 2 ? 0 : r * 0x9e3779b97f4a7c15ull ^ (cpu + i);
+            t = moth_chunk_when(c, i, &n);
+            if ((skip = n != 0 && !moth_when_pass(t, n, ctx)))
+                nb = fz_values(s, before, 32);
             x.prog = moth_chunk_prog(c, i);
             x.ctx = ctx;
             x.cpu = cpu;
-            (void)moth_run(&x, &r);
+            rc = moth_run(&x, &r);
             if (x.steps > x.prog->cost)
+                abort();
+            if (skip && (rc != 0 || r != 0 || fz_values(s, after, 32) != nb ||
+                         memcmp(before, after, nb * sizeof(before[0])) != 0))
                 abort();
         }
     moth_chunk_free(c, &A);
