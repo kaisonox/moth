@@ -41,7 +41,7 @@ typedef enum lang_tok {
     T_BANG, T_TILDE, T_ANDAND, T_OROR,
     /* keywords */
     T_FN, T_LET, T_GLOBAL, T_PERCPU, T_IF, T_ELSE, T_RETURN, T_TRUE, T_FALSE,
-    T_FOR, T_IN, T_WHILE, T_MAX, T_BREAK, T_CONTINUE,
+    T_FOR, T_IN, T_WHILE, T_MAX, T_BREAK, T_CONTINUE, T_WHEN,
     /* keywords of the language that this compiler does not build */
     T_DROP,
     T_BAD,

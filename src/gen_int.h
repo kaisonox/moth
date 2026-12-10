@@ -3,7 +3,7 @@
 
      gen.c       errors, the instruction buffer and its labels, registers
                  and the frame, names, types; and the programs, linked
-     gen_expr.c  expressions, and conditions as jumps
+     gen_expr.c  expressions, conditions as jumps, and a literal's when
      gen_call.c  calls: to the host, fallible ones, swap and cas, and to the
                  chunk's own functions, inlined or compiled for a program
      gen_stmt.c  statements: assignments, lets, declarations, return, blocks
@@ -126,6 +126,7 @@ int gen_ctx_index(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 int gen_bool_value(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label *l);
+int gen_when(gen_comp *g, gen_code *c, const lang_node *n);
 const gen_local *gen_array_arg(gen_comp *g, gen_code *c, const lang_node *n, const char *what);
 
 /* ---- gen_call.c --------------------------------------------------------- */

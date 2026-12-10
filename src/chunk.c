@@ -47,6 +47,8 @@ struct moth_chunk {
     moth_prog progs[GEN_MAX_PROGS];
     uint32_t nprogs;
     uint8_t result[GEN_MAX_PROGS];
+    moth_test *tests;           /* every program's when, one after another */
+    uint32_t when_at[GEN_MAX_PROGS], nwhen[GEN_MAX_PROGS];
 };
 
 static uint64_t chunk_fault(moth_exec *x, uint64_t code, uint64_t a2, uint64_t a3,
@@ -85,6 +87,69 @@ static const moth_helper chunk_lang_helpers[] = {
 };
 #define CHUNK_NLANG (sizeof(chunk_lang_helpers) / sizeof(chunk_lang_helpers[0]))
 
+/* ---- a literal's when, as the host tests it ------------------------------- */
+
+const moth_test *moth_chunk_when(const moth_chunk *c, uint32_t idx, uint32_t *n)
+{
+    *n = 0;
+    if (idx >= c->nprogs || c->nwhen[idx] == 0)
+        return 0;
+    *n = c->nwhen[idx];
+    return c->tests + c->when_at[idx];
+}
+
+/* What a test compares: the field as the body loads it, little-endian or
+   big as it is stored, its sign extended; the conversion's low bits, extended
+   as it says; and the mask. */
+static uint64_t chunk_when_value(const moth_test *t, const uint8_t *ctx)
+{
+    int sg;
+    uint32_t w = gen_field_width(t->type, &sg), i;
+    uint64_t v = 0;
+
+    for (i = 0; i < w; i++)
+        v |= (uint64_t)ctx[t->off + i] << (8 * ((t->type & MOTH_BE) ? w - 1 - i : i));
+    if (sg && w < 8 && ((v >> (8 * w - 1)) & 1))
+        v |= ~0ULL << (8 * w);
+    if (t->conv != 0 && (w = gen_field_width(t->conv, &sg)) < 8) {
+        v &= (1ULL << (8 * w)) - 1;
+        if (sg && ((v >> (8 * w - 1)) & 1))
+            v |= ~0ULL << (8 * w);
+    }
+    return v & t->mask;
+}
+
+static int chunk_when_holds(const moth_test *t, const uint8_t *ctx)
+{
+    uint64_t v = chunk_when_value(t, ctx), k = t->k;
+    int sg = (t->cmp & MOTH_SIGNED) != 0;
+
+    switch (t->cmp & 0x0f) {
+    case MOTH_EQ: return v == k;
+    case MOTH_NE: return v != k;
+    case MOTH_LT: return sg ? (int64_t)v < (int64_t)k : v < k;
+    case MOTH_LE: return sg ? (int64_t)v <= (int64_t)k : v <= k;
+    case MOTH_GT: return sg ? (int64_t)v > (int64_t)k : v > k;
+    default: return sg ? (int64_t)v >= (int64_t)k : v >= k;
+    }
+}
+
+int moth_when_pass(const moth_test *t, uint32_t n, const void *ctx)
+{
+    uint32_t i;
+    int clause = 0;
+
+    for (i = 0; i < n; i++) {
+        clause |= chunk_when_holds(&t[i], ctx);
+        if (!(t[i].cmp & MOTH_OR)) {
+            if (!clause)
+                return 0;
+            clause = 0;
+        }
+    }
+    return 1;
+}
+
 moth_lang_fault moth_lang_fault_of(const moth_exec *x)
 {
     if (x->fault != MOTH_FAULT_HELPER || (x->fault_addr >> 32) != LANG_FAULT_TAG)
@@ -100,6 +165,8 @@ void moth_chunk_free(moth_chunk *c, const moth_alloc *a)
         return;
     for (i = 0; i < c->nprogs; i++)
         moth_unload(&c->progs[i], a);
+    if (c->tests != 0)
+        a->free(a->ud, c->tests);
     a->free(a->ud, c);
 }
 
@@ -211,8 +278,20 @@ fail:
 static int chunk_build(moth_chunk *c, moth_state *s, gen_comp *g, const moth_alloc *a,
                        moth_lang_error *e)
 {
-    uint32_t i;
+    uint32_t i, ntests = 0;
     moth_error le;
+
+    for (i = 0; i < g->nprogs; i++)
+        ntests += g->progs[i].nwhen;
+    if (ntests != 0 && (c->tests = a->alloc(a->ud, ntests * sizeof(*c->tests))) == 0)
+        return lang_fail(e, 0, 0, "no memory for the chunk's tests", 0, 0);
+    for (i = ntests = 0; i < g->nprogs; i++) {
+        c->when_at[i] = ntests;
+        c->nwhen[i] = g->progs[i].nwhen;
+        if (c->nwhen[i] != 0)
+            __builtin_memcpy(c->tests + ntests, g->progs[i].when, c->nwhen[i] * sizeof(*c->tests));
+        ntests += c->nwhen[i];
+    }
 
     c->env.helpers = s->helpers;
     c->env.nhelpers = s->nhelpers;

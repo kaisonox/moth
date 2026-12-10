@@ -324,9 +324,7 @@ int gen_bool_value(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     return 0;
 }
 
-/* A field's width in bytes, or 0 for a type no field has; whether it is
-   signed into *sg. */
-static uint32_t gen_field_width(uint8_t type, int *sg)
+uint32_t gen_field_width(uint8_t type, int *sg)
 {
     uint8_t t = (uint8_t)(type & ~MOTH_BE);
 
@@ -438,6 +436,201 @@ __attribute__((noinline)) int gen_ctx_index(gen_comp *g, gen_code *c, const lang
         gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_ADD, iv.reg, GEN_CTX, 0, 0)) != 0)
         return -1;
     return gen_field_load(g, c, f, iv.reg, iv.reg, f->off, v);    /* in the index's register */
+}
+
+/* ---- a literal's when ----------------------------------------------------- */
+
+/* What one side of a test reads: a field of the context, through at most one
+   conversion and then a mask. */
+typedef struct gen_wside {
+    const moth_field *f;
+    uint32_t off;               /* the field's, or its element's */
+    uint8_t conv;               /* 0, or MOTH_T_U8 … MOTH_T_S64 */
+    uint8_t type;               /* what a body makes of it: MOTH_T_S64 or MOTH_T_U64 */
+    uint64_t mask;
+} gen_wside;
+
+#define GEN_WHEN_TEST "a test of a when compares a field of the context with a constant: c.f == K"
+
+/* A constant of a when: an integer the compiler knows. */
+static int gen_when_const(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+{
+    if (gen_expr(g, c, n, v) != 0)
+        return -1;
+    if (!v->is_const || !gen_is_int(v->type))
+        return gen_fail_start(g, n, "a when compares a field with a constant: "
+                                    "not a call, a global or another field, which the body reads");
+    return 0;
+}
+
+/* The conversion u8(x) … s64(x) as a field's type. */
+static uint8_t gen_conv_type(int bits, int sg)
+{
+    if (bits == 8)
+        return sg ? MOTH_T_S8 : MOTH_T_U8;
+    if (bits == 16)
+        return sg ? MOTH_T_S16 : MOTH_T_U16;
+    if (bits == 32)
+        return sg ? MOTH_T_S32 : MOTH_T_U32;
+    return sg ? MOTH_T_S64 : MOTH_T_U64;
+}
+
+/* `n` as a field of the context, `c.f` or `c.f(K)`, read through at most one
+   conversion: 1 and *w, 0 when it is not one, -1 refused. */
+static int gen_when_read(gen_comp *g, gen_code *c, const lang_node *n, gen_wside *w)
+{
+    const lang_node *dot;
+    const moth_field *f;
+    gen_val k;
+    int bits = 0, sg = 0, fsg;
+    uint32_t wd;
+
+    w->conv = 0;
+    if (n->kind == N_CALL && n->a->kind == N_NAME &&
+        gen_builtin(n->a->name, n->a->nlen, &bits, &sg) == GEN_BUILTIN_CONV) {
+        if (n->b == 0 || n->b->next != 0)
+            return 0;
+        w->conv = gen_conv_type(bits, sg);
+        n = n->b;
+    }
+    dot = n->kind == N_DOT ? n : n->kind == N_CALL && n->a->kind == N_DOT ? n->a : 0;
+    if (dot == 0 || dot->a->kind != N_NAME || gen_name_of(g, c, dot->a, 0) != GEN_NAME_CTX)
+        return 0;
+    if ((f = gen_ctx_field(g, c, dot)) == 0)
+        return -1;
+    wd = gen_field_width(f->type, &fsg);
+    if (n->kind == N_CALL) {
+        if (f->count == 0)
+            return gen_fail(g, dot, "this field takes no index");
+        if (n->b == 0 || n->b->next != 0)
+            return gen_fail(g, dot, "an indexed field takes one index");
+        if (gen_expr(g, c, n->b, &k) != 0)
+            return -1;
+        if (!k.is_const || !gen_is_int(k.type))
+            return gen_fail_start(g, n->b, "a when reads a field's element by a constant index");
+        if ((uint64_t)k.k >= f->count)
+            return gen_fail(g, dot, "an index outside the field's count");
+        w->off = f->off + wd * (uint32_t)k.k;
+    } else {
+        if (f->count != 0)
+            return gen_fail(g, dot, "this field takes an index: name(i)");
+        w->off = f->off;
+    }
+    w->f = f;
+    w->type = (w->conv != 0 ? sg : fsg) ? MOTH_T_S64 : MOTH_T_U64;
+    return 1;
+}
+
+/* `n` as one side of a test: a read, or a read and a constant joined by &. */
+static int gen_when_side(gen_comp *g, gen_code *c, const lang_node *n, gen_wside *w)
+{
+    gen_val m;
+    int r;
+
+    w->mask = ~0ULL;
+    if (!(n->kind == N_BINARY && n->op == T_AMP))
+        return gen_when_read(g, c, n, w);
+    if ((r = gen_when_read(g, c, n->a, w)) == 0 && (r = gen_when_read(g, c, n->b, w)) == 1)
+        n = n->a;                       /* K & c.f: the mask is the left */
+    else
+        n = n->b;
+    if (r != 1 || gen_when_const(g, c, n, &m) != 0)
+        return r != 1 ? r : -1;
+    w->mask = (uint64_t)m.k;
+    w->type = gen_arith_type(w->type, m.type);
+    return 1;
+}
+
+/* One test, `n`, into *t: a side that reads a field compared with a constant,
+   signed as the same comparison in a body is. */
+static int gen_when_test(gen_comp *g, gen_code *c, const lang_node *n, moth_test *t)
+{
+    static const struct { int op; uint8_t cmp, flip; } ops[] = {
+        { T_EQ, MOTH_EQ, MOTH_EQ }, { T_NE, MOTH_NE, MOTH_NE }, { T_LT, MOTH_LT, MOTH_GT },
+        { T_LE, MOTH_LE, MOTH_GE }, { T_GT, MOTH_GT, MOTH_LT }, { T_GE, MOTH_GE, MOTH_LE },
+    };
+    const lang_node *kn;
+    gen_wside w;
+    gen_val k;
+    int i, r, flip = 0;
+
+    if (n->kind == N_UNARY && n->op == T_BANG)
+        return gen_fail_plain(g, n, "a when is tests: write != or the opposite comparison, not !");
+    for (i = 0; i < 6 && !(n->kind == N_BINARY && n->op == ops[i].op); i++)
+        ;
+    if (i == 6)
+        return gen_fail_start(g, n, GEN_WHEN_TEST);
+    if ((r = gen_when_side(g, c, n->a, &w)) == 0) {
+        if ((r = gen_when_side(g, c, n->b, &w)) == 0)
+            return gen_fail_start(g, n, GEN_WHEN_TEST);
+        flip = 1;
+    }
+    if (r < 0)
+        return -1;
+    kn = flip ? n->a : n->b;
+    if (gen_when_const(g, c, kn, &k) != 0)
+        return -1;
+    t->off = (uint16_t)w.off;
+    t->type = w.f->type;
+    t->conv = w.conv;
+    t->cmp = flip ? ops[i].flip : ops[i].cmp;
+    if (gen_arith_type(w.type, k.type) == MOTH_T_S64)
+        t->cmp |= MOTH_SIGNED;
+    t->mask = w.mask;
+    t->k = (uint64_t)k.k;
+    return 0;
+}
+
+/* Tests joined by ||: one clause, onto t from *nt. */
+static int gen_when_clause(gen_comp *g, gen_code *c, const lang_node *n, moth_test *t, uint32_t *nt)
+{
+    if (lang_too_deep(g->floor))
+        return gen_fail_plain(g, n, "a when " LANG_TOO_DEEP);
+    if (n->kind == N_BINARY && n->op == T_OROR) {
+        if (gen_when_clause(g, c, n->a, t, nt) != 0)
+            return -1;
+        t[*nt - 1].cmp |= MOTH_OR;
+        return gen_when_clause(g, c, n->b, t, nt);
+    }
+    if (n->kind == N_BINARY && n->op == T_ANDAND)
+        return gen_fail_plain(g, n, "a when is clauses joined by &&, each a test or tests joined by ||: "
+                                    "write (a || b) && c");
+    if (*nt == GEN_WHEN_TESTS)
+        return gen_fail_start(g, n, "a when has at most 16 tests");
+    return gen_when_test(g, c, n, &t[(*nt)++]);
+}
+
+/* Clauses joined by &&. */
+static int gen_when_and(gen_comp *g, gen_code *c, const lang_node *n, moth_test *t, uint32_t *nt)
+{
+    if (lang_too_deep(g->floor))
+        return gen_fail_plain(g, n, "a when " LANG_TOO_DEEP);
+    if (n->kind == N_BINARY && n->op == T_ANDAND)
+        return gen_when_and(g, c, n->a, t, nt) != 0 ? -1 : gen_when_and(g, c, n->b, t, nt);
+    return gen_when_clause(g, c, n, t, nt);
+}
+
+/* A literal's when, `n`: refused unless it is tests a host can make, kept as
+   those tests for the host, and compiled as the program's first code, as an
+   `if` compiles its test, answering 0 when the context fails it. */
+__attribute__((noinline)) int gen_when(gen_comp *g, gen_code *c, const lang_node *n)
+{
+    gen_label *pass;
+    moth_test *t;
+    uint32_t nt = 0;
+
+    if (c->ctx == 0)
+        return gen_fail_start(g, n, "this host function's function has no context: a when has nothing to test");
+    if ((t = gen_new(g, n, GEN_WHEN_TESTS * sizeof(*t))) == 0 || gen_when_and(g, c, n, t, &nt) != 0)
+        return -1;
+    c->when = t;
+    c->nwhen = (uint8_t)nt;
+    if ((pass = gen_label_new(g)) == 0 || gen_branch(g, c, n, 1, pass) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 0, 0, 0, 0)) != 0 ||
+        gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, c->exit) != 0)
+        return -1;
+    gen_place(c, pass);
+    return 0;
 }
 
 int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)

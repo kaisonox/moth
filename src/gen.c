@@ -485,6 +485,8 @@ __attribute__((noinline)) int gen_compile_fn(gen_comp *g, gen_code *outer, const
         if (gen_emit(g, &c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, GEN_CTX, 1, 0, 0)) != 0)
             goto fail;
     }
+    if (lit->c != 0 && gen_when(g, &c, lit->c) != 0)
+        goto fail;
     if (gen_body(g, &c, lit->b, lit->arrow) != 0 || gen_link(g, &c) != 0)
         goto fail;
     *idx = g->nprogs;

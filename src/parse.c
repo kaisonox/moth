@@ -228,6 +228,18 @@ __attribute__((noinline)) static lang_node *parse_fn(lang_parser *ps, int named)
         if (fn->type == MOTH_T_U8_ARRAY)
             return parse_fail(ps, "a function answers one word");
     }
+    /* `when` and a test of the context: the literal's, held in c */
+    if (PS_TOK(ps).t == T_WHEN) {
+        int ok = 1;
+
+        if (named)
+            return parse_fail(ps, "a function with a name has no when: it is for a literal a host runs");
+        if (parse_next(ps) != 0)
+            return 0;
+        parse_skip_nl(ps, &ok);
+        if (!ok || (fn->c = parse_expr(ps)) == 0)
+            return 0;
+    }
     if (PS_TOK(ps).t == T_FATARROW) {
         int ok = 1;
 

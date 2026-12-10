@@ -952,17 +952,14 @@ static void test_ctx_index(void)
    at any alignment, widened as its sign says, and turned from big-endian
    when it is stored so. One that does not lie inside the record is refused
    where it is read. */
-static void test_ctx_widths(void)
+static void net_rec(uint8_t r[40])
 {
-    uint8_t r[40];
-    moth_lang_fault lf;
-    uint64_t v;
     int32_t s32 = -100000;
     uint32_t u32 = 0xdeadbeef, end = 0x01020304;
     int16_t s16 = -300;
     uint16_t w[3] = { 7, 0xfffe, 9 };
 
-    memset(r, 0, sizeof(r));
+    memset(r, 0, 40);
     r[0] = 0xf0;
     r[1] = 0x80;                                /* -128 */
     r[2] = 0x1f; r[3] = 0x90;                   /* 8080, in network order */
@@ -974,6 +971,15 @@ static void test_ctx_widths(void)
     r[25] = 0x01; r[26] = 0x02; r[32] = 0x08;   /* 0x0102000000000008 */
     r[33] = 0xff; r[34] = 0x01; r[35] = 0x80;
     memcpy(r + 36, &end, 4);
+}
+
+static void test_ctx_widths(void)
+{
+    uint8_t r[40];
+    moth_lang_fault lf;
+    uint64_t v;
+
+    net_rec(r);
 
 #define NET(f) "global " f "\nhost.net(1, fn(p) { "
     CHECK_EQ(ctx_run(NET("nw1: u64") "nw1 = p.u8 })", r, "nw1", &v, &lf, __LINE__), 0);
@@ -1015,6 +1021,205 @@ static void test_ctx_widths(void)
     REFUSE("host.net(1, fn(p) { let y = p.past })", 1, 30, "past its context's size");
     REFUSE("host.net(1, fn(p) { let y = p.wpast(0) })", 1, 30, "past its context's size");
     REFUSE("host.net(1, fn(p) { let y = p.bad })", 1, 30, "a type no field has");
+}
+
+/* Compiles `src`, runs its top level and then program 1 on `ctx`: its answer
+   into *answer, and into *pass whether `ctx` passes the program's `when`, as
+   moth_when_pass tests it. A run the tests would skip answers 0, faults
+   nowhere and leaves the global `name` as it was (L14). */
+static int when_run(const char *src, const void *ctx, const char *name, uint64_t *answer, int *pass,
+                    int line)
+{
+    moth_lang_error e;
+    moth_chunk *c = compile(src, &e);
+    const moth_test *t;
+    tuser u = { 0 };
+    moth_exec x;
+    uint64_t before = 0;
+    uint32_t n;
+    int rc;
+
+    *answer = 0xbad;
+    *pass = -1;
+    checks++;
+    if (c == 0) {
+        fails++;
+        printf("%s:%d: compile: %u:%u %s\n", __FILE__, line, e.line, e.col, e.what);
+        return -1000;
+    }
+    CHECK_EQ(moth_chunk_run(c, &x, &u, answer), 0);
+    t = moth_chunk_when(c, 1, &n);
+    *pass = moth_when_pass(t, n, ctx);
+    if (name != 0)
+        before = value_of(c, name);
+    memset(&x, 0, sizeof(x));
+    x.prog = moth_chunk_prog(c, 1);
+    x.ctx = ctx;
+    rc = moth_run(&x, answer);
+    CHECK(x.steps <= x.prog->cost);
+    if (!*pass && (rc != 0 || *answer != 0 || (name != 0 && value_of(c, name) != before))) {
+        fails++;
+        printf("%s:%d: a run its when skips ran to %d, answered %llu, or changed %s\n", __FILE__, line,
+               rc, (unsigned long long)*answer, name ? name : "nothing");
+    }
+    release(c);
+    return rc;
+}
+
+/* A function that answers 1 when it runs past its `when`: it answers `want`,
+   and the host's test agrees. */
+#define WHEN(src, ctx, want) do {                                       \
+        uint64_t wans_;                                                 \
+        int wpass_;                                                     \
+        CHECK_EQ(when_run((src), (ctx), 0, &wans_, &wpass_, __LINE__), 0); \
+        CHECK_EQ(wans_, (want));                                        \
+        CHECK_EQ(wpass_, (want) != 0);                                  \
+    } while (0)
+
+/* A literal's `when`: the program's first test, and the same test as data
+   the host may run before it. A run that fails it answers 0 and changes
+   nothing, so the two agree; what may be in it is what a host can test. */
+static void test_when(void)
+{
+    trec t, t9;
+    uint8_t r[40];
+    moth_lang_error e;
+    moth_lang_fault lf;
+    moth_chunk *c;
+    const moth_test *w;
+    uint64_t v, a;
+    uint32_t n;
+    int p;
+    char many[1024];
+
+    memset(&t, 0, sizeof(t));
+    t.x = 3;
+    t.v[0] = 0xffffff9c;                        /* a 32-bit -100 in the low half */
+    t.v[1] = 20;
+    t.v[2] = 7;
+    t.s = -5;
+    t9 = t;
+    t9.x = 9;
+    t9.s = -5000000000LL;
+    net_rec(r);
+
+#define L(cond) "host.later(1, fn(e) when " cond " => 1)"
+    /* a field and a constant, either way round, signed as a body compares */
+    WHEN(L("e.x == 3"), &t, 1);
+    WHEN(L("e.x == 3"), &t9, 0);
+    WHEN(L("3 == e.x"), &t, 1);
+    WHEN(L("e.x != 3"), &t, 0);
+    WHEN(L("e.s < 0"), &t, 1);
+    WHEN(L("0 > e.s"), &t, 1);
+    WHEN(L("e.x > -1"), &t, 0);                 /* unsigned: -1 is the largest */
+    WHEN(L("e.s > -6 && e.s <= -5"), &t, 1);
+    WHEN(L("e.s >= -4"), &t, 0);
+    WHEN(L("e.s == BIG"), &t9, 1);              /* a constant of 64 bits */
+    WHEN(L("e.s == BIG"), &t, 0);
+    WHEN(L("e.x == K - 53"), &t, 1);            /* an expression of constants folds */
+    WHEN(L("e.x == 1 + 2"), &t, 1);
+
+    /* clauses, and tests joined by || in one */
+    WHEN(L("(e.x == 1 || e.x == 3) && e.v(1) > 10"), &t, 1);
+    WHEN(L("(e.x == 1 || e.x == 2) && e.v(1) > 10"), &t, 0);
+    WHEN(L("(e.x == 1 || e.x == 3) && e.v(1) > 30"), &t, 0);
+    WHEN(L("e.x == 1 || e.v(2) == 7"), &t, 1);
+    WHEN(L("e.x == 1 || e.v(2) == 8"), &t, 0);
+    WHEN(L("(e.x == 3 || e.x == 9) && (e.s == -5 || e.s == BIG)"), &t9, 1);
+
+    /* through a conversion, and masked */
+    WHEN(L("s32(e.v(0)) == -100"), &t, 1);
+    WHEN(L("e.v(0) == -100"), &t, 0);
+    WHEN(L("u8(e.v(0)) == 0x9c"), &t, 1);
+    WHEN(L("s8(e.v(0)) < 0"), &t, 1);
+    WHEN(L("(e.x & 2) != 0"), &t, 1);
+    WHEN(L("(e.x & 4) != 0"), &t, 0);
+    WHEN(L("(4 & e.x) == 0"), &t, 1);
+    WHEN(L("(s8(e.v(0)) & 0xff) == 0x9c"), &t, 1);
+    WHEN(L("(e.s & BIG) == BIG"), &t9, 1);      /* a mask of 64 bits */
+
+    /* a field as the host's record holds it: narrow, signed, big-endian */
+#define N(cond) "host.net(1, fn(p) when " cond " => 1)"
+    WHEN(N("p.port == 8080 && p.s8 < 0"), r, 1);
+    WHEN(N("p.port == 0x901f"), r, 0);
+    WHEN(N("p.w(1) == 0xfffe && p.b32 == -2"), r, 1);
+    WHEN(N("p.bs(2) == -128 && p.bs(0) < 0"), r, 1);
+    WHEN(N("p.b64 == 0x0102000000000008"), r, 1);
+    WHEN(N("s16(p.u32) == -16657"), r, 1);      /* 0xbeef */
+    WHEN(N("p.s16 == -300 || p.u8 == 0"), r, 1);
+#undef N
+
+    /* a skipped run changes nothing; one that passes runs the body */
+    CHECK_EQ(when_run("global wh1: u64\nhost.later(1, fn(e) when e.x == 9 { wh1 += 1 })", &t, "wh1",
+                      &a, &p, __LINE__), 0);
+    CHECK_EQ(p, 0);
+    CHECK_EQ(ctx_run("global wh2: u64\nhost.later(1, fn(e) when e.x == 9 { wh2 += 1 })", &t9, "wh2",
+                     &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 1);
+
+    /* the tests as the host reads them */
+    c = compile(L("(e.x == 1 || e.v(2) < 7) && s32(e.s) >= -3 && (u16(e.v(1)) & 0xf0) == 0x20"), &e);
+    CHECK(c != 0);
+    if (c != 0) {
+        w = moth_chunk_when(c, 1, &n);
+        CHECK_EQ(n, 4);
+        if (w != 0 && n == 4) {
+            CHECK_EQ(w[0].off, 0);
+            CHECK_EQ(w[0].type, MOTH_T_U64);
+            CHECK_EQ(w[0].conv, 0);
+            CHECK_EQ(w[0].cmp, MOTH_EQ | MOTH_OR);
+            CHECK_EQ(w[0].mask, ~0ULL);
+            CHECK_EQ(w[0].k, 1);
+            CHECK_EQ(w[1].off, 24);
+            CHECK_EQ(w[1].cmp, MOTH_LT);
+            CHECK_EQ(w[1].k, 7);
+            CHECK_EQ(w[2].off, 56);
+            CHECK_EQ(w[2].type, MOTH_T_S64);
+            CHECK_EQ(w[2].conv, MOTH_T_S32);
+            CHECK_EQ(w[2].cmp, MOTH_GE | MOTH_SIGNED);
+            CHECK_EQ(w[2].k, (uint64_t)-3);
+            CHECK_EQ(w[3].off, 16);
+            CHECK_EQ(w[3].conv, MOTH_T_U16);
+            CHECK_EQ(w[3].cmp, MOTH_EQ);
+            CHECK_EQ(w[3].mask, 0xf0);
+            CHECK_EQ(w[3].k, 0x20);
+        }
+        CHECK(moth_chunk_when(c, 0, &n) == 0);
+        CHECK_EQ(n, 0);
+        CHECK(moth_chunk_when(c, 99, &n) == 0);
+        CHECK_EQ(n, 0);
+        release(c);
+    }
+    c = compile("host.later(1, fn(e) => 1)", &e);
+    CHECK(c != 0);
+    if (c != 0) {
+        CHECK(moth_chunk_when(c, 1, &n) == 0);
+        CHECK_EQ(n, 0);
+        release(c);
+    }
+    CHECK_EQ(moth_when_pass(0, 0, &t), 1);      /* no tests: every context passes */
+
+    /* what a when may not be, and where it is said */
+    REFUSE("fn wf(a: u64) when a > 1 { return 1 }", 1, 15, "a function with a name has no when");
+    REFUSE("host.idle(fn() when 1 == 1 { })", 1, 21, "no context");
+    REFUSE(L("e.x == 1 || e.x == 2 && e.s == 3"), 1, 47, "(a || b) && c");
+    REFUSE(L("e.x"), 1, 26, "compares a field of the context with a constant");
+    REFUSE(L("!(e.x == 1)"), 1, 26, "!=");
+    REFUSE("global wg1: u64\n" L("e.x == wg1"), 2, 33, "a constant");
+    REFUSE(L("e.x == host.add3(1, 2, 3)"), 1, 33, "a constant");
+    REFUSE(L("e.x == e.s"), 1, 33, "a constant");
+    REFUSE("let wl1 = 3\n" L("e.x == wl1"), 2, 33, "a capture is not built");
+    REFUSE(L("e.v(9) == 1"), 1, 27, "outside the field's count");
+    REFUSE(L("s32(e.v(0) & 0xff) == 1"), 1, 26, "compares a field of the context with a constant");
+    REFUSE(L("e.x + 1 == 2"), 1, 26, "compares a field of the context with a constant");
+    REFUSE(L("(e.x == 1) == true"), 1, 27, "compares a field of the context with a constant");
+    REFUSE("let when = 1", 1, 5, "");
+    strcpy(many, "host.later(1, fn(e) when e.x == 0");
+    for (n = 1; n < 17; n++)
+        sprintf(many + strlen(many), " || e.x == %u", n);
+    strcat(many, " => 1)");
+    REFUSE(many, 0, 0, "at most 16 tests");
+#undef L
 }
 
 static void test_loop(void)
@@ -2148,6 +2353,7 @@ int main(void)
     test_loop();
     test_ctx_index();
     test_ctx_widths();
+    test_when();
     test_named_scope();
     test_names();
     test_state();

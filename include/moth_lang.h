@@ -174,6 +174,38 @@ uint32_t moth_chunk_nprogs(const moth_chunk *c);
 moth_type moth_chunk_result(const moth_chunk *c, uint32_t idx);    /* VOID when it answers nothing */
 uint32_t moth_chunk_insns(const moth_chunk *c);         /* over every program */
 
+/* A literal's `when`, as tests on its context: clauses joined by &&, each
+   one test or tests joined by ||, in the order they are written. A test reads
+   the field as the body would, keeps the low bits of its conversion and
+   extends them as it says, ands `mask`, and compares with `k`. A run whose
+   context fails them answers 0 and changes nothing, so a host may skip it
+   without starting it and take it as one that answered 0; or test only a
+   clause it can index; or none. It may not skip a run whose context passes,
+   nor change the context between testing it and running. */
+#define MOTH_EQ         0
+#define MOTH_NE         1
+#define MOTH_LT         2
+#define MOTH_LE         3
+#define MOTH_GT         4
+#define MOTH_GE         5
+#define MOTH_SIGNED     0x10    /* or'd into cmp: the comparison is signed */
+#define MOTH_OR         0x20    /* or'd into cmp: this test or the next one, in one clause */
+
+typedef struct moth_test {
+    uint16_t off;               /* where the field, or its element, lies in the context */
+    uint8_t type;               /* the field's: MOTH_T_U8 … MOTH_T_S64, | MOTH_BE */
+    uint8_t conv;               /* 0, or the conversion it is read through: MOTH_T_U8 … MOTH_T_S64 */
+    uint8_t cmp;                /* MOTH_EQ … MOTH_GE, | MOTH_SIGNED, | MOTH_OR */
+    uint64_t mask;              /* and'd with the value before it is compared; ~0 for none */
+    uint64_t k;                 /* what it is compared with */
+} moth_test;
+
+/* The tests of program idx's `when`, *n of them: 0, and *n 0, for a program without one. */
+const moth_test *moth_chunk_when(const moth_chunk *c, uint32_t idx, uint32_t *n);
+
+/* 1 when the context passes the tests: every clause, and in a clause one test. */
+int moth_when_pass(const moth_test *t, uint32_t n, const void *ctx);
+
 void moth_chunk_free(moth_chunk *c, const moth_alloc *a);
 
 /* What ended a run that the language ends: 0 when it was not the language. */

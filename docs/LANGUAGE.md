@@ -120,6 +120,35 @@ each time, is three programs with three values: the capture is per call,
 not per literal. A function that needs a value that changes after it was
 taken reads a global.
 
+### A literal's `when`
+
+```
+sys.hook.enter(56, fn(c) when (c.tgid == 1234 || c.tgid == 5678) && s32(c.arg(0)) == -100 {
+    let b: u8[32]
+    mem.str(c.arg(1), b) else return -13            // the costly part: the body's
+    if starts(b, "/data/local/tmp/secret") { return -13 }
+    return 0
+})
+sys.hook.exit(56, fn(c) when c.ret == -2 => 1)
+```
+
+A literal a host runs with a context may say which runs it is for: after
+its parameters and result, `when` and a test of its context. A run whose
+context fails the test answers 0 and changes nothing. The test is also data
+the host reads (§10): it can skip such a run without starting it, or find,
+among many functions on one event, the one a run is for. Whether it does is
+the host's, and the function means the same either way (L14).
+
+| | |
+|---|---|
+| on what | a literal passed straight to a host function that gives it a context. On a literal it gives none, `when` is refused: there is nothing to test. A named function has none: what it answered when its test failed would be a 0 that a caller wanting a `bool` or a count cannot tell from an answer |
+| its shape | clauses joined by `&&`, each one test or tests joined by `\|\|`, as a host can index them: a clause of `==` on one field is a set of keys. `\|\|` binds looser than `&&`, so one inside a `&&` is in parentheses, `(a \|\| b) && c`; a `\|\|` around a `&&` is refused, with that as the fix. Parentheses are for grouping only: the test itself, like an `if`'s, takes none |
+| a test | a field of the context and a constant, compared by `==` `!=` `<` `<=` `>` `>=`, the field on either side. The field is `c.f`, or `c.f(K)` with a constant index; it may be read through one conversion, `s32(c.f)`, and masked, `(c.f & K) != 0` — `&` binds looser than `==`, as in C, so a mask is in parentheses. Signed or not as §8 says for the same comparison in a body |
+| a constant | an integer, a constant of the provider's, or an expression of them that folds. Not a global: the host may have read the test before a write the run would see. Not a `let`, whose value the compiler does not know — §14 |
+| not in it | a call. A host function's may fail and costs what the host declared: it is the work a run is for, and it belongs in the body. A named function's body is code the host cannot read. `starts` and `==` on a string wait for a context with a `u8[N]` field — §14 |
+| how many | at most 16 tests |
+| cost | the test is the program's first code, and counts toward its cost as any other does |
+
 ---
 
 ## 5. Lexical
@@ -130,7 +159,7 @@ taken reads a global.
 | a statement ends | at a newline or `;`. Inside `( )` and `[ ]`, and after a binary operator, a newline is not an end |
 | integer | decimal, `0x` hex, `'c'`. A literal is `s64` until context narrows it |
 | string | `"..."` with `\n \t \\ \" \0 \xNN`, up to 256 bytes. It is compared with a `u8` array, or passed to `starts` |
-| keyword | `fn let global percpu drop if else for in while max break continue return true false` |
+| keyword | `fn let global percpu drop if else for in while max break continue return true false when` |
 
 ---
 
@@ -162,7 +191,7 @@ postfix   = primary { "." NAME | "(" [ exprs ] ")" | "[" exprs "]" } [ "else" al
 alt       = unary | "return" [ expr ] | "break" | "continue" | block
 primary   = INT | STRING | "true" | "false" | NAME
           | "(" expr ")" | "[" exprs "]"
-          | "fn" "(" params ")" [ "->" type ] ( block | "=>" expr )
+          | "fn" "(" params ")" [ "->" type ] [ "when" expr ] ( block | "=>" expr )
 
 width     = "u8" | "u16" | "u32" | "u64" | "s8" | "s16" | "s32" | "s64"
 type      = width | "bool" | "handle" | width "[" INT "]"
@@ -347,6 +376,44 @@ A host function that takes a function gets the index of the program it
 compiled to. The host fetches that program from the chunk and runs it, with
 its context in `r1`, when it chooses. What it answers is in `r0`.
 
+A literal's `when` (§4) reaches the host as tests on the context, in the
+order they are written:
+
+```c
+#define MOTH_EQ     0
+#define MOTH_NE     1
+#define MOTH_LT     2
+#define MOTH_LE     3
+#define MOTH_GT     4
+#define MOTH_GE     5
+#define MOTH_SIGNED 0x10    /* or'd into cmp: the comparison is signed */
+#define MOTH_OR     0x20    /* or'd into cmp: this test or the next one, in one clause */
+
+typedef struct moth_test {
+    uint16_t off;           /* where the field, or its element, lies in the context */
+    uint8_t type;           /* the field's: MOTH_T_U8 … MOTH_T_S64, | MOTH_BE */
+    uint8_t conv;           /* 0, or the conversion it is read through: MOTH_T_U8 … MOTH_T_S64 */
+    uint8_t cmp;            /* MOTH_EQ … MOTH_GE, | MOTH_SIGNED, | MOTH_OR */
+    uint64_t mask;          /* and'd with the value before it is compared; ~0 for none */
+    uint64_t k;             /* what it is compared with */
+} moth_test;
+
+/* The tests of program idx's `when`, *n of them: 0, and *n 0, for one without. */
+const moth_test *moth_chunk_when(const moth_chunk *c, uint32_t idx, uint32_t *n);
+
+/* 1 when the context passes them: every clause, and in a clause one test. */
+int moth_when_pass(const moth_test *t, uint32_t n, const void *ctx);
+```
+
+A test reads the field as the body would (its width, sign and order), keeps
+the conversion's low bits and extends them as it says, ands the mask, and
+compares with `k`.
+
+| The host | |
+|---|---|
+| may | skip a run whose context fails the tests, and take it as one that answered 0. It may find those runs any way: all of them with `moth_when_pass`; only a clause it can index, such as a set of `tgid`s, leaving the rest to the run; or none, so that every run tests itself |
+| may not | skip a run whose context passes them, or change the context between testing it and running |
+
 ---
 
 ## 11. Compiling, and the state
@@ -460,6 +527,7 @@ advance that this table should exist.
 | L11 | Nothing a `drop` frees is still inside a run | drop under load, many times; the host's fault count stays 0 |
 | L12 | A chunk means the same however its loops compile: unrolled, repeated by the VM, or as the compiler chooses. One way may be refused where another is not only for a limit, of instructions, steps, calls or stack | `make fuzz-lang`, which compiles each chunk all three ways and compares every run's end and every name's value |
 | L13 | A name means one thing in one place, however it is used, and a named function reads the same names wherever it is called | `test_names` and `test_named_scope` in `test/lang.c`: a name a `let` hides, read, written and swapped; one function called at top level and inside a host's function |
+| L14 | A function means the same whether its host tests its `when` before running it or not: a run the tests would skip answers 0 and changes nothing | `make fuzz-lang`, which runs each function a host keeps on each context both ways, through `moth_when_pass` and not, and compares its end and every name's value |
 
 ## 14. Open
 
@@ -474,3 +542,6 @@ advance that this table should exist.
 | a section that changes several globals as one, `atomic { … }` | an invariant over two globals a chunk cannot keep with `cas`. It would be a try-lock, a few instructions long, with no call inside, and a CPU that does not get it counted |
 | a percpu value merged by max or min | a chunk that needs a largest value; a `cas` loop cannot be written without a backward jump |
 | a pair of values read consistent | a percpu record whose writer bumps a sequence count, read again by the host until it holds still |
+| a `let` of the top level in a `when`: `let pid = sys.self()`, then `when c.tgid == pid` | the plumbing a capture needs. Its value is known only when the host function takes the literal, so the tests would be filled then and not when the chunk compiles |
+| a `u8[N]` field of the context, with `starts` and `==` in a body and in a `when` | a host whose record carries a name, `comm[16]`: such a test is a compare of a length known before the run |
+| `c.f in [a, b, c]` | chunks that write the same `\|\|` of `==` often: it would be that, written shorter |

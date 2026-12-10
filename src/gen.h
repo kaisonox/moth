@@ -9,6 +9,7 @@
 #define GEN_MAX_PARAMS  5       /* a chunk's own function takes this many */
 #define GEN_INLINE_NODES 12     /* a function of no loop and at most this many nodes is inlined */
 #define GEN_UNROLL_NODES 256    /* a loop whose max times its nodes is at most this is unrolled */
+#define GEN_WHEN_TESTS  16      /* a literal's when tests its context this many times at most */
 
 typedef struct gen_local {
     const char *name;
@@ -98,6 +99,7 @@ typedef struct gen_code {
     uint8_t in_fn;              /* a function the host runs, not the top level */
     uint8_t answer;             /* what its returns answer, moth_type */
     uint8_t returns_void;
+    uint8_t nwhen;              /* the tests of a literal's when, at `when` */
     const moth_ctx_type *ctx;
     struct gen_code *outer;
     const char *cname;          /* the name its context parameter goes by */
@@ -115,6 +117,7 @@ typedef struct gen_code {
     struct gen_ool *self;       /* the function this code is, or 0 for the program's body */
     struct gen_ool *ools;       /* a program's functions compiled for it, latest first */
     struct gen_site *sites;     /* and every call to one */
+    moth_test *when;            /* a literal's when, as the host reads it */
 } gen_code;
 
 /* A function of the chunk compiled once for one program, which calls it: a
@@ -164,6 +167,10 @@ typedef struct gen_comp {
     uint64_t max_cost;          /* the steps of its longest run, as the env's */
     uintptr_t floor;
 } gen_comp;
+
+/* A field's width in bytes, or 0 for a type no field has; whether it is
+   signed into *sg. The compiler reads a field by it, and moth_when_pass too. */
+uint32_t gen_field_width(uint8_t type, int *sg);
 
 /* Fills progs[0] with the top level and the rest with its functions. On a
    failure the code buffers already made are the caller's to free. */
