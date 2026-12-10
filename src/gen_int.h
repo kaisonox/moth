@@ -3,6 +3,7 @@
 
      gen.c       errors, the instruction buffer and its labels, registers
                  and the frame, names, types; and the programs, linked
+     gen_stmt.c  statements: assignments, lets, declarations, return, blocks
      gen_loop.c  loops, unrolled or repeated by the VM
 
    They call one another round: an expression holds a call, a call to a
@@ -43,6 +44,7 @@ typedef struct gen_label {
 
 int gen_fail(gen_comp *g, const lang_node *n, const char *what);
 int gen_fail_plain(gen_comp *g, const lang_node *n, const char *what);
+int gen_fail_start(gen_comp *g, const lang_node *n, const char *what);
 int gen_emit(gen_comp *g, gen_code *c, moth_insn in);
 gen_label *gen_label_new(gen_comp *g);
 int gen_jump(gen_comp *g, gen_code *c, uint8_t op, int dst, int src, int32_t imm, gen_label *l);
@@ -53,12 +55,33 @@ int gen_slot(gen_comp *g, gen_code *c, const lang_node *at);
 int gen_fits32(int64_t k);
 int gen_mov_k(gen_comp *g, gen_code *c, int dst, int64_t k);
 int gen_inreg(gen_comp *g, gen_code *c, gen_val *v, const lang_node *at);
+int gen_map_addr(gen_comp *g, gen_code *c, int dst, uint32_t map, uint32_t off);
 gen_local *gen_local_find(gen_code *c, const char *s, uint32_t n);
+gen_sym *gen_sym_find(gen_comp *g, const char *s, uint32_t n);
+gen_sym *gen_sym_of(gen_comp *g, const char *s, uint32_t n, uint8_t kind);
+gen_fn *gen_fn_find(gen_comp *g, const char *s, uint32_t n);
+const moth_const *gen_const_find(gen_comp *g, const char *s, uint32_t n);
+int gen_is_ctx(const gen_code *c, const lang_node *n);
+const moth_libfn *gen_libfn_find(gen_comp *g, const lang_node *callee);
+uint32_t gen_array_width(uint8_t t);
 int gen_is_int(uint8_t t);
+int gen_compatible(uint8_t to, uint8_t from);
 uint8_t gen_arith_type(uint8_t a, uint8_t b);
 int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
-int gen_block(gen_comp *g, gen_code *c, const lang_node *b);
+int gen_small(const lang_node *n, int budget);
+int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
+int gen_touch_global(gen_comp *g, gen_code *c, const gen_sym *sym, int set, const lang_node *at);
+uint8_t gen_size_of(uint8_t elem);
+uint8_t gen_elem_load(const gen_local *l);
+int gen_index_at(gen_comp *g, gen_code *c, const lang_node *n, const gen_local **out, int *reg,
+                 int *off);
 int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label *l);
+
+/* ---- gen_stmt.c --------------------------------------------------------- */
+
+int gen_return(gen_comp *g, gen_code *c, const lang_node *n);
+int gen_stmt(gen_comp *g, gen_code *c, const lang_node *n);
+int gen_block(gen_comp *g, gen_code *c, const lang_node *b);
 
 /* ---- gen_loop.c --------------------------------------------------------- */
 
