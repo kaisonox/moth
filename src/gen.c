@@ -339,6 +339,22 @@ uint8_t gen_arith_type(uint8_t a, uint8_t b)
 
 /* ---- programs ------------------------------------------------------------- */
 
+/* A call to code of the program's own, `call` its instruction: kept with
+   where it is, to be patched once the program is laid out. */
+int gen_call_site(gen_comp *g, gen_code *c, gen_ool *to, const lang_node *at, moth_insn call)
+{
+    gen_site *site = lang_new(g->ar, sizeof(*site));
+
+    if (site == 0)
+        return lang_fail(g->e, at->line, at->col, "the chunk is past the compile arena", 0, 0);
+    site->from = c->self;
+    site->pc = c->n;
+    site->to = to;
+    site->next = c->prog->sites;
+    c->prog->sites = site;
+    return gen_emit(g, c, call);
+}
+
 /* A function body: `=> e` answers e, a block runs. Either way a fall off the
    end answers 0. */
 int gen_body(gen_comp *g, gen_code *c, const lang_node *body, int arrow)

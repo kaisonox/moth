@@ -41,16 +41,7 @@ __attribute__((noinline)) int gen_call_helper(gen_comp *g, gen_code *c, int32_t 
         }
     }
     if (to != 0) {
-        gen_site *site = lang_new(g->ar, sizeof(*site));
-
-        if (site == 0)
-            return lang_fail(g->e, at->line, at->col, "the chunk is past the compile arena", 0, 0);
-        site->from = c->self;
-        site->pc = c->n;
-        site->to = to;
-        site->next = c->prog->sites;
-        c->prog->sites = site;
-        if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, ISA_PSEUDO_CALL, 0, 0)) != 0)
+        if (gen_call_site(g, c, to, at, GEN_INSN(ISA_JMP | ISA_CALL, 0, ISA_PSEUDO_CALL, 0, 0)) != 0)
             return -1;
     } else if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, 0, 0, id)) != 0) {
         return -1;
