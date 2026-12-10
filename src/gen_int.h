@@ -3,6 +3,8 @@
 
      gen.c       errors, the instruction buffer and its labels, registers
                  and the frame, names, types; and the programs, linked
+     gen_call.c  calls: to the host, fallible ones, swap and cas, and to the
+                 chunk's own functions, inlined or compiled for a program
      gen_stmt.c  statements: assignments, lets, declarations, return, blocks
      gen_loop.c  loops, unrolled or repeated by the VM
 
@@ -54,6 +56,8 @@ void gen_free(gen_code *c, gen_val *v);
 int gen_slot(gen_comp *g, gen_code *c, const lang_node *at);
 int gen_fits32(int64_t k);
 int gen_mov_k(gen_comp *g, gen_code *c, int dst, int64_t k);
+int gen_fault_now(gen_comp *g, gen_code *c, int32_t code);
+int gen_range_check(gen_comp *g, gen_code *c, int reg, uint32_t count);
 int gen_inreg(gen_comp *g, gen_code *c, gen_val *v, const lang_node *at);
 int gen_map_addr(gen_comp *g, gen_code *c, int dst, uint32_t map, uint32_t off);
 gen_local *gen_local_find(gen_code *c, const char *s, uint32_t n);
@@ -63,19 +67,30 @@ gen_fn *gen_fn_find(gen_comp *g, const char *s, uint32_t n);
 const moth_const *gen_const_find(gen_comp *g, const char *s, uint32_t n);
 int gen_is_ctx(const gen_code *c, const lang_node *n);
 const moth_libfn *gen_libfn_find(gen_comp *g, const lang_node *callee);
+int gen_conv(const lang_node *callee, int *is_signed);
 uint32_t gen_array_width(uint8_t t);
 int gen_is_int(uint8_t t);
 int gen_compatible(uint8_t to, uint8_t from);
 uint8_t gen_arith_type(uint8_t a, uint8_t b);
-int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
-int gen_small(const lang_node *n, int budget);
-int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 int gen_touch_global(gen_comp *g, gen_code *c, const gen_sym *sym, int set, const lang_node *at);
 uint8_t gen_size_of(uint8_t elem);
 uint8_t gen_elem_load(const gen_local *l);
 int gen_index_at(gen_comp *g, gen_code *c, const lang_node *n, const gen_local **out, int *reg,
                  int *off);
+int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
+int gen_bool_value(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label *l);
+const gen_local *gen_array_arg(gen_comp *g, gen_code *c, const lang_node *n, const char *what);
+int gen_body(gen_comp *g, gen_code *c, const lang_node *body, int arrow);
+int gen_compile_fn(gen_comp *g, gen_code *outer, const moth_ctx_type *ctx, const lang_node *lit,
+                   uint32_t *idx);
+
+/* ---- gen_call.c --------------------------------------------------------- */
+
+int gen_call_helper(gen_comp *g, gen_code *c, int32_t id, gen_val *args, int nargs, uint8_t result,
+                    gen_val *out, const lang_node *at, gen_ool *to);
+int gen_small(const lang_node *n, int budget);
+int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 
 /* ---- gen_stmt.c --------------------------------------------------------- */
 

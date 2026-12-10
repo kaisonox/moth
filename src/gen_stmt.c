@@ -1,7 +1,6 @@
-/* The code generator's statements: assignments, lets, declarations, return, blocks. gen_int.h says how its files divide. */
+/* The code generator's statements: assignments, lets, declarations, return,
+   blocks. gen_int.h says how its files divide. */
 #include "gen_int.h"
-
-/* ---- statements ----------------------------------------------------------- */
 
 /* Whether an expression reads `name`. */
 static int gen_mentions(const lang_node *n, const lang_node *name)

@@ -1,4 +1,5 @@
-/* The code generator's loops, unrolled or repeated by the VM. gen_int.h says how its files divide. */
+/* The code generator's loops, unrolled or repeated by the VM. gen_int.h says
+   how its files divide. */
 #include "gen_int.h"
 
 /* A loop, unrolled: the VM has no backward jump, so `max` is not a hint but
