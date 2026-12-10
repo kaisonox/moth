@@ -58,8 +58,16 @@ static const moth_field fields[] = {
     { "x", 0, 0, MOTH_T_U64 },
     { "v", 8, 6, MOTH_T_U64 },
     { "s", 56, 0, MOTH_T_S64 },
+#ifdef MOTH_BE
+    /* narrow ones over the same bytes, at offsets no width divides; left
+       out for a library that has none, which make same-code may build */
+    { "b", 1, 7, MOTH_T_S8 },
+    { "h", 8, 6, MOTH_T_U16 | MOTH_BE },
+    { "w", 21, 0, MOTH_T_S32 | MOTH_BE },
+    { "q", 57, 0, MOTH_T_U32 },
+#endif
 };
-static const moth_ctx_type ctx_type = { fields, 3, 64 };
+static const moth_ctx_type ctx_type = { fields, sizeof(fields) / sizeof(fields[0]), 64 };
 static const moth_libfn fns[] = {
     { "host.later", 1, 2, 0, { MOTH_T_U64, MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, &ctx_type, 0 },
     { "host.idle", 3, 1, 0, { MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, 0, 0 },
