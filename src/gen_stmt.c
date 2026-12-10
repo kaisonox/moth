@@ -308,6 +308,26 @@ static int gen_state_slot(gen_comp *g, const lang_node *n, uint8_t kind, uint32_
     return 0;
 }
 
+/* A name of the state the chunk declares first, of `kind` and `type`: a
+   slot of its map, and counted among what the chunk adds. 0 if refused, or
+   if looking the name up already was. */
+static gen_sym *gen_sym_new(gen_comp *g, const lang_node *n, uint8_t kind, uint8_t type)
+{
+    gen_sym *sym;
+
+    if (g->e->what != 0 || (sym = gen_new(g, n, sizeof(*sym))) == 0 ||
+        gen_state_slot(g, n, kind, &sym->idx) != 0)
+        return 0;
+    sym->name = n->name;
+    sym->nlen = n->nlen;
+    sym->kind = kind;
+    sym->type = type;
+    g->ndecl[kind]++;
+    sym->next = g->syms;
+    g->syms = sym;
+    return sym;
+}
+
 __attribute__((noinline)) static int gen_global_decl(gen_comp *g, gen_code *c, const lang_node *n)
 {
     gen_sym *sym;
@@ -330,20 +350,8 @@ __attribute__((noinline)) static int gen_global_decl(gen_comp *g, gen_code *c, c
     if ((sym = gen_sym_of(g, n->name, n->nlen, MOTH_K_GLOBAL)) != 0) {
         if (sym->type != type && !(n->type == MOTH_T_VOID && gen_compatible(sym->type, type)))
             return gen_fail(g, n, "the state has this global with another type");
-    } else {
-        if (g->e->what != 0)
-            return -1;
-        if ((sym = gen_new(g, n, sizeof(*sym))) == 0)
-            return -1;
-        if (gen_state_slot(g, n, MOTH_K_GLOBAL, &sym->idx) != 0)
-            return -1;
-        sym->name = n->name;
-        sym->nlen = n->nlen;
-        sym->kind = MOTH_K_GLOBAL;
-        sym->type = type;
-        g->ndecl[MOTH_K_GLOBAL]++;
-        sym->next = g->syms;
-        g->syms = sym;
+    } else if ((sym = gen_sym_new(g, n, MOTH_K_GLOBAL, type)) == 0) {
+        return -1;
     }
     sym->declared = 1;
     return n->a != 0 ? gen_store_global(g, c, sym, &v, n) : 0;
@@ -402,20 +410,8 @@ __attribute__((noinline)) static int gen_percpu_decl(gen_comp *g, const lang_nod
     if ((sym = gen_sym_of(g, n->name, n->nlen, MOTH_K_PERCPU)) != 0) {
         if (sym->type != n->type)
             return gen_fail(g, n, "the state has this percpu value with another type");
-    } else {
-        if (g->e->what != 0)
-            return -1;
-        if ((sym = gen_new(g, n, sizeof(*sym))) == 0)
-            return -1;
-        if (gen_state_slot(g, n, MOTH_K_PERCPU, &sym->idx) != 0)
-            return -1;
-        sym->name = n->name;
-        sym->nlen = n->nlen;
-        sym->kind = MOTH_K_PERCPU;
-        sym->type = n->type;
-        g->ndecl[MOTH_K_PERCPU]++;
-        sym->next = g->syms;
-        g->syms = sym;
+    } else if ((sym = gen_sym_new(g, n, MOTH_K_PERCPU, n->type)) == 0) {
+        return -1;
     }
     sym->declared = 1;
     return 0;
