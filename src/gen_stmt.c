@@ -39,6 +39,13 @@ __attribute__((noinline)) static int gen_store_global(gen_comp *g, gen_code *c, 
     return 0;
 }
 
+/* The operation of `x op= e`, as an ALU instruction has it. */
+static uint8_t gen_compound_code(int op)
+{
+    return op == T_ADDEQ ? ISA_ADD : op == T_SUBEQ ? ISA_SUB :
+           op == T_OREQ ? ISA_OR : op == T_ANDEQ ? ISA_AND : ISA_XOR;
+}
+
 /* `x += e` on a percpu value: this CPU's copy, which the host's held CPU makes
    this run's alone, so the add is plain. */
 __attribute__((noinline)) static int gen_assign_percpu(gen_comp *g, gen_code *c, const lang_node *n,
@@ -61,11 +68,11 @@ __attribute__((noinline)) static int gen_assign_percpu(gen_comp *g, gen_code *c,
         gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, rv, ra, 0, 0)) != 0)
         return -1;
     if (v.is_const && gen_fits32(v.k)) {
-        if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | (n->op == T_ADDEQ ? ISA_ADD : ISA_SUB),
+        if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | gen_compound_code(n->op),
                                     rv, 0, 0, v.k)) != 0)
             return -1;
     } else if (gen_inreg(g, c, &v, n) != 0 ||
-               gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | (n->op == T_ADDEQ ? ISA_ADD : ISA_SUB),
+               gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | gen_compound_code(n->op),
                                        rv, v.reg, 0, 0)) != 0) {
         return -1;
     }
@@ -83,7 +90,6 @@ __attribute__((noinline)) static int gen_assign_index(gen_comp *g, gen_code *c, 
     const gen_local *l;
     gen_val v;
     int reg, off, base, t;
-    uint8_t code;
 
     if (gen_index_at(g, c, n->a, &l, &reg, &off) != 0)
         return -1;
@@ -97,9 +103,8 @@ __attribute__((noinline)) static int gen_assign_index(gen_comp *g, gen_code *c, 
             gen_emit(g, c, GEN_INSN(gen_elem_load(l), t, base, off, 0)) != 0 ||
             gen_inreg(g, c, &v, n) != 0)
             return -1;
-        code = n->op == T_ADDEQ ? ISA_ADD : n->op == T_SUBEQ ? ISA_SUB :
-               n->op == T_OREQ ? ISA_OR : n->op == T_ANDEQ ? ISA_AND : ISA_XOR;
-        if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | code, t, v.reg, 0, 0)) != 0)
+        if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | gen_compound_code(n->op),
+                                    t, v.reg, 0, 0)) != 0)
             return -1;
         gen_free(c, &v);
         v.is_const = 0;
@@ -111,6 +116,44 @@ __attribute__((noinline)) static int gen_assign_index(gen_comp *g, gen_code *c, 
     gen_free(c, &v);
     if (reg >= 0)
         c->busy &= (uint16_t)~(1u << reg);
+    return 0;
+}
+
+/* `g = e` and `g += e` and the rest on a global inside a function the host
+   runs: any CPU may run it at once, so only operations that are whole. */
+static int gen_assign_atomic(gen_comp *g, gen_code *c, const lang_node *n, const gen_sym *sym,
+                             uint8_t type)
+{
+    const lang_node *lv = n->a;
+    uint8_t aop;
+    gen_val v;
+    int r;
+
+    if (n->op == T_ASSIGN && gen_mentions(n->b, lv))
+        return gen_fail(g, lv, "another CPU can write it between the read and the write: "
+                               "use += -= |= &= ^=");
+    if (n->op == T_ASSIGN && gen_touch_global(g, c, sym, 1, lv) != 0)
+        return -1;
+    if (gen_expr(g, c, n->b, &v) != 0)
+        return -1;
+    if (!gen_compatible(type, v.type))
+        return gen_fail_plain(g, n, "a value of the wrong type");
+    if (n->op == T_ASSIGN)
+        return gen_store_global(g, c, sym, &v, n);
+    if (gen_inreg(g, c, &v, n) != 0)
+        return -1;
+    /* no atomic subtracts: -= adds the value negated */
+    aop = gen_compound_code(n->op);
+    if (aop == ISA_SUB) {
+        aop = ISA_ADD;
+        if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_NEG, v.reg, 0, 0, 0)) != 0)
+            return -1;
+    }
+    if ((r = gen_reg(g, c, n)) < 0 || gen_map_addr(g, c, r, sym->kind, sym->idx * 8) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_STX | ISA_ATOMIC | ISA_DW, r, v.reg, 0, aop)) != 0)
+        return -1;
+    c->busy &= (uint16_t)~(1u << r);
+    gen_free(c, &v);
     return 0;
 }
 
@@ -146,43 +189,8 @@ __attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const 
     if (n->op != T_ASSIGN && !gen_is_int(type))
         return gen_fail(g, lv, "+= and the rest take an integer");
 
-    /* a global inside a function the host runs: any CPU may run it at once,
-       so only operations that are whole */
-    if (sym != 0 && c->in_fn) {
-        uint8_t aop;
-        int r;
-
-        if (n->op == T_ASSIGN && gen_mentions(n->b, lv))
-            return gen_fail(g, lv, "another CPU can write it between the read and the write: "
-                                   "use += -= |= &= ^=");
-        if (n->op == T_ASSIGN && gen_touch_global(g, c, sym, 1, lv) != 0)
-            return -1;
-        if (gen_expr(g, c, n->b, &v) != 0)
-            return -1;
-        if (!gen_compatible(type, v.type))
-            return gen_fail_plain(g, n, "a value of the wrong type");
-        if (n->op == T_ASSIGN)
-            return gen_store_global(g, c, sym, &v, n);
-        if (gen_inreg(g, c, &v, n) != 0)
-            return -1;
-        switch (n->op) {
-        case T_ADDEQ: aop = ISA_ADD; break;
-        case T_SUBEQ:
-            aop = ISA_ADD;
-            if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_NEG, v.reg, 0, 0, 0)) != 0)
-                return -1;
-            break;
-        case T_OREQ: aop = ISA_OR; break;
-        case T_ANDEQ: aop = ISA_AND; break;
-        default: aop = ISA_XOR; break;
-        }
-        if ((r = gen_reg(g, c, n)) < 0 || gen_map_addr(g, c, r, sym->kind, sym->idx * 8) != 0 ||
-            gen_emit(g, c, GEN_INSN(ISA_STX | ISA_ATOMIC | ISA_DW, r, v.reg, 0, aop)) != 0)
-            return -1;
-        c->busy &= (uint16_t)~(1u << r);
-        gen_free(c, &v);
-        return 0;
-    }
+    if (sym != 0 && c->in_fn)
+        return gen_assign_atomic(g, c, n, sym, type);
 
     if (gen_expr(g, c, n->b, &v) != 0)
         return -1;
@@ -190,14 +198,12 @@ __attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const 
         return gen_fail_plain(g, n, "a value of the wrong type");
     if (n->op != T_ASSIGN) {
         lang_node fake = *lv;
-        uint8_t code;
 
         fake.next = 0;
         if (gen_expr(g, c, &fake, &old) != 0 || gen_inreg(g, c, &v, n) != 0)
             return -1;
-        code = n->op == T_ADDEQ ? ISA_ADD : n->op == T_SUBEQ ? ISA_SUB :
-               n->op == T_OREQ ? ISA_OR : n->op == T_ANDEQ ? ISA_AND : ISA_XOR;
-        if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | code, old.reg, v.reg, 0, 0)) != 0)
+        if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | gen_compound_code(n->op),
+                                    old.reg, v.reg, 0, 0)) != 0)
             return -1;
         gen_free(c, &v);
         v = old;
