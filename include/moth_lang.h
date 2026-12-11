@@ -217,4 +217,11 @@ typedef enum moth_lang_fault {
 
 moth_lang_fault moth_lang_fault_of(const moth_exec *x);
 
+/* Where in the chunk's text the run `x` of one of its programs met the fault
+   the language names that ended it: 1, and the line and column of the
+   operation, as a refusal there would give them; inside a function with a
+   name, in its body, wherever it was called. 0 for a run that ended
+   otherwise, or of another chunk's program. */
+int moth_chunk_where(const moth_chunk *c, const moth_exec *x, uint32_t *line, uint32_t *col);
+
 #endif

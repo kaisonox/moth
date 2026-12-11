@@ -2,7 +2,7 @@
    level and every function the host keeps must run to EXIT or to a fault, under ASan and
    UBSan; what does not compile must say where. And a chunk means the same
    however its loops compile: unrolled, repeated by the VM, or as moth_compile
-   chooses; and whether its host tests a function's `when` before running it
+   chooses, down to the place of a fault; and whether its host tests a function's `when` before running it
    or not. */
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +23,29 @@ static uint32_t fz_values(const moth_state *s, uint64_t *v, uint32_t max)
     return i;
 }
 
+/* The place of what ended run `x` of a program of `c`, made from `src`: a
+   fault the language names is at a line and column of the text, and any
+   other end at none (L1). */
+static void fz_where(const moth_chunk *c, const moth_exec *x, int rc, const char *src, size_t size,
+                     uint32_t *line, uint32_t *col)
+{
+    uint32_t lines = 1;
+    size_t i;
+
+    *line = *col = 0;
+    if (!moth_chunk_where(c, x, line, col)) {
+        if (rc < 0 && moth_lang_fault_of(x) != MOTH_LANG_NONE)
+            abort();
+        return;
+    }
+    if (rc >= 0)
+        abort();
+    for (i = 0; i < size; i++)
+        lines += src[i] == '\n';
+    if (*line == 0 || *line > lines || *col == 0 || *col > size)
+        abort();
+}
+
 /* Compiles and runs `src` against `s`: 0 if it compiled. Each function runs
    on two contexts that differ by CPU and on one of zeros, and where its
    `when` would have the host skip the run, the run answers 0 and changes
@@ -35,7 +58,7 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size)
     const moth_test *t;
     moth_chunk *c;
     moth_exec x;
-    uint32_t i, k, cpu, n, nb = 0;
+    uint32_t i, k, cpu, n, nb = 0, line, col;
     int rc, skip;
 
     if (moth_compile(&c, s, space, src, size, &lim, &A, &e) != 0) {
@@ -43,9 +66,10 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size)
             abort();
         return -1;
     }
-    (void)moth_chunk_run(c, &x, 0, &r);
+    rc = moth_chunk_run(c, &x, 0, &r);
     if (x.steps > moth_chunk_prog(c, 0)->cost)
         abort();
+    fz_where(c, &x, rc, src, size, &line, &col);
     for (i = 1; i < moth_chunk_nprogs(c); i++)
         for (k = 0; k < 3; k++) {
             cpu = k & 1;
@@ -61,6 +85,7 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size)
             rc = moth_run(&x, &r);
             if (x.steps > x.prog->cost)
                 abort();
+            fz_where(c, &x, rc, src, size, &line, &col);
             if (skip && (rc != 0 || r != 0 || fz_values(s, after, 32) != nb ||
                          memcmp(before, after, nb * sizeof(before[0])) != 0))
                 abort();
@@ -75,11 +100,13 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size)
 #define FZ_RUNS     (1 + 2 * 8)     /* the top level, and up to 8 functions on 2 CPUs */
 #define FZ_NAMES    16
 
-/* What a run ended with: its answer is compared only where it has one. */
+/* What a run ended with, and the place of a fault the language names: its
+   answer is compared only where it has one. */
 typedef struct fz_end {
     int ok;
     moth_fault fault;
     moth_lang_fault lang;
+    uint32_t line, col;
     uint64_t answer;
 } fz_end;
 
@@ -92,7 +119,8 @@ typedef struct fz_way {
     moth_state *s;
 } fz_way;
 
-static fz_end fz_end_of(const moth_chunk *c, uint32_t idx, int rc, const moth_exec *x, uint64_t r)
+static fz_end fz_end_of(const moth_chunk *c, uint32_t idx, int rc, const moth_exec *x, uint64_t r,
+                        const char *src, size_t size)
 {
     fz_end e;
 
@@ -100,6 +128,7 @@ static fz_end fz_end_of(const moth_chunk *c, uint32_t idx, int rc, const moth_ex
     e.ok = rc == 0;
     e.fault = e.ok ? MOTH_FAULT_NONE : x->fault;
     e.lang = e.ok ? MOTH_LANG_NONE : moth_lang_fault_of(x);
+    fz_where(c, x, rc, src, size, &e.line, &e.col);
     if (e.ok && moth_chunk_result(c, idx) != MOTH_T_VOID)
         e.answer = r;
     return e;
@@ -127,7 +156,7 @@ static void fz_way_run(fz_way *w, const char *src, size_t size, uint32_t unroll)
     w->compiled = 1;
     w->nprogs = moth_chunk_nprogs(c);
     rc = moth_chunk_run(c, &x, 0, &r);
-    w->runs[w->nruns++] = fz_end_of(c, 0, rc, &x, r);
+    w->runs[w->nruns++] = fz_end_of(c, 0, rc, &x, r, src, size);
     for (i = 1; i < w->nprogs && w->nruns + 2 <= FZ_RUNS; i++)
         for (cpu = 0; cpu < 2; cpu++) {
             memset(&x, 0, sizeof(x));
@@ -137,7 +166,7 @@ static void fz_way_run(fz_way *w, const char *src, size_t size, uint32_t unroll)
             x.ctx = ctx;
             x.cpu = cpu;
             rc = moth_run(&x, &r);
-            w->runs[w->nruns++] = fz_end_of(c, i, rc, &x, r);
+            w->runs[w->nruns++] = fz_end_of(c, i, rc, &x, r, src, size);
         }
     while (w->nnames < FZ_NAMES && moth_state_name(w->s, w->nnames, &w->names[w->nnames]) == 0)
         w->nnames++;
@@ -168,7 +197,8 @@ static int fz_a_limit(const char *what)
 
 static int fz_same_end(const fz_end *a, const fz_end *b)
 {
-    return a->ok == b->ok && a->fault == b->fault && a->lang == b->lang && a->answer == b->answer;
+    return a->ok == b->ok && a->fault == b->fault && a->lang == b->lang && a->line == b->line &&
+           a->col == b->col && a->answer == b->answer;
 }
 
 static int fz_same_name(const moth_name *a, const moth_name *b)

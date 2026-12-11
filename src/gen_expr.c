@@ -2,23 +2,24 @@
    how its files divide. */
 #include "gen_int.h"
 
-/* Ends the run here with `code`, whatever the registers hold. The load does
-   not know the helper never returns, so what follows is code it walks and
-   counts, and no run reaches. */
-static int gen_fault_now(gen_comp *g, gen_code *c, int32_t code)
+/* Ends the run here with `code`, whatever the registers hold, and keeps the
+   place of `at` for moth_chunk_where. The load does not know the helper never
+   returns, so what follows is code it walks and counts, and no run reaches. */
+static int gen_fault_now(gen_comp *g, gen_code *c, int32_t code, const lang_node *at)
 {
-    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 1, 0, 0, code)) != 0)
+    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 1, 0, 0, code)) != 0 ||
+        gen_fault_at(g, c, at) != 0)
         return -1;
     return gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, 0, 0, LANG_H_FAULT));
 }
 
-/* Ends the run with MOTH_LANG_RANGE unless `reg` is below `count`, read as
-   unsigned, so a negative index is past it too. */
-static int gen_range_check(gen_comp *g, gen_code *c, int reg, uint32_t count)
+/* Ends the run with MOTH_LANG_RANGE, placed at `at`, unless `reg` is below
+   `count`, read as unsigned, so a negative index is past it too. */
+static int gen_range_check(gen_comp *g, gen_code *c, int reg, uint32_t count, const lang_node *at)
 {
     if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_K | ISA_JLT, reg, 0, 2, (int32_t)count)) != 0)
         return -1;
-    return gen_fault_now(g, c, MOTH_LANG_RANGE);
+    return gen_fault_now(g, c, MOTH_LANG_RANGE, at);
 }
 
 /* Inside a function, a global read and also set with `=` is a read and a
@@ -206,11 +207,11 @@ __attribute__((noinline)) int gen_index_at(gen_comp *g, gen_code *c, const lang_
         if (!iv.copy)
             return gen_fail_plain(g, n, "an index outside the array");
         *off = l->slot;                 /* the element no run reaches: the first */
-        return gen_fault_now(g, c, MOTH_LANG_RANGE);
+        return gen_fault_now(g, c, MOTH_LANG_RANGE, n);
     }
     if (gen_inreg(g, c, &iv, n) != 0)
         return -1;
-    if (gen_range_check(g, c, iv.reg, l->count) != 0)
+    if (gen_range_check(g, c, iv.reg, l->count, n) != 0)
         return -1;
     /* r10 and the slot first: the load sees where the array is, and counts
        it in the frame a call of the program's own goes below */
@@ -249,12 +250,12 @@ __attribute__((noinline)) static int gen_index(gen_comp *g, gen_code *c, const l
     return 0;
 }
 
-/* A divisor that is 0 ends the run with MOTH_LANG_DIV0. */
-static int gen_div_check(gen_comp *g, gen_code *c, int reg)
+/* A divisor that is 0 ends the run with MOTH_LANG_DIV0, placed at `at`. */
+static int gen_div_check(gen_comp *g, gen_code *c, int reg, const lang_node *at)
 {
     if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_K | ISA_JNE, reg, 0, 2, 0)) != 0)
         return -1;
-    return gen_fault_now(g, c, MOTH_LANG_DIV0);
+    return gen_fault_now(g, c, MOTH_LANG_DIV0, at);
 }
 
 static int gen_arith(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
@@ -280,7 +281,7 @@ static int gen_arith(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
         gen_free(c, v);
         v->is_const = 1;
         v->k = 0;                       /* what no run reaches */
-        return gen_fault_now(g, c, MOTH_LANG_DIV0);
+        return gen_fault_now(g, c, MOTH_LANG_DIV0, n);
     }
     if (v->is_const && b.is_const && gen_fold(n, v, &b))
         return 0;
@@ -296,7 +297,7 @@ static int gen_arith(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     }
     if (gen_inreg(g, c, &b, n) != 0)
         return -1;
-    if ((n->op == T_SLASH || n->op == T_PERCENT) && gen_div_check(g, c, b.reg) != 0)
+    if ((n->op == T_SLASH || n->op == T_PERCENT) && gen_div_check(g, c, b.reg, n) != 0)
         return -1;
     if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | code, v->reg, b.reg,
                                 (sg && (n->op == T_SLASH || n->op == T_PERCENT)) ? 1 : 0, 0)) != 0)
@@ -421,7 +422,7 @@ __attribute__((noinline)) int gen_ctx_index(gen_comp *g, gen_code *c, const lang
         if (k != iv.k) {
             if (!iv.copy)
                 return gen_fail(g, callee, "an index outside the field's count");
-            if (gen_fault_now(g, c, MOTH_LANG_RANGE) != 0)
+            if (gen_fault_now(g, c, MOTH_LANG_RANGE, callee) != 0)
                 return -1;
         }
         if ((r = gen_reg(g, c, n)) < 0)
@@ -430,7 +431,7 @@ __attribute__((noinline)) int gen_ctx_index(gen_comp *g, gen_code *c, const lang
     }
     /* one that is a value is tested against the count, read as unsigned,
        scaled by the width, and the read is checked where it lands as it runs */
-    if (gen_range_check(g, c, iv.reg, f->count) != 0 ||
+    if (gen_range_check(g, c, iv.reg, f->count, callee) != 0 ||
         (w > 1 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_LSH, iv.reg, 0, 0,
                                           w == 8 ? 3 : w == 4 ? 2 : 1)) != 0) ||
         gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_ADD, iv.reg, GEN_CTX, 0, 0)) != 0)

@@ -267,13 +267,15 @@ static void refuse_at(const char *src, uint32_t line, uint32_t col, const char *
 
 #define REFUSE(src, line, col, what) refuse_at((src), (line), (col), (what), __LINE__)
 
-/* It compiles, and its top level ends with the language's fault `want`. */
-static void fault_at(const char *src, moth_lang_fault want, int at)
+/* It compiles, and its top level ends with the language's fault `want`,
+   which moth_chunk_where places at line:col, or anywhere for a line of 0. */
+static void fault_at(const char *src, moth_lang_fault want, uint32_t line, uint32_t col, int at)
 {
     moth_lang_error e;
     moth_chunk *c = compile(src, &e);
     moth_exec x;
     uint64_t r;
+    uint32_t l = 0, k = 0;
     int rc;
 
     checks++;
@@ -288,11 +290,15 @@ static void fault_at(const char *src, moth_lang_fault want, int at)
         fails++;
         printf("%s:%d: ran to %d with fault %d, not fault %d\n", __FILE__, at, rc,
                (int)moth_lang_fault_of(&x), (int)want);
+    } else if (!moth_chunk_where(c, &x, &l, &k) || (line != 0 && (l != line || k != col))) {
+        fails++;
+        printf("%s:%d: the fault is placed at %u:%u, not %u:%u\n", __FILE__, at, l, k, line, col);
     }
     release(c);
 }
 
-#define FAULTS(src, want) fault_at((src), (want), __LINE__)
+#define FAULTS(src, want) fault_at((src), (want), 0, 0, __LINE__)
+#define FAULTS_AT(src, want, line, col) fault_at((src), (want), (line), (col), __LINE__)
 
 static int run_fn(const moth_chunk *c, uint32_t idx, const trec *ctx, uint32_t cpu, uint64_t *r)
 {
@@ -2379,6 +2385,65 @@ static void test_u8_array(void)
     REFUSE("let b: u8[8]\nhost.idle(fn() { return starts(b, \"a\") })", 2, 32, "capture is not built");
 }
 
+/* moth_chunk_where: a fault the language names is placed at the operation
+   that made it, as a refusal there would be, however its loop compiles and
+   wherever its function is called; a run that ends otherwise is not. */
+static void test_fault_where(void)
+{
+    moth_lang_error e;
+    moth_chunk *c, *d;
+    moth_exec x;
+    trec r;
+    uint64_t v;
+    uint32_t l = 0, k = 0;
+
+    FAULTS_AT("let d = host.add3(0, 0, 0)\nreturn 10 / d", MOTH_LANG_DIV0, 2, 11);
+    FAULTS_AT("let d = host.add3(0, 0, 0)\nreturn 10 % d", MOTH_LANG_DIV0, 2, 11);
+    FAULTS_AT("let a: u64[4]\nlet i = host.add3(4, 0, 0)\nreturn a[i]", MOTH_LANG_RANGE, 3, 9);
+    /* a copy of an unrolled loop that knows its divisor or index, and the loop the VM repeats */
+    FAULTS_AT("let t = 0\nfor i in 0..4 max 4 { t += 100 / i }\nreturn t", MOTH_LANG_DIV0, 2, 32);
+    FAULTS_AT("let t = 0\nfor i in 0..4 max 300 { t += 100 / i }\nreturn t", MOTH_LANG_DIV0, 2, 34);
+    FAULTS_AT("let a: u64[4]\nfor i in 0..8 max 8 { a[i] = 1 }\nreturn 0", MOTH_LANG_RANGE, 2, 24);
+    FAULTS_AT("let a: u64[4]\nfor i in 0..8 max 300 { a[i] = 1 }\nreturn 0", MOTH_LANG_RANGE, 2, 26);
+    /* in a function's body: inlined, called, and in a loop the VM repeats inside one called */
+    FAULTS_AT("fn q(x: u64) -> u64 { return 100 / x }\nreturn q(host.add3(0, 0, 0))",
+              MOTH_LANG_DIV0, 1, 34);
+    FAULTS_AT("fn q(x: u64) -> u64 {\n    let t = 0\n    for i in 0..2 max 2 { t += i }\n"
+              "    return t / x\n}\nreturn 1 + q(host.add3(0, 0, 0))", MOTH_LANG_DIV0, 4, 14);
+    FAULTS_AT("fn q(x: u64) -> u64 {\n    let t = 0\n    for i in 0..300 max 300 { t += 100 / x }\n"
+              "    return t\n}\nreturn 1 + q(host.add3(0, 0, 0))", MOTH_LANG_DIV0, 3, 40);
+
+    /* a function the host runs: each fault at its own line */
+    c = compile("host.later(1, fn(e) {\n    let y = e.v(e.x)\n    return y / e.s\n})", &e);
+    d = compile("return 1", &e);
+    CHECK(c != 0 && d != 0);
+    if (c == 0 || d == 0) {
+        release(c);
+        release(d);
+        return;
+    }
+    memset(&r, 0, sizeof(r));
+    memset(&x, 0, sizeof(x));
+    x.prog = moth_chunk_prog(c, 1);
+    x.ctx = &r;
+    r.x = 6;
+    CHECK(moth_run(&x, &v) < 0 && moth_lang_fault_of(&x) == MOTH_LANG_RANGE);
+    CHECK_EQ(moth_chunk_where(c, &x, &l, &k), 1);
+    CHECK_EQ(l, 2);
+    CHECK_EQ(k, 14);
+    CHECK_EQ(moth_chunk_where(d, &x, &l, &k), 0);      /* another chunk's program */
+    r.x = 0;
+    CHECK(moth_run(&x, &v) < 0 && moth_lang_fault_of(&x) == MOTH_LANG_DIV0);
+    CHECK_EQ(moth_chunk_where(c, &x, &l, &k), 1);
+    CHECK_EQ(l, 3);
+    CHECK_EQ(k, 14);
+    r.s = 2;
+    CHECK_EQ(moth_run(&x, &v), 0);
+    CHECK_EQ(moth_chunk_where(c, &x, &l, &k), 0);      /* a run that ends */
+    release(c);
+    release(d);
+}
+
 int main(void)
 {
     test_expressions();
@@ -2389,6 +2454,7 @@ int main(void)
     test_conditions();
     test_calls();
     test_division_fault();
+    test_fault_where();
     test_globals();
     test_functions();
     test_swap_cas();

@@ -354,6 +354,35 @@ int gen_call_site(gen_comp *g, gen_code *c, gen_ool *to, const lang_node *at, mo
     return gen_emit(g, c, call);
 }
 
+/* The place in the text of `at`, for the call to a fault the language names
+   that is c's next instruction: kept with where that is, to be moved with it
+   once the program is laid out. */
+int gen_fault_at(gen_comp *g, gen_code *c, const lang_node *at)
+{
+    gen_fault *f;
+
+    if (g->nfaults == g->fcap) {
+        uint32_t cap = g->fcap ? g->fcap * 2 : 16, i;
+
+        if ((f = g->a->alloc(g->a->ud, (size_t)cap * sizeof(*f))) == 0)
+            return lang_fail(g->e, g->line, 0, "no memory for the places of the faults", 0, 0);
+        for (i = 0; i < g->nfaults; i++)
+            f[i] = g->faults[i];
+        if (g->faults != 0)
+            g->a->free(g->a->ud, g->faults);
+        g->faults = f;
+        g->fcap = cap;
+    }
+    f = &g->faults[g->nfaults++];
+    f->in = c->prog;
+    f->from = c->self;
+    f->prog = 0;
+    f->pc = c->n;
+    f->line = at->line;
+    f->col = at->col;
+    return 0;
+}
+
 /* A program's end: a fall off it answers 0, and a return comes to EXIT. */
 static int gen_end(gen_comp *g, gen_code *c)
 {
@@ -410,7 +439,7 @@ static void gen_enter(gen_ool *to, uint32_t base, uint32_t frame, uint32_t depth
         to->depth = depth + 1;
 }
 
-static int gen_link(gen_comp *g, gen_code *prog)
+static int gen_lay(gen_comp *g, gen_code *prog)
 {
     gen_ool **order, *o;
     gen_site *s;
@@ -452,6 +481,27 @@ static int gen_link(gen_comp *g, gen_code *prog)
     return 0;
 }
 
+/* Lays out program `idx`, and moves each of its faults to where its call
+   now is. */
+static int gen_link(gen_comp *g, gen_code *prog, uint32_t idx)
+{
+    uint32_t i;
+
+    if (gen_lay(g, prog) != 0)
+        return -1;
+    for (i = 0; i < g->nfaults; i++) {
+        gen_fault *f = &g->faults[i];
+
+        if (f->in != prog)
+            continue;
+        f->pc += f->from != 0 ? f->from->start : 0;
+        f->prog = idx;
+        f->in = 0;
+        f->from = 0;
+    }
+    return 0;
+}
+
 /* A function literal a host function takes: a program of its own, whose
    index the host gets. Its one parameter, if the host gives it a context, is
    r1, kept in r6. */
@@ -488,7 +538,7 @@ __attribute__((noinline)) int gen_compile_fn(gen_comp *g, gen_code *outer, const
     }
     if (lit->c != 0 && gen_when(g, &c, lit->c) != 0)
         goto fail;
-    if (gen_body(g, &c, lit->b) != 0 || gen_link(g, &c) != 0)
+    if (gen_body(g, &c, lit->b) != 0 || gen_link(g, &c, g->nprogs) != 0)
         goto fail;
     *idx = g->nprogs;
     g->progs[g->nprogs++] = c;
@@ -515,13 +565,13 @@ int gen_chunk(gen_comp *g, const lang_node *chunk)
         const moth_libfn *fn = only->a->kind == N_CALL ? gen_libfn_find(g, only->a->a) : 0;
 
         if (fn == 0 || fn->result != MOTH_T_VOID) {
-            if (gen_return(g, &c, only->a, only->a) != 0 || gen_end(g, &c) != 0 || gen_link(g, &c) != 0)
+            if (gen_return(g, &c, only->a, only->a) != 0 || gen_end(g, &c) != 0 || gen_link(g, &c, 0) != 0)
                 goto fail;
             g->progs[0] = c;
             return 0;
         }
     }
-    if (gen_body(g, &c, chunk) != 0 || gen_link(g, &c) != 0)
+    if (gen_body(g, &c, chunk) != 0 || gen_link(g, &c, 0) != 0)
         goto fail;
     g->progs[0] = c;
     return 0;

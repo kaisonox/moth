@@ -111,6 +111,7 @@ int gen_is_int(uint8_t t);
 int gen_compatible(uint8_t to, uint8_t from);
 uint8_t gen_arith_type(uint8_t a, uint8_t b);
 int gen_call_site(gen_comp *g, gen_code *c, gen_ool *to, const lang_node *at, moth_insn call);
+int gen_fault_at(gen_comp *g, gen_code *c, const lang_node *at);
 int gen_body(gen_comp *g, gen_code *c, const lang_node *body);
 int gen_compile_fn(gen_comp *g, gen_code *outer, const moth_ctx_type *ctx, const lang_node *lit,
                    uint32_t *idx);

@@ -49,6 +49,8 @@ struct moth_chunk {
     uint8_t result[GEN_MAX_PROGS];
     moth_test *tests;           /* every program's when, one after another */
     uint32_t when_at[GEN_MAX_PROGS], nwhen[GEN_MAX_PROGS];
+    gen_fault *faults;          /* every program's, each laid out: `prog` and `pc` */
+    uint32_t nfaults;
 };
 
 static uint64_t chunk_fault(moth_exec *x, uint64_t code, uint64_t a2, uint64_t a3,
@@ -157,6 +159,23 @@ moth_lang_fault moth_lang_fault_of(const moth_exec *x)
     return (moth_lang_fault)(uint32_t)x->fault_addr;
 }
 
+int moth_chunk_where(const moth_chunk *c, const moth_exec *x, uint32_t *line, uint32_t *col)
+{
+    uint32_t idx, i;
+
+    if (moth_lang_fault_of(x) == MOTH_LANG_NONE)
+        return 0;
+    for (idx = 0; idx < c->nprogs && x->prog != &c->progs[idx]; idx++)
+        ;
+    for (i = 0; i < c->nfaults; i++)
+        if (c->faults[i].prog == idx && c->faults[i].pc == x->fault_pc) {
+            *line = c->faults[i].line;
+            *col = c->faults[i].col;
+            return 1;
+        }
+    return 0;
+}
+
 void moth_chunk_free(moth_chunk *c, const moth_alloc *a)
 {
     uint32_t i;
@@ -167,6 +186,8 @@ void moth_chunk_free(moth_chunk *c, const moth_alloc *a)
         moth_unload(&c->progs[i], a);
     if (c->tests != 0)
         a->free(a->ud, c->tests);
+    if (c->faults != 0)
+        a->free(a->ud, c->faults);
     a->free(a->ud, c);
 }
 
@@ -292,6 +313,9 @@ static int chunk_build(moth_chunk *c, moth_state *s, gen_comp *g, const moth_all
             __builtin_memcpy(c->tests + ntests, g->progs[i].when, c->nwhen[i] * sizeof(*c->tests));
         ntests += c->nwhen[i];
     }
+    c->faults = g->faults;      /* the chunk's from here, and freed with it */
+    c->nfaults = g->nfaults;
+    g->faults = 0;
 
     c->env.helpers = s->helpers;
     c->env.nhelpers = s->nhelpers;
@@ -387,6 +411,8 @@ out:
         for (o = g->ools; o != 0; o = o->all)
             if (o->code.insns != 0)
                 a->free(a->ud, o->code.insns);
+        if (g->faults != 0)
+            a->free(a->ud, g->faults);
     }
     lang_arena_free(&ar);
     return rc;

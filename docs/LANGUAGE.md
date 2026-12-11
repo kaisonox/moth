@@ -321,6 +321,12 @@ Signedness follows C: a comparison or a shift is unsigned when either side is.
 
 A fault ends one run. What it stored before stays stored. What the host
 does next — run the function again, count, stop running it — is the host's.
+It reads which fault it was with `moth_lang_fault_of`, and where with
+`moth_chunk_where`: the line and column of the operation, as a refusal there
+would give them, the same however its loop compiles. One in a function with
+a name is placed in the function's body, wherever it was called from. The
+run pays nothing for this: the places are kept with the chunk, and read
+only after a fault.
 
 ---
 
@@ -524,7 +530,7 @@ advance that this table should exist.
 
 | # | Invariant | Would be shown by |
 |---|---|---|
-| L1 | A chunk that compiles runs every program to its end or to a fault the language names | fuzzing the compiler's output through the VM |
+| L1 | A chunk that compiles runs every program to its end or to a fault the language names, which `moth_chunk_where` places in its text | fuzzing the compiler's output through the VM |
 | L2 | A compile error runs nothing and changes no state | a chunk refused on its last line: no name of it in the state |
 | L3 | A function that writes no global writes no line another CPU writes | the compiler's report against the program's stores |
 | L4 | A fallible call without `else` does not compile | each host function that may fail, called bare |
@@ -535,7 +541,7 @@ advance that this table should exist.
 | L9 | A percpu value summed at top level is the sum of every add made to it | many CPUs adding at once under load; the sum against a count the host keeps |
 | L10 | A chunk run twice unchanged changes nothing but what its initializers assign | a chunk run twice: every global and percpu value as it was |
 | L11 | Nothing a `drop` frees is still inside a run | drop under load, many times; the host's fault count stays 0 |
-| L12 | A chunk means the same however its loops compile: unrolled, repeated by the VM, or as the compiler chooses. One way may be refused where another is not only for a limit, of instructions, steps, calls or stack | `make fuzz-lang`, which compiles each chunk all three ways and compares every run's end and every name's value |
+| L12 | A chunk means the same however its loops compile: unrolled, repeated by the VM, or as the compiler chooses. One way may be refused where another is not only for a limit, of instructions, steps, calls or stack | `make fuzz-lang`, which compiles each chunk all three ways and compares every run's end, the place of its fault, and every name's value |
 | L13 | A name means one thing in one place, however it is used, and a named function reads the same names wherever it is called | `test_names` and `test_named_scope` in `test/lang.c`: a name a `let` hides, read, written and swapped; one function called at top level and inside a host's function |
 | L14 | A function means the same whether its host tests its `when` before running it or not: a run the tests would skip answers 0 and changes nothing | `make fuzz-lang`, which runs each function a host keeps on each context both ways, through `moth_when_pass` and not, and compares its end and every name's value |
 

@@ -145,6 +145,16 @@ typedef struct gen_site {
     struct gen_site *next;
 } gen_site;
 
+/* A fault the language names, and the place in the text of what makes it.
+   Until its program is laid out, its call is at `pc` in the code of `from`
+   that `in` is made of; then at `pc` in program `prog`, and `in` is 0. */
+typedef struct gen_fault {
+    const gen_code *in;
+    const gen_ool *from;        /* 0 for the program's body */
+    uint32_t prog, pc;
+    uint32_t line, col;
+} gen_fault;
+
 typedef struct gen_comp {
     const moth_alloc *a;
     lang_arena *ar;
@@ -159,6 +169,9 @@ typedef struct gen_comp {
     uint32_t ndecl[GEN_NKINDS]; /* new to the state, by moth_kind */
     gen_fn *fns;                /* the chunk's own functions, latest first */
     gen_ool *ools;              /* every one compiled for a program, to free */
+    gen_fault *faults;          /* every program's, from the host's allocator, not the
+                                   arena, so the copies of an unrolled loop take no more of it */
+    uint32_t nfaults, fcap;
     uint32_t inlining;          /* calls open at once */
     uint32_t ctx_size;
     uint32_t max_insns;         /* in one program */
