@@ -105,7 +105,7 @@ host.later(1, fn(e) { … })
 
 | | |
 |---|---|
-| a named function | `fn name(params) -> type { … }`. Visible from its definition to the end of the chunk, and in later chunks. Not by the name of one of the language's own — `starts`, `swap`, `cas`, `u8` … `s64` — which a call by that name reaches first: such a declaration is refused rather than never called |
+| a named function | `fn name(params) -> type { … }`. The chunk's own, visible from its definition to the end of it: a function is not in the state, so a later chunk does not see it. Not by the name of one of the language's own — `starts`, `swap`, `cas`, `u8` … `s64` — which a call by that name reaches first: such a declaration is refused rather than never called |
 | a function literal | `fn(params) { … }` |
 | its body | a block, for a function with a name and a literal alike: one expression is `{ return e }` |
 | a parameter's type | written, except where the literal is passed straight to a host function, which gives its parameter the host's context type |
@@ -115,6 +115,7 @@ host.later(1, fn(e) { … })
 | calls inside calls | at most 8 open at once, and their frames share the 512-byte stack: a chunk that passes either is refused at the function that would |
 | what a named function sees | its parameters, and the state's names and the provider's: not a `let` of the code around the call, and not the context of a function it is called inside — those are a capture, which is the literal's. So the same function called in two places reads the same names in both, and is checked against each place it is called |
 | a function as a value | held in a `let`, passed to a function or a host function. Not stored in a global or a table: it is a program, not data |
+| why a later chunk does not see it | a function's code is copied into each program that calls it, when that program compiles, so a chunk kept in the state as a name to call would hand out versions, not a value: changing it would leave every program already compiled against it running the body it had, and the callbacks a host holds for one event, which come from the chunks its units loaded, would run two bodies under one name with nothing to say so. A global is data — one slot every program names — so it cannot skew that way, and it is how chunks share. What a host wants every chunk to call it writes as a provider function; what one chunk's callbacks share is that chunk's own `fn` |
 | a capture | a literal may read a `let` of the code around it. It reads the value **at the moment the host function took the function**, and may not write it |
 
 A literal that captured `i` in a loop of three, passed to a host function
@@ -446,8 +447,8 @@ compares with `k`.
 | failure | `line:col: what`, and nothing run |
 
 The state is the symbol table later chunks compile against: each global's
-name, type and table, each percpu value, each named function. It is cut
-into spaces:
+name, type and table, and each percpu value. A named function is not in it
+— §4 says why. It is cut into spaces:
 
 | | |
 |---|---|
@@ -489,8 +490,11 @@ names, so nothing in the state moves once a program can reach it:
 | `drop x`, forgetting a space | forgets the names. Their slots are not given to another until the host empties the state: a chunk that named one may not be freed yet, and its programs hold the slot's address. So a name's life and its slot's are not the same, which is §12's row and §14's |
 | emptying the state | the host's, when no program of it can run: it frees the state and makes another |
 
-A `let` at top level belongs to its chunk. A named function is visible only
-in its chunk until functions are kept in the state.
+A `let` at top level belongs to its chunk, and a named function too: the
+state holds values, which every program reads through one slot, and not code,
+which each program compiled against it holds a copy of. So two chunks of one
+space may each have a `fn` of the same name, and a chunk unloaded takes its
+functions with it.
 
 ---
 

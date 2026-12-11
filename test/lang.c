@@ -2176,6 +2176,34 @@ static void test_state(void)
     CHECK(moth_state_new(&s, &pv, 1, 1, 0, &A) != 0);   /* percpu values need a CPU */
 }
 
+/* A function belongs to its chunk: the state holds values, not code. */
+static void test_fn_per_chunk(void)
+{
+    moth_state *s;
+
+    CHECK(moth_state_new(&s, &pv, 4, 0, NCPU, &A) == 0);
+
+    /* a chunk's own function, and no name of it in the state */
+    CHECK_EQ(RUN_IN(s, "fn weigh(v: u64) -> u64 { return v * 3 }\nreturn weigh(4)"), 12);
+    CHECK_EQ(state_names(s), 0);
+
+    /* a later chunk does not see it */
+    REFUSE_IN(s, "return weigh(4)", 1, 8, "no such function");
+
+    /* two chunks of one space each have a weigh of their own */
+    CHECK_EQ(RUN_IN(s, "fn weigh(v: u64) -> u64 { return v + 1 }\nreturn weigh(4)"), 5);
+    CHECK_EQ(RUN_IN(s, "fn weigh(v: u64) -> u64 { return v + 2 }\nreturn weigh(4)"), 6);
+
+    /* a global may take the name a chunk's function had, and the other way
+       around is refused only while that global is in the state */
+    CHECK_EQ(RUN_IN(s, "global weigh: u64 = 7\nreturn weigh"), 7);
+    REFUSE_IN(s, "fn weigh(v: u64) -> u64 { return v }\nreturn weigh(4)", 1, 1, "in the state");
+
+    /* what chunks share is the state's values and the provider's functions */
+    CHECK_EQ(RUN_IN(s, "fn twice(v: u64) -> u64 { return v + weigh }\nreturn twice(1)"), 8);
+    moth_state_free(s, &A);
+}
+
 static void test_spaces(void)
 {
     moth_state *s;
@@ -2471,6 +2499,7 @@ int main(void)
     test_named_scope();
     test_names();
     test_state();
+    test_fn_per_chunk();
     test_spaces();
     test_refusals();
     test_limits();
