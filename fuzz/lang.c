@@ -186,6 +186,7 @@ static int fz_a_limit(const char *what)
         "fits the stack below",
         "compile arena",                    /* what each copy allocates */
         "more than ten registers",
+        "more functions than a chunk holds",    /* a literal in each copy of one */
     };
     uint32_t i;
 
