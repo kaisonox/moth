@@ -2398,6 +2398,39 @@ static void test_u8_array(void)
     EVAL("let b: u8[16]\nhost.cstr(7, b) else { return err }\nreturn 0", 2);
     EVAL("let a = 1; let b = 2; let s: u8[16]\nhost.cstr(0, s) else return 9\n"
          "if starts(s, \"/sys\") { return a + b + 1 }\nreturn 0", 4);
+    /* a string fills an array where it is declared, and where it is assigned */
+    EVAL("let b: u8[32] = \"/system/bin/sh\"\nreturn b == \"/system/bin/sh\"", 1);
+    EVAL("let b: u8[14] = \"/system/bin/sh\"\nreturn b == \"/system/bin/sh\"", 1);
+    EVAL("let b: u8[32] = \"/data/\"\nreturn starts(b, \"/data\")", 1);
+    EVAL("let b: u8[32] = \"\"\nreturn b == \"\"", 1);
+    EVAL("let b: u8[8]\nb = \"/data/lo\"\nreturn b == \"/data/lo\"", 1);
+    EVAL("let b: u8[4] = \"abc\"\nreturn b[0] * 1000 + b[2] * 10 + b[3]", 97 * 1000 + 99 * 10);
+    /* every byte past the string is a zero, so a shorter one ends the old */
+    EVAL("let b: u8[32] = \"/data/local/tmp/x\"\nb = \"/sys\"\nreturn b == \"/sys\"", 1);
+    EVAL("let b: u8[32] = \"ab\"\nreturn b[2] + b[23] + b[31]", 0);
+    EVAL("let b: u8[32] = \"/data/local/tmp/x\"\nb = \"/sys\"\nreturn b[16] + b[23] + b[31]", 0);
+    /* the bytes a block gave back are zeroed past the string too */
+    EVAL("if true { let p: u8[16] = \"/data/local/tmp\"\nif p[14] == 0 { return 9 } }\n"
+         "let q: u8[16] = \"ab\"\nreturn q[2] + q[14] + q[15]", 0);
+    /* in a function the host runs, and a let of a loop, once a copy */
+    EVAL("let s = 0\nfor i in 0..3 max 3 { let b: u8[8] = \"abc\"\ns += b[0] + i }\nreturn s", 3 * 97 + 3);
+    EVAL(SUM_FN "let b: u8[8] = \"abcd\"\nlet n = sum(b[1])\nreturn n + b[3]", 28 + 100);
+
+    /* every byte of it, a high one and a zero inside it alike */
+    EVAL("let b: u8[4] = \"\\xff\\xfe\\xfd\\xfc\"\nreturn b[0] * 1000000 + b[1] * 10000 + b[2] * 100 + b[3]",
+         255000000 + 254 * 10000 + 253 * 100 + 252);
+    EVAL("let b: u8[4] = \"a\\x00b\"\nreturn b[0] * 100 + b[1] * 10 + b[2]", 97 * 100 + 98);
+
+    /* a string the array cannot hold, and anything else, is refused */
+    REFUSE("let b: u8[4] = \"abcde\"", 1, 16, "longer than the array");
+    REFUSE("let b: u8[4]\nb = \"abcde\"", 2, 5, "longer than the array");
+    REFUSE("let b: u64[4] = \"ab\"", 1, 17, "an array of u8");
+    REFUSE("let b: u8[4] = 1", 1, 16, "a string fills an array");
+    REFUSE("let b: u8[4] = \"ab\" == \"ab\"", 1, 16, "a string fills an array");
+    REFUSE("let b: u8[4]\nlet p: u8[4]\nb = p", 3, 5, "a string fills an array");
+    REFUSE("let b: u8[4]\nb += \"ab\"", 2, 1, "take an integer");
+    REFUSE("global g: u8[4] = \"ab\"", 1, 17, "an array lives in a let");
+
     /* a stack slot a call gave back is zeroed for an array declared on it */
     EVAL("let a = 1; let b = 2; let c = 3; let d = 4; let e = 5\n"
          "if a + (b + (c + (d + (e + host.add3(7, 7, 1))))) == 0 { return false }\n"
@@ -2419,7 +2452,7 @@ static void test_u8_array(void)
     CHECK_EQ(value_of(c, "misses"), 1);
     release(c);
 
-    REFUSE("let b: u8[8] = 1", 1, 14, "starts as zeros");
+    REFUSE("let b: u8[8] = 1", 1, 16, "a string fills an array");
     REFUSE("global b: u8[8]", 1, 16, "lives in a let");
     REFUSE("let b: u8[0]", 1, 11, "no more than 256 bytes");
     REFUSE("let b: u8[257]", 1, 11, "no more than 256 bytes");

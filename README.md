@@ -74,7 +74,7 @@ It is not a general-purpose scripting language, and it does not try to be
 one:
 
 - **No floating point.** Integers only: a kernel does not want its FPU touched, and moth builds with `-mgeneral-regs-only`.
-- **No strings to speak of.** A `u8[N]` buffer can be filled by a host function and compared with a literal or a prefix of one. Nothing more.
+- **No strings to speak of.** A `u8[N]` buffer can be filled from a literal or by a host function, and compared with a literal or a prefix of one. Nothing more.
 - **No heap and no unbounded loop.** That rules out data structures that grow and algorithms that iterate until done.
 
 ## Next to what exists
@@ -235,7 +235,7 @@ The language:
 | storage | `let`; `global` with `=` and `+=` `-=` `\|=` `&=` `^=` (a function may not both read one and set it with `=`); `swap(g, v)` and `cas(g, old, new)`; `percpu` with `+=` `-=` in a function and read summed at top level; a state cut into spaces, where a later chunk in one sees its names and a name declared again keeps its value |
 | control | `if`/`else`, arithmetic, comparison, `&&` `\|\|`; `for i in a..b max N` and `while e max N`, unrolled when small and repeated by the VM when not, with `break`, `continue` and an `else` the bound falls into; `return`; a chunk that is one expression |
 | functions | `fn` with a name at top level, its parameters and result typed, called at top level or inside a function the host runs, inlined when it is small and has no loop, otherwise compiled once for each program and called |
-| the host's | a call to a host function; `else` on one that can fail (a value, `return`, or a block that leaves, with `err`); a `u8[N]` passed to one and tested with `b == "…"` and `starts(b, "…")`; a function literal passed to one, `fn(e) { … }`, and the fields of its parameter, of any width and sign, big-endian or not; its `when`, tests of those fields against constants that the host reads with `moth_chunk_when` and may make before the run with `moth_when_pass`; after a run a fault the language names ended, the line and column of what made it, with `moth_chunk_where` |
+| the host's | a call to a host function; `else` on one that can fail (a value, `return`, or a block that leaves, with `err`); a `u8[N]` filled with `let b: u8[N] = "…"` or `b = "…"`, passed to one, and tested with `b == "…"` and `starts(b, "…")`; a function literal passed to one, `fn(e) { … }`, and the fields of its parameter, of any width and sign, big-endian or not; its `when`, tests of those fields against constants that the host reads with `moth_chunk_when` and may make before the run with `moth_when_pass`; after a run a fault the language names ended, the line and column of what made it, with `moth_chunk_where` |
 | refuses | the rest of the language, at its line and column |
 
 Both:

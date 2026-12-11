@@ -158,6 +158,40 @@ __attribute__((noinline)) static int gen_assign_atomic(gen_comp *g, gen_code *c,
     return 0;
 }
 
+/* A `u8[N]` filled from a string, where it is declared or assigned: the
+   string's bytes, and a zero for every byte of the array it leaves, four
+   bytes a store and a word of zeros in one. So the array holds the string
+   and nothing of what it held before, which is what `==` reads back. */
+static int gen_array_fill(gen_comp *g, gen_code *c, const gen_local *l, const lang_node *str)
+{
+    uint32_t size = (l->count * l->elem + 7u) & ~7u, i, j;
+
+    if (str->kind != N_STRING)
+        return gen_fail_start(g, str, "a string fills an array: b = \"…\"");
+    if (l->elem != 1)
+        return gen_fail_plain(g, str, "a string fills an array of u8");
+    if (str->nlen > l->count)
+        return gen_fail_plain(g, str, "a string longer than the array it fills");
+    for (i = 0; i < size; i += 8) {
+        uint32_t w[2] = { 0, 0 };
+
+        for (j = 0; j < 8; j++)
+            if (i + j < str->nlen)
+                w[j / 4] |= (uint32_t)(uint8_t)str->name[i + j] << (8 * (j % 4));
+        if (w[0] == 0 && w[1] == 0) {
+            if (gen_emit(g, c, GEN_INSN(ISA_ST | ISA_MEM | ISA_DW, GEN_FP, 0,
+                                        l->slot + (int)i, 0)) != 0)
+                return -1;
+            continue;
+        }
+        for (j = 0; j < 2; j++)
+            if (gen_emit(g, c, GEN_INSN(ISA_ST | ISA_MEM | ISA_W, GEN_FP, 0,
+                                        l->slot + (int)i + (int)j * 4, w[j])) != 0)
+                return -1;
+    }
+    return 0;
+}
+
 /* What the name `lv` assigned to is: a let of this code into `*l`, or a name
    of the state into `*sym`, the other 0; anything else is refused. */
 __attribute__((noinline)) static int gen_assign_target(gen_comp *g, gen_code *c, const lang_node *lv,
@@ -215,6 +249,8 @@ __attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const 
     type = l != 0 ? l->type : sym->type;
     if (n->op != T_ASSIGN && !gen_is_int(type))
         return gen_fail(g, lv, "+= and the rest take an integer");
+    if (l != 0 && gen_array_width(type) != 0)
+        return gen_array_fill(g, c, l, n->b);
 
     if (sym != 0 && c->in_fn)
         return gen_assign_atomic(g, c, n, sym, type);
@@ -243,7 +279,8 @@ __attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const 
 }
 
 /* `let b: u8[N]`: N elements, their bytes rounded up to 8, on the stack,
-   zeroed: a slot given back by a call may hold what was spilled there. */
+   zeroed: a slot given back by a call may hold what was spilled there. A
+   string after `=` is what it holds instead. */
 static int gen_let_array(gen_comp *g, gen_code *c, const lang_node *n)
 {
     uint32_t size = ((uint32_t)n->ival * n->elem + 7u) & ~7u, i;
@@ -263,9 +300,15 @@ static int gen_let_array(gen_comp *g, gen_code *c, const lang_node *n)
     l->elem = n->elem;
     l->esign = n->esign;
     l->slot = -(int)c->frame;
-    for (i = 0; i < size; i += 8)
-        if (gen_emit(g, c, GEN_INSN(ISA_ST | ISA_MEM | ISA_DW, GEN_FP, 0, l->slot + (int)i, 0)) != 0)
+    if (n->a != 0) {
+        if (gen_array_fill(g, c, l, n->a) != 0)
             return -1;
+    } else {
+        for (i = 0; i < size; i += 8)
+            if (gen_emit(g, c, GEN_INSN(ISA_ST | ISA_MEM | ISA_DW, GEN_FP, 0,
+                                        l->slot + (int)i, 0)) != 0)
+                return -1;
+    }
     l->next = c->locals;
     c->locals = l;
     return 0;

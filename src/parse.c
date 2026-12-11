@@ -546,11 +546,8 @@ __attribute__((noinline)) static lang_node *parse_decl(lang_parser *ps, lang_kin
     }
     if (n->type == MOTH_T_U8_ARRAY && kind != N_LET)
         return parse_fail(ps, "an array lives in a let, on one run's stack");
-    if (n->type == MOTH_T_U8_ARRAY) {
-        if (PS_TOK(ps).t == T_ASSIGN)
-            return parse_fail(ps, "an array starts as zeros; a host function fills it");
+    if (n->type == MOTH_T_U8_ARRAY && PS_TOK(ps).t != T_ASSIGN)
         return n;
-    }
     if (kind == N_PERCPU) {
         if (n->type != MOTH_T_U64 && n->type != MOTH_T_S64)
             return parse_fail(ps, "a percpu value is a u64 or an s64: percpu n: u64");
