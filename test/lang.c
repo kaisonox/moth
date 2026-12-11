@@ -2204,6 +2204,28 @@ static void test_fn_per_chunk(void)
     moth_state_free(s, &A);
 }
 
+/* A host function's name is one name, dots and all: there is no library. */
+static void test_dotted_name(void)
+{
+    /* the part before the dot is nothing on its own */
+    REFUSE("return host", 1, 8, "no such name");
+    REFUSE("let h = host\nreturn 1", 1, 9, "no such name");
+
+    /* and a chunk may use it for a name of its own, which neither hides the
+       host's function nor is reached by it */
+    EVAL("let host = 2\nreturn host.read(1) else 9", 11);
+    EVAL("let host = 2\nreturn host", 2);
+    EVAL("fn host(v: u64) -> u64 { return v }\nreturn host(3) + host.read(1) else 9", 14);
+
+    /* a dot after a name the chunk does have is a host function not called */
+    REFUSE("let a = 2\nreturn a.x", 2, 9, "is a library function");
+    REFUSE("global dg: u64 = 1\nreturn dg.x", 2, 10, "is a library function");
+
+    /* and so is a host function named without being called: it is no value */
+    REFUSE("return host.read", 1, 12, "is a library function");
+    REFUSE("let f = host.read\nreturn 1", 1, 13, "is a library function");
+}
+
 static void test_spaces(void)
 {
     moth_state *s;
@@ -2500,6 +2522,7 @@ int main(void)
     test_names();
     test_state();
     test_fn_per_chunk();
+    test_dotted_name();
     test_spaces();
     test_refusals();
     test_limits();

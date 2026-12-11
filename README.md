@@ -93,8 +93,10 @@ kernel, and the host decides what the world looks like.
 
 ## Binding your library
 
-The language has no standard library: the host's functions are it. A
-*provider* declares each one with its parameter and result types, its cost,
+The language has no standard library: the host's functions are it. A name
+may hold dots, `net.on_packet`, which are part of the name and not a path
+through anything: nothing is named `net`. A *provider* declares each one
+with its parameter and result types, its cost,
 whether it can fail, and whether it may be called at top level, in a
 callback, or both. It also declares the context record a callback reads
 and any constants:

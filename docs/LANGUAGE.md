@@ -238,7 +238,11 @@ state; a constant of the provider's. So a `let` hides a global of its name
 from the code inside it, function literals included: there `x += 1` is a
 write of the captured `let`, refused, and not an add to the global. A name
 means the same however it is used — read, assigned, given to `swap`, `cas`
-or `starts`, or with a dot after it. A named function's code is its own:
+or `starts`, or with a dot after it, which reads a field of the context
+where the name means the context and is refused where it means anything
+else. A name of the provider's may hold a dot, and that is not a name with
+a dot after it but one name, which §10 says how the compiler reads. A named
+function's code is its own:
 its parameters, then the state, wherever it is called (§4).
 
 A `let` is 8 bytes of the 512 a run's stack has, or an array's rounded up
@@ -377,9 +381,22 @@ provider when the chunk is compiled.
 
 | The provider declares | Each with | So the compiler can |
 |---|---|---|
-| **host functions** | name, parameter and result types — a function among them — the errors it may return, cost, and where it may be called | type-check `host.later(1, fn(e) {…})`, demand `else`, refuse a call in the wrong place |
+| **host functions** | name, which may hold dots; parameter and result types — a function among them — the errors it may return, cost, and where it may be called | type-check `host.later(1, fn(e) {…})`, demand `else`, refuse a call in the wrong place |
 | **context types** | the fields of the record a function it takes is run with: name, offset, type, and a count for an indexed one. A field's type is its width and sign, `u8` … `u64` and `s8` … `s64`, and whether it is stored big-endian | compile `e.x`, `e.v(1)` and `e.v(i)`; refuse `e.z` |
 | **constants** | name, value | `SIZES`, `EFAULT` |
+
+**A host function's name is one name, dots and all.** There is no library
+and no module: nothing is named `host` for `later` to be inside, and `return
+host` is no such name. The provider writes the name as text, `host.later` or
+`a.b.c`, and the compiler matches the whole of it. So a dot does two
+unrelated things, told apart by what the name before it means: where that
+name is the context of the function the host runs, `e.x` loads a field;
+where it is not, the whole of `a.b` is a host function's name. A `let` or a
+global named `host` therefore neither hides `host.read` nor is reached by
+it, and a dot after a name the chunk does have, `a.x` on a `let`, is refused
+as a host function that is not called — which is also what a host function
+named without being called is, since it is not a value. A constant's name
+holds no dot.
 
 A field is read as the host's record holds it, so the host passes its own
 struct and copies nothing: `e.f` loads the field's width at its offset, at
