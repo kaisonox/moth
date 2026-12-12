@@ -260,7 +260,7 @@ static const char hook_src[] =
     "global seen: u64\n"
     "percpu bytes: u64\n"
     "global dropped: u64\n"
-    "fn jumbo(n: u64) -> bool => n > 1500\n"
+    "fn jumbo(n: u64) -> bool { return n > 1500 }\n"
     "global hook = net.on_packet(fn(p) {\n"
     "    seen += 1\n"
     "    bytes += p.len\n"
