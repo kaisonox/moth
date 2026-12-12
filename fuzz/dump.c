@@ -52,7 +52,7 @@ static void dump_way(const char *src, size_t size, uint32_t way, uint32_t unroll
     uint32_t i, k;
 
     /* a BASE from before a state took flags makes one as this one does with none */
-#ifdef MOTH_LANES_SHARED
+#if defined(MOTH_LANES_OWNED) || defined(MOTH_LANES_SHARED)
     if (moth_state_new(&s, &pv, 8, 4, 2, 0, &A) != 0)
 #else
     if (moth_state_new(&s, &pv, 8, 4, 2, &A) != 0)

@@ -211,7 +211,7 @@ int moth_state_new(moth_state **out, const moth_provider *pv, uint32_t nglobals,
 
     *out = 0;
     if (nglobals > LANG_MAX_SLOTS || npercpu > LANG_MAX_SLOTS || (npercpu != 0 && ncpu == 0) ||
-        (flags & ~MOTH_LANES_SHARED) != 0)
+        (flags & ~MOTH_LANES_OWNED) != 0)
         return -1;
     if ((s = a->alloc(a->ud, sizeof(*s))) == 0)
         return -1;

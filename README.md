@@ -56,12 +56,13 @@ Running the first chunk again replaces the callback and keeps `seen`,
 | **Race-free by declaration** | a callback that writes no `global` writes no memory another thread writes | where a name lives says how it may be written: `let` on the stack, `percpu` one copy per lane, `global` shared and written only by an atomic. Reading a `global` and setting it with `=` in one callback is refused |
 | **Checked before anything runs** | a call to the wrong place, a fallible call with no `else` or a field the context does not have is a compile error at its line and column | the host declares every name the language may reach, its types and where it may be called |
 
-A *lane* is whatever index the host holds alone for the length of a run: a
-CPU in a kernel with preemption off, or a worker thread in a process. The
-language calls it `percpu`. `x->cpu` is the index. A host that cannot hold
-one alone, hooks on threads it does not own or hooks that nest, makes its
-state with `MOTH_LANES_SHARED`, and a percpu add is then one atomic, which
-in the interpreter costs no more than the plain one (`LANGUAGE.md` §7).
+A *lane* is the index of a percpu value's copy, `x->cpu`: a CPU, a worker
+thread, or a hash of a thread. Each copy has a cache line of its own, and a
+percpu add is one atomic, so a run may be preempted, moved to another CPU
+or share its lane with a nested hook and lose nothing; what the lanes save
+is the line every CPU would otherwise pass around. A host that holds each
+lane alone for a run, a CPU with preemption off, may make its state with
+`MOTH_LANES_OWNED` for plain adds (`LANGUAGE.md` §7).
 
 ## What it is for, and what it is not
 
@@ -239,7 +240,7 @@ The language:
 | | |
 |---|---|
 | values | `s64` `u64` `bool` `handle`; `u8`…`s64()`; `let a: w[N]` of any width, indexed with `a[i]` and written with `a[i] = e` and `+=` and the rest |
-| storage | `let`; `global` with `=` and `+=` `-=` `\|=` `&=` `^=` (a function may not both read one and set it with `=`); `swap(g, v)` and `cas(g, old, new)`; `percpu` with `+=` `-=` in a function and read summed at top level, by an atomic in a state made with `MOTH_LANES_SHARED`; `global a: u64[N]` and `percpu h: u64[N]`, N slots read and written an element at a time as one name would be; a state cut into spaces, where a later chunk in one sees its names and a name declared again keeps its value, and a slot nothing holds any more, its names forgotten and its chunks freed, goes to a new name |
+| storage | `let`; `global` with `=` and `+=` `-=` `\|=` `&=` `^=` (a function may not both read one and set it with `=`); `swap(g, v)` and `cas(g, old, new)`; `percpu` with `+=` `-=` in a function, by an atomic, plainly in a state made with `MOTH_LANES_OWNED`, and read summed at top level; `global a: u64[N]` and `percpu h: u64[N]`, N slots read and written an element at a time as one name would be; a state cut into spaces, where a later chunk in one sees its names and a name declared again keeps its value, and a slot nothing holds any more, its names forgotten and its chunks freed, goes to a new name |
 | control | `if`/`else`, arithmetic, comparison, `&&` `\|\|`; `for i in a..b max N` and `while e max N`, unrolled when small and repeated by the VM when not, with `break`, `continue` and an `else` the bound falls into; `return`; a chunk that is one expression |
 | functions | `fn` with a name at top level, its parameters and result typed, called at top level or inside a function the host runs, inlined when it is small and has no loop, otherwise compiled once for each program and called |
 | the host's | a call to a host function; `else` on one that can fail (a value, `return`, or a block that leaves, with `err`); a `u8[N]` filled with `let b: u8[N] = "…"` or `b = "…"`, passed to one, and tested with `b == "…"` and `starts(b, "…")`; a function literal passed to one, `fn(e) { … }`, and the fields of its parameter, of any width and sign, big-endian or not, one of `u8` that takes an index also compared whole with a string by `==` and `starts`; its `when`, tests of those fields against constants, nested with `&&` `||` `!`, that the host reads as clauses with `moth_chunk_when` and may make before the run with `moth_when_pass`, or index across every function on one event with `moth_hook`, which finds the ones a context passes in about 20 ns for 100 of them and 50 for 1000; after a run a fault the language names ended, the line and column of what made it, with `moth_chunk_where` |

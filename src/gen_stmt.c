@@ -48,12 +48,12 @@ static uint8_t gen_compound_code(int op)
 }
 
 /* Whether `op=` on a name of the state is one atomic instruction: inside a
-   function, on a global, which every CPU writes, and on a percpu value of a
-   state whose lanes two runs may hold at once. Else it is a load, the
-   operation and a store. */
+   function, on a global, which every CPU writes, and on a percpu value, whose
+   lane two runs may hold at once unless the host owns its lanes. Else it is
+   a load, the operation and a store. */
 static int gen_write_atomic(const gen_comp *g, const gen_code *c, const gen_sym *sym)
 {
-    return c->in_fn && (sym->kind == MOTH_K_GLOBAL || (g->s->flags & MOTH_LANES_SHARED) != 0);
+    return c->in_fn && (sym->kind == MOTH_K_GLOBAL || (g->s->flags & MOTH_LANES_OWNED) == 0);
 }
 
 /* The atomic of `op=` with the value in `vreg`: as no atomic subtracts, -=

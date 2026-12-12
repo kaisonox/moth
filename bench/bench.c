@@ -455,12 +455,12 @@ static void threads_cases(void)
     if (n < 2)
         return;
     threads_case("t-global", "4 adds to one global", global_adds_src, 0, 0, cpus, n);
-    threads_case("t-percpu", "4 percpu adds, a lane each: plain", percpu_adds_src, 0, 0, cpus, n);
-    threads_case("t-shared", "the same, lanes shared: atomics", percpu_adds_src, MOTH_LANES_SHARED, 0,
+    threads_case("t-percpu", "4 percpu adds, a lane each: atomics", percpu_adds_src, 0, 0, cpus, n);
+    threads_case("t-owned", "the same, lanes owned: plain", percpu_adds_src, MOTH_LANES_OWNED, 0,
                  cpus, n);
-    threads_case("t-onelane", "lanes shared, every thread on lane 0", percpu_adds_src,
-                 MOTH_LANES_SHARED, 1, cpus, n);
-    threads_case("t-race", "plain, every thread on lane 0", percpu_adds_src, 0, 1, cpus, n);
+    threads_case("t-onelane", "atomics, every thread on lane 0", percpu_adds_src, 0, 1, cpus, n);
+    threads_case("t-race", "lanes owned, plain, every thread on lane 0", percpu_adds_src,
+                 MOTH_LANES_OWNED, 1, cpus, n);
 }
 
 /* ---- finding the functions an event is for ------------------------------- */
@@ -563,8 +563,8 @@ int main(void)
     lang_case("loop", "two unrolled loops, an array, a percpu add", loop_src, 0);
     lang_case("unroll", "60 copies of s += i", unroll_src, 0);
     lang_case("rolled", "s += i, 60 times of 300, the VM repeating it", rolled_src, 0);
-    lang_case("adds", "4 percpu adds, a lane a run's alone: plain", adds_src, 0);
-    lang_case("shared", "the same, lanes shared: 4 atomics", adds_src, MOTH_LANES_SHARED);
+    lang_case("adds", "4 percpu adds: 4 atomics", adds_src, 0);
+    lang_case("owned", "the same, lanes owned: plain", adds_src, MOTH_LANES_OWNED);
     threads_cases();
     hook_cases();
     return 0;

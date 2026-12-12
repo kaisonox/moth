@@ -56,7 +56,7 @@ struct moth_state {
     chunk_name *names;          /* cap[0] + cap[1] of them */
     uint32_t nnames;
     uint32_t *refs;             /* for each slot, gen_ref's: what holds it */
-    uint32_t flags;             /* MOTH_LANES_SHARED, or 0 */
+    uint32_t flags;             /* MOTH_LANES_OWNED, or 0 */
 };
 
 /* Where in `s->refs` the count of slot `idx` of `kind` is: what holds the

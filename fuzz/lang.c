@@ -140,7 +140,7 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size, f
     return 0;
 }
 
-/* ---- one chunk, its loops compiled three ways, and its lanes shared ------- */
+/* ---- one chunk, its loops compiled three ways, and its lanes owned -------- */
 
 #define FZ_WAYS     4
 #define FZ_RUNS     (1 + 2 * 8)     /* the top level, and up to 8 functions on 2 CPUs */
@@ -263,12 +263,12 @@ static int fz_same_name(const moth_name *a, const moth_name *b)
    unrolled one more instructions. A loop that holds a function literal makes a program for
    each copy where it unrolls, so ways with other counts of programs number
    the host's handles otherwise, and are not compared. The last way is the
-   first in a state whose lanes two runs may hold at once: its percpu adds
-   are atomics, and on one thread mean the same (L17). */
+   first in a state whose host owns its lanes: its percpu adds are plain,
+   and on one thread mean what the atomics mean (L17). */
 static void fz_ways(const char *src, size_t size)
 {
     static const uint32_t unroll[FZ_WAYS] = { GEN_UNROLL_NODES, 0, UINT32_MAX, GEN_UNROLL_NODES };
-    static const uint32_t flags[FZ_WAYS] = { 0, 0, 0, MOTH_LANES_SHARED };
+    static const uint32_t flags[FZ_WAYS] = { 0, 0, 0, MOTH_LANES_OWNED };
     fz_way w[FZ_WAYS];
     uint32_t i, j;
 

@@ -122,17 +122,17 @@ typedef struct moth_lang_error {
    names are the host's to serialize; moth_chunk_free is not, and may run
    at the same time as any of them, in any thread.
 
-   A percpu value has a copy for each of `ncpu` lanes: an index the host
-   names in x->cpu. A lane is one run's at a time by default, as a CPU is
-   with preemption off and nothing nested on it, and a percpu add is then a
-   plain load and store. With MOTH_LANES_SHARED in `flags`, two runs may
-   hold one lane at once, a thread moved to another CPU or a hook nested in
-   another, and every chunk compiled against the state adds to a percpu
-   value by an atomic: the lane the host picks then decides only how often
-   two CPUs write one line, and no add is lost. */
+   A percpu value has a copy for each of `ncpu` lanes, each on a line of
+   its own: an index the host names in x->cpu. A percpu add is an atomic,
+   so two runs may hold one lane at once, a thread moved to another CPU or a
+   hook nested in another, and no add is lost: the lane the host picks
+   decides only how often two CPUs write one line. With MOTH_LANES_OWNED in
+   `flags` the host holds each lane alone for the length of a run, as a CPU
+   with preemption off and nothing nested on it, and every chunk compiled
+   against the state adds plainly, a load and a store. */
 typedef struct moth_state moth_state;
 
-#define MOTH_LANES_SHARED   1u
+#define MOTH_LANES_OWNED    1u
 
 int moth_state_new(moth_state **out, const moth_provider *pv, uint32_t nglobals,
                    uint32_t npercpu, uint32_t ncpu, uint32_t flags, const moth_alloc *a);
@@ -188,8 +188,8 @@ int moth_chunk_run(moth_chunk *c, moth_exec *x, void *user, uint64_t *answer);
 
 /* The programs: 0 is the top level, and each function a host function took
    follows. A host runs one with moth_run, its context in x->ctx and its
-   lane in x->cpu: a lane one run's at a time, unless the state was made
-   with MOTH_LANES_SHARED. */
+   lane in x->cpu, which is one run's at a time only in a state made with
+   MOTH_LANES_OWNED. */
 const moth_prog *moth_chunk_prog(const moth_chunk *c, uint32_t idx);
 uint32_t moth_chunk_nprogs(const moth_chunk *c);
 moth_type moth_chunk_result(const moth_chunk *c, uint32_t idx);    /* VOID when it answers nothing */

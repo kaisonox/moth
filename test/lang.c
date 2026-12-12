@@ -2654,10 +2654,10 @@ static uint32_t atomics_in(const moth_prog *p)
     return n;
 }
 
-/* A state whose lanes two runs may hold at once adds to a percpu value by
-   an atomic, so threads that share a lane lose no add; one whose lanes are
-   each a run's alone adds plainly, and means the same on one thread. */
-static void test_lanes_shared(void)
+/* A percpu add is an atomic, so threads that share a lane lose no add; in a
+   state whose host owns its lanes it is plain, and means the same on one
+   thread. */
+static void test_lanes(void)
 {
     enum { THREADS = 4, RUNS = 20000 };
     const char *src =
@@ -2676,11 +2676,11 @@ static void test_lanes_shared(void)
     uint32_t i;
 
     CHECK(moth_state_new(&s, &pv, 1, 1, 1, 2, &A) != 0);       /* no such flag */
-    CHECK(moth_state_new(&s, &pv, 4, 4, NCPU, MOTH_LANES_SHARED, &A) == 0);
-    CHECK(moth_state_new(&plain, &pv, 4, 4, NCPU, 0, &A) == 0);
+    CHECK(moth_state_new(&s, &pv, 4, 4, NCPU, 0, &A) == 0);
+    CHECK(moth_state_new(&plain, &pv, 4, 4, NCPU, MOTH_LANES_OWNED, &A) == 0);
     if ((a = compile_in(s, 0, src, __LINE__)) == 0 || (b = compile_in(plain, 0, src, __LINE__)) == 0)
         return;
-    /* the four adds by an atomic each, where only the global's is otherwise */
+    /* the four adds by an atomic each, where the host owning its lanes leaves only the global's */
     CHECK_EQ(atomics_in(moth_chunk_prog(a, 1)), 4);
     CHECK_EQ(atomics_in(moth_chunk_prog(b, 1)), 1);
     CHECK_EQ(moth_chunk_run(a, &x, &u, &r), 0);
@@ -3163,7 +3163,7 @@ int main(void)
     test_spaces();
     test_slot_reuse();
     test_state_arrays();
-    test_lanes_shared();
+    test_lanes();
     test_refusals();
     test_limits();
     printf("lang: %d checks, %d failed\n", checks, fails);
