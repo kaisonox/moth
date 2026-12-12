@@ -3,7 +3,8 @@
    UBSan; what does not compile must say where. And a chunk means the same
    however its loops compile: unrolled, repeated by the VM, or as moth_compile
    chooses, down to the place of a fault; and whether its host tests a function's `when` before running it
-   or not. */
+   or not; and an index of its functions by their `when` finds what testing
+   each one does. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -46,6 +47,34 @@ static void fz_where(const moth_chunk *c, const moth_exec *x, int rc, const char
         abort();
 }
 
+/* The chunk's functions on one event, by their `when`: moth_hook finds on
+   each context just the ones moth_when_pass passes, in order (L16). */
+static void fz_hook(const moth_chunk *c)
+{
+    moth_hook_entry ent[64];
+    void *got[64], *want[64];
+    uint64_t ctx[8];
+    moth_hook *h;
+    uint32_t i, n = 0, nw, k, r;
+
+    for (i = 1; i < moth_chunk_nprogs(c) && n < 64; i++, n++) {
+        ent[n].t = moth_chunk_when(c, i, &ent[n].nt);
+        ent[n].user = &ent[n];
+    }
+    if (moth_hook_build(&h, ent, n, &A) != 0)
+        abort();
+    for (k = 0; k < 3; k++) {
+        for (r = 0; r < 8; r++)
+            ctx[r] = k == 2 ? 0 : r * 0x9e3779b97f4a7c15ull ^ (k + 1);
+        for (i = nw = 0; i < n; i++)
+            if (moth_when_pass(ent[i].t, ent[i].nt, ctx))
+                want[nw++] = ent[i].user;
+        if (moth_hook_match(h, ctx, got, 64) != nw || memcmp(got, want, nw * sizeof(got[0])) != 0)
+            abort();
+    }
+    moth_hook_free(h, &A);
+}
+
 /* What a chunk left: the top level's end, and every name's value once each
    function has run. */
 typedef struct fz_seen {
@@ -75,6 +104,7 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size, f
             abort();
         return -1;
     }
+    fz_hook(c);
     rc = moth_chunk_run(c, &x, 0, &r);
     if (x.steps > moth_chunk_prog(c, 0)->cost)
         abort();

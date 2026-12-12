@@ -139,7 +139,11 @@ A literal a host runs with a context may say which runs it is for: after
 its parameters and result, `when` and a test of its context. A run whose
 context fails the test answers 0 and changes nothing. The test is also data
 the host reads (§10): it can skip such a run without starting it, or find,
-among many functions on one event, the one a run is for. Whether it does is
+among many functions on one event, the ones a run is for: `moth_hook_build`
+indexes them by the field the most of them test with a clause of `==`, and
+`moth_hook_match` reads it once and tests only the functions its value
+lists and those with no such clause, in about the time of a few tests
+however many there are. Whether it does is
 the host's, and the function means the same either way (L14).
 
 | | |
@@ -574,6 +578,7 @@ advance that this table should exist.
 | L13 | A name means one thing in one place, however it is used, and a named function reads the same names wherever it is called | `test_names` and `test_named_scope` in `test/lang.c`: a name a `let` hides, read, written and swapped; one function called at top level and inside a host's function |
 | L14 | A function means the same whether its host tests its `when` before running it or not: a run the tests would skip answers 0 and changes nothing | `make fuzz-lang`, which runs each function a host keeps on each context both ways, through `moth_when_pass` and not, and compares its end and every name's value |
 | L15 | A slot goes to another name only once no name and no chunk holds it, and starts at 0: a chunk compiled after every chunk of a state is freed and every name forgotten means what it means in a state that is new | `make fuzz-lang`, which compiles each chunk twice in one space, forgets it, compiles it in another, and compares the top level's end and every name's value with the first; `test_slot_reuse` in `test/lang.c` |
+| L16 | An index of functions by their `when` finds on a context just the ones testing each `when` passes, in the order they were given | `make fuzz-lang`, which indexes every chunk's functions with `moth_hook` and compares what it finds on each context with `moth_when_pass` on each; `test_hook` in `test/lang.c` |
 
 ## 14. Open
 

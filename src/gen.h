@@ -211,6 +211,10 @@ typedef struct gen_comp {
    signed into *sg. The compiler reads a field by it, and moth_when_pass too. */
 uint32_t gen_field_width(uint8_t type, int *sg);
 
+/* What test `t` compares, read from `ctx`: moth_when_pass and moth_hook read
+   by it. */
+uint64_t chunk_when_value(const moth_test *t, const uint8_t *ctx);
+
 /* Fills progs[0] with the top level and the rest with its functions. On a
    failure the code buffers already made are the caller's to free. */
 int gen_chunk(gen_comp *g, const lang_node *chunk);

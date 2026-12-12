@@ -1429,6 +1429,108 @@ static void test_ctx_bytes(void)
 #undef L
 }
 
+/* A test of a u64 field of trec: off, cmp, k, and MOTH_OR when it is not
+   its clause's last. */
+static moth_test hook_t(uint16_t off, uint8_t cmp, uint64_t k)
+{
+    moth_test t;
+
+    memset(&t, 0, sizeof(t));
+    t.off = off;
+    t.type = (cmp & MOTH_SIGNED) ? MOTH_T_S64 : MOTH_T_U64;
+    t.cmp = cmp;
+    t.mask = ~0ULL;
+    t.k = k;
+    return t;
+}
+
+/* The functions on one event, indexed by a clause of == on one field: an
+   event finds just the entries moth_when_pass passes, in their order. */
+static void test_hook(void)
+{
+    enum { NE = 48 };
+    moth_test t[NE][3];
+    moth_hook_entry ent[NE];
+    void *got[NE], *want[NE];
+    moth_hook *h;
+    trec r;
+    uint32_t i, n, nw, x;
+    int s;
+
+    memset(&r, 0, sizeof(r));
+    for (i = 0; i < NE; i++) {
+        ent[i].t = t[i];
+        ent[i].user = &t[i];
+        switch (i % 6) {
+        case 0:                         /* e.x == i % 10 */
+            t[i][0] = hook_t(0, MOTH_EQ, i % 10);
+            ent[i].nt = 1;
+            break;
+        case 1:                         /* (e.x == a || e.x == b) && e.s < 0 */
+            t[i][0] = hook_t(0, MOTH_EQ | MOTH_OR, i % 7);
+            t[i][1] = hook_t(0, MOTH_EQ, (i + 3) % 11);
+            t[i][2] = hook_t(56, MOTH_LT | MOTH_SIGNED, 0);
+            ent[i].nt = 3;
+            break;
+        case 2:                         /* no when: every event */
+            ent[i].nt = 0;
+            ent[i].t = 0;
+            break;
+        case 3:                         /* e.s >= 0 && e.x == i % 4: the key's clause second */
+            t[i][0] = hook_t(56, MOTH_GE | MOTH_SIGNED, 0);
+            t[i][1] = hook_t(0, MOTH_EQ, i % 4);
+            ent[i].nt = 2;
+            break;
+        case 4:                         /* e.x != 5 || e.s == 1: no clause of == on the key */
+            t[i][0] = hook_t(0, MOTH_NE | MOTH_OR, 5);
+            t[i][1] = hook_t(56, MOTH_EQ | MOTH_SIGNED, 1);
+            ent[i].nt = 2;
+            break;
+        default:                        /* e.x == 2 || e.x == 2: one value twice */
+            t[i][0] = hook_t(0, MOTH_EQ | MOTH_OR, 2);
+            t[i][1] = hook_t(0, MOTH_EQ, 2);
+            ent[i].nt = 2;
+            break;
+        }
+    }
+    CHECK_EQ(moth_hook_build(&h, ent, NE, &A), 0);
+    if (h == 0)
+        return;
+    for (x = 0; x < 13; x++)
+        for (s = -1; s <= 1; s++) {
+            r.x = x;
+            r.s = s;
+            for (i = nw = 0; i < NE; i++)
+                if (moth_when_pass(ent[i].t, ent[i].nt, &r))
+                    want[nw++] = ent[i].user;
+            n = moth_hook_match(h, &r, got, NE);
+            CHECK_EQ(n, nw);
+            CHECK(n == nw && memcmp(got, want, n * sizeof(got[0])) == 0);
+            /* fewer places than entries that pass: the first, and the count */
+            memset(got, 0, sizeof(got));
+            CHECK_EQ(moth_hook_match(h, &r, got, 2), nw);
+            CHECK(memcmp(got, want, (nw < 2 ? nw : 2) * sizeof(got[0])) == 0);
+            CHECK(nw >= 2 || got[nw] == 0);
+        }
+    moth_hook_free(h, &A);
+
+    /* none, and none with a when: every entry on every event */
+    CHECK_EQ(moth_hook_build(&h, ent, 0, &A), 0);
+    if (h != 0) {
+        CHECK_EQ(moth_hook_match(h, &r, got, NE), 0);
+        moth_hook_free(h, &A);
+    }
+    CHECK_EQ(moth_hook_build(&h, ent + 2, 1, &A), 0);
+    if (h != 0) {
+        CHECK_EQ(moth_hook_match(h, &r, got, NE), 1);
+        moth_hook_free(h, &A);
+    }
+    /* tests it would have to read from nowhere */
+    ent[0].t = 0;
+    CHECK(moth_hook_build(&h, ent, 1, &A) != 0);
+    CHECK(h == 0);
+}
+
 /* The order operators bind in: C's, but for & ^ |, which bind tighter than
    the comparisons. C's reading of a mix puts a bool under & ^ |, which is
    refused, so no chunk that compiled means another thing. */
@@ -2829,6 +2931,7 @@ int main(void)
     test_ctx_widths();
     test_when();
     test_ctx_bytes();
+    test_hook();
     test_named_scope();
     test_names();
     test_state();

@@ -329,6 +329,98 @@ static void lang_case(const char *name, const char *what, const char *src)
     moth_state_free(s, &A);
 }
 
+/* ---- finding the functions an event is for ------------------------------- */
+
+/* The fastest round's ns to find, among n functions on one event each with
+   `when p.port == 1000 + i && p.proto == TCP`, the ones a packet is for: by
+   testing each with moth_when_pass, or through a moth_hook. */
+static double time_find(const moth_hook *h, const moth_hook_entry *e, uint32_t n,
+                        const struct packet *pk, uint32_t npk)
+{
+    double best = 0;
+    uint64_t reps = 1024, i, acc = 0;
+    void *out[4];
+    uint32_t j;
+    int round;
+
+    for (;;) {
+        double t0 = now_ns(), t;
+
+        for (i = 0; i < reps; i++) {
+            const struct packet *q = &pk[i % npk];
+
+            if (h != 0) {
+                acc += moth_hook_match(h, q, out, 4);
+            } else {
+                for (j = 0; j < n; j++)
+                    acc += (uint64_t)moth_when_pass(e[j].t, e[j].nt, q);
+            }
+        }
+        t = now_ns() - t0;
+        if (t >= MIN_NS / 8)
+            break;
+        reps *= 2;
+    }
+    for (round = 0; round < ROUNDS; round++) {
+        double t0 = now_ns(), t;
+
+        for (i = 0; i < reps; i++) {
+            const struct packet *q = &pk[i % npk];
+
+            if (h != 0) {
+                acc += moth_hook_match(h, q, out, 4);
+            } else {
+                for (j = 0; j < n; j++)
+                    acc += (uint64_t)moth_when_pass(e[j].t, e[j].nt, q);
+            }
+        }
+        t = (now_ns() - t0) / (double)reps;
+        if (round == 0 || t < best)
+            best = t;
+    }
+    sink = acc;
+    return best;
+}
+
+static void hook_cases(void)
+{
+    static moth_test t[1000][2];
+    static moth_hook_entry e[1000];
+    static const uint32_t sizes[] = { 1, 10, 100, 1000 };
+    struct packet pk[8];
+    moth_hook *h;
+    uint32_t i, k;
+
+    for (i = 0; i < 1000; i++) {
+        memset(t[i], 0, sizeof(t[i]));
+        t[i][0].off = 16;               /* p.port == 1000 + i */
+        t[i][0].type = MOTH_T_U64;
+        t[i][0].cmp = MOTH_EQ;
+        t[i][0].mask = ~0ULL;
+        t[i][0].k = 1000 + i;
+        t[i][1] = t[i][0];              /* p.proto == TCP */
+        t[i][1].off = 8;
+        t[i][1].k = 6;
+        e[i].t = t[i];
+        e[i].nt = 2;
+        e[i].user = &e[i];
+    }
+    memset(pk, 0, sizeof(pk));
+    for (i = 0; i < 8; i++) {
+        pk[i].port = 1000 + i * 131 % 1000;
+        pk[i].proto = i & 1 ? 17 : 6;
+    }
+    printf("\n%-10s %9s %9s   %s\n", "functions", "linear", "indexed",
+           "ns to find the ones a packet is for, each when p.port == K && p.proto == TCP");
+    for (k = 0; k < sizeof(sizes) / sizeof(sizes[0]); k++) {
+        if (moth_hook_build(&h, e, sizes[k], &A) != 0)
+            exit(1);
+        printf("%-10u %9.1f %9.1f\n", sizes[k], time_find(0, e, sizes[k], pk, 8),
+               time_find(h, e, sizes[k], pk, 8));
+        moth_hook_free(h, &A);
+    }
+}
+
 int main(void)
 {
     printf("%-10s %5s %6s %9s %8s\n", "case", "insns", "cost", "ns/run", "ns/step");
@@ -337,5 +429,6 @@ int main(void)
     lang_case("loop", "two unrolled loops, an array, a percpu add", loop_src);
     lang_case("unroll", "60 copies of s += i", unroll_src);
     lang_case("rolled", "s += i, 60 times of 300, the VM repeating it", rolled_src);
+    hook_cases();
     return 0;
 }

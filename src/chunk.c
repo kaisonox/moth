@@ -106,7 +106,7 @@ const moth_test *moth_chunk_when(const moth_chunk *c, uint32_t idx, uint32_t *n)
 /* What a test compares: the field as the body loads it, little-endian or
    big as it is stored, its sign extended; the conversion's low bits, extended
    as it says; and the mask. */
-static uint64_t chunk_when_value(const moth_test *t, const uint8_t *ctx)
+uint64_t chunk_when_value(const moth_test *t, const uint8_t *ctx)
 {
     int sg;
     uint32_t w = gen_field_width(t->type, &sg), i;

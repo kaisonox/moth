@@ -212,6 +212,32 @@ const moth_test *moth_chunk_when(const moth_chunk *c, uint32_t idx, uint32_t *n)
 /* 1 when the context passes the tests: every clause, and in a clause one test. */
 int moth_when_pass(const moth_test *t, uint32_t n, const void *ctx);
 
+/* The functions on one event, each with its `when`, indexed: an event finds
+   the ones its context passes without testing every one. One field, read
+   through a conversion and a mask, is the key: the one the most entries
+   have a clause of `==` on, a set of values each. An entry is found by its
+   values, and one with no such clause is tested on every event. Built once
+   and never changed, so a host that swaps in a new one for an event with
+   one atomic store of a pointer, and frees the old once no event is inside
+   it, takes no lock: building and freeing are the host's to serialize, and
+   any number of events may match against one at once. */
+typedef struct moth_hook_entry {
+    const moth_test *t;         /* its tests, as moth_chunk_when gives them; copied */
+    uint32_t nt;                /* 0: every context passes */
+    void *user;                 /* the host's: what to run, and what goes with it */
+} moth_hook_entry;
+
+typedef struct moth_hook moth_hook;
+
+int moth_hook_build(moth_hook **out, const moth_hook_entry *e, uint32_t n, const moth_alloc *a);
+
+/* The `user` of every entry whose tests `ctx` passes, in the order they were
+   given: the first `max` of them into `out`; how many pass, all of them. The
+   same entries moth_when_pass passes, one at a time. */
+uint32_t moth_hook_match(const moth_hook *h, const void *ctx, void **out, uint32_t max);
+
+void moth_hook_free(moth_hook *h, const moth_alloc *a);
+
 /* Once no run is inside any of its programs: what those runs stored is the
    host's to make seen by this thread first, as freeing code a CPU may be
    running already asks. It lets go of the state's slots its programs name,
