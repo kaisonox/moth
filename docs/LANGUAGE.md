@@ -228,7 +228,7 @@ concurrency model.
 | Written as | Lives | Written by | Costs a run | Cannot do |
 |---|---|---|---|---|
 | `let x` | its block: one run's stack | the code it is in | nothing | outlive its block; be written by a function that captured it |
-| `percpu x: u64` | one copy per CPU, in the state | a function, by `+=` and `-=` on the copy of the CPU it runs on | a load and a store, no atomic | be read in a function; be assigned |
+| `percpu x: u64` | one copy per lane, in the state | a function, by `+=` and `-=` on the copy of the lane it runs on | a load and a store, no atomic; one atomic in a state whose lanes are shared | be read in a function; be assigned |
 | `percpu h: u64[N]` | N slots per CPU, one after another | the same, `h[i] += e` | the index's test, a load and a store, no atomic | the same; be named but by an element |
 | `percpu m: map[k] u64 max N` | one table per CPU | the same, `m[k] += e` | a lookup, no atomic | the same |
 | `global x: u64` | one copy, in the state | top level; a function **only** by `+= -= \|= &= ^=`, `swap`, `cas`, and by `=` where it does not also read `x` | one atomic | read `x` and set it with `=` in one function: refused, with `+=`, `swap` and `cas` as the hint |
@@ -286,10 +286,34 @@ At top level the same holds against every function running meanwhile:
 store. A top level that sets a global functions add to is a reset, and the
 adds around it land on either side.
 
-**A percpu value is the host's promise kept.** Its copy is the running
-CPU's alone only while the run holds that CPU: a host runs a function that
-writes one with the CPU held, and names the CPU. A CPU past the copies the
-host asked for ends the run before its first instruction.
+**A percpu value is the host's promise kept.** It has a copy for each
+*lane*, an index the host names in `x->cpu` as it starts a run, and a lane
+past the copies the host asked for ends the run before its first
+instruction. By default a lane is one run's at a time, and an add is a
+plain load and store: two runs on one lane at once can lose an add, though
+never write outside the state. What has to be the run's alone is the lane,
+not the processor: a thread moved to another CPU mid-run writes its lane's
+copy from there, and loses nothing unless another run took the lane
+meanwhile.
+
+| The host | A lane that is one run's at a time |
+|---|---|
+| a kernel, hooks in one context | the CPU, with preemption off for the run |
+| a kernel, hooks in task context and under an interrupt | the CPU and the context's level, `cpu * 4 + level`, with four times the copies; or a count per CPU of runs inside, and a nested hook that finds one not run, and counted |
+| a process, its own workers | the worker's index, the copies as many as the workers |
+| a process, hooks on threads it does not own | none it can name: a thread may be preempted, moved and run another hook from a signal handler mid-run |
+
+A state made with `MOTH_LANES_SHARED` lets two runs hold one lane at once:
+every chunk compiled against it adds to a percpu value, an element of a
+percpu array too, by one atomic, so no add is lost however the host picks
+the lane — `sched_getcpu()`, `GetCurrentProcessorNumberEx()`, a hash of the
+thread, or a CPU under a hook that may nest. The lane then decides only how
+often two CPUs write one line. The atomic costs no more than the load, the
+add and the store it replaces, which are three instructions where it is one:
+`make bench`, `adds` and `shared`, four adds in about 87 ns plain and 70
+shared on one machine, on a line no other CPU writes. Everything else is as
+in any state: a percpu value is still only added to, in a function, and read
+summed at top level.
 
 **An array in the state is N names in one.** `global a: u64[N]` and
 `percpu h: u64[N]` take N slots one after another, `u64` or `s64` with 1 ≤ N
@@ -595,6 +619,7 @@ advance that this table should exist.
 | L14 | A function means the same whether its host tests its `when` before running it or not: a run the tests would skip answers 0 and changes nothing | `make fuzz-lang`, which runs each function a host keeps on each context both ways, through `moth_when_pass` and not, and compares its end and every name's value |
 | L15 | A slot goes to another name only once no name and no chunk holds it, and starts at 0: a chunk compiled after every chunk of a state is freed and every name forgotten means what it means in a state that is new | `make fuzz-lang`, which compiles each chunk twice in one space, forgets it, compiles it in another, and compares the top level's end and every name's value with the first; `test_slot_reuse` in `test/lang.c` |
 | L16 | An index of functions by their `when` finds on a context just the ones testing each `when` passes, in the order they were given | `make fuzz-lang`, which indexes every chunk's functions with `moth_hook` and compares what it finds on each context with `moth_when_pass` on each; `test_hook` in `test/lang.c` |
+| L17 | A chunk means the same in a state whose lanes are shared, on one thread, and on many it loses no percpu add | `make fuzz-lang`, which compiles each chunk a fourth way, in a state with `MOTH_LANES_SHARED`, and compares it with the others; `test_lanes_shared` in `test/lang.c`, where four threads add on one lane |
 
 ## 14. Open
 

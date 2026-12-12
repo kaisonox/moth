@@ -139,7 +139,8 @@ typedef enum moth_fault {
 typedef struct moth_exec {
     const moth_prog *prog;
     const void *ctx;
-    uint32_t cpu;               /* which per-CPU copy; the caller keeps it stable */
+    uint32_t cpu;               /* which lane's copy of a per-CPU map: one run's at a time,
+                                   unless the program adds to it by an atomic */
     void *user;                 /* the embedder's, for helpers */
     moth_fault fault;
     uint32_t fault_pc;

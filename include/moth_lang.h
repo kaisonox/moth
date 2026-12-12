@@ -114,17 +114,28 @@ typedef struct moth_lang_error {
 } moth_lang_error;
 
 /* The names chunks leave behind and the tables that hold their values: one
-   of 8-byte slots for globals, and one for each of `ncpu` CPUs for percpu
+   of 8-byte slots for globals, and one for each of `ncpu` lanes for percpu
    values, each its size fixed here. Nothing in them moves while the state
    lives. A slot is held by the name that has it and by each chunk whose
    programs name it; once nothing holds it, a compile that finds the table
    full gives it to a new name, at 0. Compiles, forgetting, and reading its
    names are the host's to serialize; moth_chunk_free is not, and may run
-   at the same time as any of them, in any thread. */
+   at the same time as any of them, in any thread.
+
+   A percpu value has a copy for each of `ncpu` lanes: an index the host
+   names in x->cpu. A lane is one run's at a time by default, as a CPU is
+   with preemption off and nothing nested on it, and a percpu add is then a
+   plain load and store. With MOTH_LANES_SHARED in `flags`, two runs may
+   hold one lane at once, a thread moved to another CPU or a hook nested in
+   another, and every chunk compiled against the state adds to a percpu
+   value by an atomic: the lane the host picks then decides only how often
+   two CPUs write one line, and no add is lost. */
 typedef struct moth_state moth_state;
 
+#define MOTH_LANES_SHARED   1u
+
 int moth_state_new(moth_state **out, const moth_provider *pv, uint32_t nglobals,
-                   uint32_t npercpu, uint32_t ncpu, const moth_alloc *a);
+                   uint32_t npercpu, uint32_t ncpu, uint32_t flags, const moth_alloc *a);
 
 /* After every chunk compiled against it is freed. */
 void moth_state_free(moth_state *s, const moth_alloc *a);
@@ -176,9 +187,9 @@ int moth_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *sr
 int moth_chunk_run(moth_chunk *c, moth_exec *x, void *user, uint64_t *answer);
 
 /* The programs: 0 is the top level, and each function a host function took
-   follows. A host runs one with moth_run, its context in x->ctx. One that
-   writes a percpu value is run with the CPU held, x->cpu naming it: the
-   copy is that run's alone, and its add is not atomic. */
+   follows. A host runs one with moth_run, its context in x->ctx and its
+   lane in x->cpu: a lane one run's at a time, unless the state was made
+   with MOTH_LANES_SHARED. */
 const moth_prog *moth_chunk_prog(const moth_chunk *c, uint32_t idx);
 uint32_t moth_chunk_nprogs(const moth_chunk *c);
 moth_type moth_chunk_result(const moth_chunk *c, uint32_t idx);    /* VOID when it answers nothing */

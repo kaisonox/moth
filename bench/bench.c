@@ -301,7 +301,16 @@ static const char rolled_src[] =
     "    return s\n"
     "})\n";
 
-static void lang_case(const char *name, const char *what, const char *src)
+static const char adds_src[] =
+    "percpu hits: u64[8]\n"
+    "net.on_packet(fn(p) {\n"
+    "    hits[p.proto & 7] += 1\n"
+    "    hits[(p.port >> 3) & 7] += p.len\n"
+    "    hits[p.port & 7] += 1\n"
+    "    hits[(p.len >> 4) & 7] -= 1\n"
+    "})\n";
+
+static void lang_case(const char *name, const char *what, const char *src, uint32_t flags)
 {
     static struct packet pk[4] = {
         { 100, 6, 80, { 1, 2, 3, 4, 5, 6 } },
@@ -316,7 +325,7 @@ static void lang_case(const char *name, const char *what, const char *src)
     moth_exec x;
     uint64_t r;
 
-    if (moth_state_new(&s, &net, 16, 16, 4, &A) != 0)
+    if (moth_state_new(&s, &net, 16, 16, 4, flags, &A) != 0)
         exit(1);
     if (moth_compile(&c, s, 0, src, strlen(src), 0, &A, &e) != 0) {
         printf("%s: %u:%u: %s\n", name, e.line, e.col, e.what);
@@ -425,10 +434,12 @@ int main(void)
 {
     printf("%-10s %5s %6s %9s %8s\n", "case", "insns", "cost", "ns/run", "ns/step");
     vm_cases();
-    lang_case("hook", "README's callback: two atomics, a helper", hook_src);
-    lang_case("loop", "two unrolled loops, an array, a percpu add", loop_src);
-    lang_case("unroll", "60 copies of s += i", unroll_src);
-    lang_case("rolled", "s += i, 60 times of 300, the VM repeating it", rolled_src);
+    lang_case("hook", "README's callback: two atomics, a helper", hook_src, 0);
+    lang_case("loop", "two unrolled loops, an array, a percpu add", loop_src, 0);
+    lang_case("unroll", "60 copies of s += i", unroll_src, 0);
+    lang_case("rolled", "s += i, 60 times of 300, the VM repeating it", rolled_src, 0);
+    lang_case("adds", "4 percpu adds, a lane a run's alone: plain", adds_src, 0);
+    lang_case("shared", "the same, lanes shared: 4 atomics", adds_src, MOTH_LANES_SHARED);
     hook_cases();
     return 0;
 }

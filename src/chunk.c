@@ -204,18 +204,20 @@ void moth_chunk_free(moth_chunk *c, const moth_alloc *a)
 /* ---- the state ------------------------------------------------------------ */
 
 int moth_state_new(moth_state **out, const moth_provider *pv, uint32_t nglobals,
-                   uint32_t npercpu, uint32_t ncpu, const moth_alloc *a)
+                   uint32_t npercpu, uint32_t ncpu, uint32_t flags, const moth_alloc *a)
 {
     moth_state *s;
     uint32_t i;
 
     *out = 0;
-    if (nglobals > LANG_MAX_SLOTS || npercpu > LANG_MAX_SLOTS || (npercpu != 0 && ncpu == 0))
+    if (nglobals > LANG_MAX_SLOTS || npercpu > LANG_MAX_SLOTS || (npercpu != 0 && ncpu == 0) ||
+        (flags & ~MOTH_LANES_SHARED) != 0)
         return -1;
     if ((s = a->alloc(a->ud, sizeof(*s))) == 0)
         return -1;
     __builtin_memset(s, 0, sizeof(*s));
     s->pv = pv;
+    s->flags = flags;
     s->cap[MOTH_K_GLOBAL] = nglobals;
     s->cap[MOTH_K_PERCPU] = npercpu;
     s->nhelpers = (uint32_t)CHUNK_NLANG + pv->nhelpers;

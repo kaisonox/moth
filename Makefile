@@ -19,7 +19,7 @@ HDRS      := include/moth.h include/moth_lang.h src/isa.h src/lang.h src/gen.h s
 WARN      := -Wall -Wextra -Werror -Wno-unused-parameter
 FUZZ_SECONDS ?= 60
 
-HOST_CFLAGS  := -std=gnu99 -O1 -g -Iinclude $(WARN) \
+HOST_CFLAGS  := -std=gnu99 -O1 -g -pthread -Iinclude $(WARN) \
                 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 
 # The flags a kernel module builds with: no FPSIMD, x18 kept for the shadow

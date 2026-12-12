@@ -140,9 +140,9 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size, f
     return 0;
 }
 
-/* ---- one chunk, its loops compiled three ways ----------------------------- */
+/* ---- one chunk, its loops compiled three ways, and its lanes shared ------- */
 
-#define FZ_WAYS     3
+#define FZ_WAYS     4
 #define FZ_RUNS     (1 + 2 * 8)     /* the top level, and up to 8 functions on 2 CPUs */
 #define FZ_NAMES    16
 
@@ -184,7 +184,7 @@ static fz_end fz_end_of(const moth_chunk *c, uint32_t idx, int rc, const moth_ex
 
 /* Compiles `src` in a state of its own, its loops weighed against `unroll`,
    and runs the top level and then each function as fz_one does. */
-static void fz_way_run(fz_way *w, const char *src, size_t size, uint32_t unroll)
+static void fz_way_run(fz_way *w, const char *src, size_t size, uint32_t unroll, uint32_t flags)
 {
     static const moth_lang_limits lim = { 16 << 10, 0, 0, 0 };
     uint64_t ctx[8], r;
@@ -195,7 +195,7 @@ static void fz_way_run(fz_way *w, const char *src, size_t size, uint32_t unroll)
     int rc;
 
     memset(w, 0, sizeof(*w));
-    if (moth_state_new(&w->s, &pv, 8, 4, 2, &A) != 0)
+    if (moth_state_new(&w->s, &pv, 8, 4, 2, flags, &A) != 0)
         abort();
     if (lang_compile(&c, w->s, 0, src, size, &lim, unroll, &A, &e) != 0) {
         w->refused = e.what;
@@ -262,15 +262,18 @@ static int fz_same_name(const moth_name *a, const moth_name *b)
    for a limit: a repeated loop costs more steps and an entry deeper, and an
    unrolled one more instructions. A loop that holds a function literal makes a program for
    each copy where it unrolls, so ways with other counts of programs number
-   the host's handles otherwise, and are not compared. */
+   the host's handles otherwise, and are not compared. The last way is the
+   first in a state whose lanes two runs may hold at once: its percpu adds
+   are atomics, and on one thread mean the same (L17). */
 static void fz_ways(const char *src, size_t size)
 {
-    static const uint32_t unroll[FZ_WAYS] = { GEN_UNROLL_NODES, 0, UINT32_MAX };
+    static const uint32_t unroll[FZ_WAYS] = { GEN_UNROLL_NODES, 0, UINT32_MAX, GEN_UNROLL_NODES };
+    static const uint32_t flags[FZ_WAYS] = { 0, 0, 0, MOTH_LANES_SHARED };
     fz_way w[FZ_WAYS];
     uint32_t i, j;
 
     for (i = 0; i < FZ_WAYS; i++)
-        fz_way_run(&w[i], src, size, unroll[i]);
+        fz_way_run(&w[i], src, size, unroll[i], flags[i]);
     for (i = 0; i < FZ_WAYS; i++)
         for (j = i + 1; j < FZ_WAYS; j++) {
             uint32_t k;
@@ -308,7 +311,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     moth_name nm;
     uint32_t i;
 
-    if (moth_state_new(&s, &pv, 8, 4, 2, &A) != 0)
+    if (moth_state_new(&s, &pv, 8, 4, 2, 0, &A) != 0)
         abort();
     /* a copy of its own size, so ASan sees a read past the text */
     src = malloc(size ? size : 1);

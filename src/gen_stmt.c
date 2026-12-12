@@ -47,8 +47,44 @@ static uint8_t gen_compound_code(int op)
            op == T_OREQ ? ISA_OR : op == T_ANDEQ ? ISA_AND : ISA_XOR;
 }
 
-/* `x += e` on a percpu value: this CPU's copy, which the host's held CPU makes
-   this run's alone, so the add is plain. */
+/* Whether `op=` on a name of the state is one atomic instruction: inside a
+   function, on a global, which every CPU writes, and on a percpu value of a
+   state whose lanes two runs may hold at once. Else it is a load, the
+   operation and a store. */
+static int gen_write_atomic(const gen_comp *g, const gen_code *c, const gen_sym *sym)
+{
+    return c->in_fn && (sym->kind == MOTH_K_GLOBAL || (g->s->flags & MOTH_LANES_SHARED) != 0);
+}
+
+/* The atomic of `op=` with the value in `vreg`: as no atomic subtracts, -=
+   negates the value and adds it. */
+static int gen_atomic_code(gen_comp *g, gen_code *c, int op, int vreg, uint8_t *aop)
+{
+    *aop = gen_compound_code(op);
+    if (*aop != ISA_SUB)
+        return 0;
+    *aop = ISA_ADD;
+    return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_NEG, vreg, 0, 0, 0));
+}
+
+/* `x op= v` on a name of the state by one atomic, v worked out. */
+__attribute__((noinline)) static int gen_atomic_store(gen_comp *g, gen_code *c, const lang_node *n,
+                                                      const gen_sym *sym, gen_val *v)
+{
+    uint8_t aop;
+    int r;
+
+    if (gen_inreg(g, c, v, n) != 0 || gen_atomic_code(g, c, n->op, v->reg, &aop) != 0 ||
+        (r = gen_reg(g, c, n)) < 0 || gen_map_addr(g, c, r, sym->kind, sym->idx * 8) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_STX | ISA_ATOMIC | ISA_DW, r, v->reg, 0, aop)) != 0)
+        return -1;
+    gen_reg_free(c, r);
+    gen_free(c, v);
+    return 0;
+}
+
+/* `x += e` on a percpu value: the copy of the run's lane, plainly where the
+   lane is the run's alone, else by an atomic. */
 __attribute__((noinline)) static int gen_assign_percpu(gen_comp *g, gen_code *c, const lang_node *n,
                                                        const gen_sym *sym)
 {
@@ -63,6 +99,8 @@ __attribute__((noinline)) static int gen_assign_percpu(gen_comp *g, gen_code *c,
         return -1;
     if (!gen_is_int(v.type))
         return gen_fail_plain(g, n, "a percpu value adds an integer");
+    if (gen_write_atomic(g, c, sym))
+        return gen_atomic_store(g, c, n, sym, &v);
     if ((ra = gen_reg(g, c, n)) < 0 || (rv = gen_reg(g, c, n)) < 0)
         return -1;
     if (gen_map_addr(g, c, ra, sym->kind, sym->idx * 8) != 0 ||
@@ -87,9 +125,9 @@ __attribute__((noinline)) static int gen_assign_percpu(gen_comp *g, gen_code *c,
 
 /* `a[i] = e` and `a[i] += e` and the rest on an array of the state, `sym`:
    the index first, then the value. A percpu element only adds, inside a
-   function, plainly, as a percpu value does. A global's inside a function
-   is written as a global is, by an atomic, or by = where the function does
-   not read the array; at top level, plainly. */
+   function, as a percpu value does. A global's inside a function is
+   written as a global is, by an atomic, or by = where the function does not
+   read the array; at top level, plainly. */
 __attribute__((noinline)) static int gen_assign_state(gen_comp *g, gen_code *c, const lang_node *n,
                                                       const gen_sym *sym)
 {
@@ -116,13 +154,9 @@ __attribute__((noinline)) static int gen_assign_state(gen_comp *g, gen_code *c, 
         return gen_fail_plain(g, n, "an array holds integers");
     if (gen_inreg(g, c, &v, n) != 0 || gen_state_addr(g, c, lv, sym, &iv, &r) != 0)
         return -1;
-    if (sym->kind == MOTH_K_GLOBAL && c->in_fn && compound) {
-        if (aop == ISA_SUB) {           /* no atomic subtracts: -= adds the value negated */
-            aop = ISA_ADD;
-            if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_NEG, v.reg, 0, 0, 0)) != 0)
-                return -1;
-        }
-        if (gen_emit(g, c, GEN_INSN(ISA_STX | ISA_ATOMIC | ISA_DW, r, v.reg, 0, aop)) != 0)
+    if (compound && gen_write_atomic(g, c, sym)) {
+        if (gen_atomic_code(g, c, n->op, v.reg, &aop) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_STX | ISA_ATOMIC | ISA_DW, r, v.reg, 0, aop)) != 0)
             return -1;
     } else {
         if (compound) {
@@ -186,9 +220,7 @@ __attribute__((noinline)) static int gen_assign_atomic(gen_comp *g, gen_code *c,
                                                        const gen_sym *sym, uint8_t type)
 {
     const lang_node *lv = n->a;
-    uint8_t aop;
     gen_val v;
-    int r;
 
     if (n->op == T_ASSIGN && gen_mentions(n->b, lv))
         return gen_fail(g, lv, "another CPU can write it between the read and the write: "
@@ -201,21 +233,7 @@ __attribute__((noinline)) static int gen_assign_atomic(gen_comp *g, gen_code *c,
         return gen_fail_plain(g, n, "a value of the wrong type");
     if (n->op == T_ASSIGN)
         return gen_store_global(g, c, sym, &v, n);
-    if (gen_inreg(g, c, &v, n) != 0)
-        return -1;
-    /* no atomic subtracts: -= adds the value negated */
-    aop = gen_compound_code(n->op);
-    if (aop == ISA_SUB) {
-        aop = ISA_ADD;
-        if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_NEG, v.reg, 0, 0, 0)) != 0)
-            return -1;
-    }
-    if ((r = gen_reg(g, c, n)) < 0 || gen_map_addr(g, c, r, sym->kind, sym->idx * 8) != 0 ||
-        gen_emit(g, c, GEN_INSN(ISA_STX | ISA_ATOMIC | ISA_DW, r, v.reg, 0, aop)) != 0)
-        return -1;
-    gen_reg_free(c, r);
-    gen_free(c, &v);
-    return 0;
+    return gen_atomic_store(g, c, n, sym, &v);
 }
 
 /* A `u8[N]` filled from a string, where it is declared or assigned: the
@@ -314,7 +332,7 @@ __attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const 
     if (l != 0 && gen_array_width(type) != 0)
         return gen_array_fill(g, c, l, n->b);
 
-    if (sym != 0 && c->in_fn)
+    if (sym != 0 && gen_write_atomic(g, c, sym))      /* a global, here */
         return gen_assign_atomic(g, c, n, sym, type);
 
     if (gen_expr(g, c, n->b, &v) != 0)

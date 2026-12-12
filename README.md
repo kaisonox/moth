@@ -58,7 +58,10 @@ Running the first chunk again replaces the callback and keeps `seen`,
 
 A *lane* is whatever index the host holds alone for the length of a run: a
 CPU in a kernel with preemption off, or a worker thread in a process. The
-language calls it `percpu`. `x->cpu` is the index.
+language calls it `percpu`. `x->cpu` is the index. A host that cannot hold
+one alone, hooks on threads it does not own or hooks that nest, makes its
+state with `MOTH_LANES_SHARED`, and a percpu add is then one atomic, which
+in the interpreter costs no more than the plain one (`LANGUAGE.md` §7).
 
 ## What it is for, and what it is not
 
@@ -160,7 +163,7 @@ moth_exec x;
 uint64_t r;
 uint32_t line, col;
 
-moth_state_new(&s, &net, 64, 64, ncpu, &alloc);         /* globals, percpu values, lanes */
+moth_state_new(&s, &net, 64, 64, ncpu, 0, &alloc);      /* globals, percpu values, lanes, flags */
 if (moth_compile(&c, s, 0, src, len, 0, &alloc, &err) != 0)
     printf("%u:%u: %s\n", err.line, err.col, err.what);  /* and nothing has run */
 moth_chunk_run(c, &x, host, &r);                        /* the top level, once */
@@ -203,7 +206,7 @@ which the program then completes.
 | supplies | `memset` and `memcpy` |
 | holds the CPU | for the whole of a run that reaches a per-CPU map. moth reads `cpu` once and does not check it again |
 | keeps the env | alive for as long as any program loaded against it |
-| keeps the state | `moth_state_new` fixes its globals, percpu values and CPUs. It outlives every chunk compiled against it. The host numbers its spaces and forgets one with `moth_state_forget`; compiles, forgetting, `moth_state_name` and `moth_state_elem` are the host's to serialize. A slot no name and no chunk holds goes to a new name once the table is full, so a host that loads and unloads units, each freeing its chunks and forgetting its space, does not run out. `moth_chunk_free` may run in any thread, at the same time as a compile, once no run is inside the chunk |
+| keeps the state | `moth_state_new` fixes its globals, percpu values and lanes, and whether two runs may hold one lane at once. It outlives every chunk compiled against it. The host numbers its spaces and forgets one with `moth_state_forget`; compiles, forgetting, `moth_state_name` and `moth_state_elem` are the host's to serialize. A slot no name and no chunk holds goes to a new name once the table is full, so a host that loads and unloads units, each freeing its chunks and forgetting its space, does not run out. `moth_chunk_free` may run in any thread, at the same time as a compile, once no run is inside the chunk |
 | bounds a helper | its `cost` is what the load counts it as; nothing measures it |
 | bounds the compiler | `moth_lang_limits`: the bytes of its tree, of stack below `moth_compile`, the instructions in one program, 4096 unless it allows up to 32768, and the steps of a program's longest run, 2²⁰ unless it says. Each nesting is also counted |
 
@@ -236,7 +239,7 @@ The language:
 | | |
 |---|---|
 | values | `s64` `u64` `bool` `handle`; `u8`…`s64()`; `let a: w[N]` of any width, indexed with `a[i]` and written with `a[i] = e` and `+=` and the rest |
-| storage | `let`; `global` with `=` and `+=` `-=` `\|=` `&=` `^=` (a function may not both read one and set it with `=`); `swap(g, v)` and `cas(g, old, new)`; `percpu` with `+=` `-=` in a function and read summed at top level; `global a: u64[N]` and `percpu h: u64[N]`, N slots read and written an element at a time as one name would be; a state cut into spaces, where a later chunk in one sees its names and a name declared again keeps its value, and a slot nothing holds any more, its names forgotten and its chunks freed, goes to a new name |
+| storage | `let`; `global` with `=` and `+=` `-=` `\|=` `&=` `^=` (a function may not both read one and set it with `=`); `swap(g, v)` and `cas(g, old, new)`; `percpu` with `+=` `-=` in a function and read summed at top level, by an atomic in a state made with `MOTH_LANES_SHARED`; `global a: u64[N]` and `percpu h: u64[N]`, N slots read and written an element at a time as one name would be; a state cut into spaces, where a later chunk in one sees its names and a name declared again keeps its value, and a slot nothing holds any more, its names forgotten and its chunks freed, goes to a new name |
 | control | `if`/`else`, arithmetic, comparison, `&&` `\|\|`; `for i in a..b max N` and `while e max N`, unrolled when small and repeated by the VM when not, with `break`, `continue` and an `else` the bound falls into; `return`; a chunk that is one expression |
 | functions | `fn` with a name at top level, its parameters and result typed, called at top level or inside a function the host runs, inlined when it is small and has no loop, otherwise compiled once for each program and called |
 | the host's | a call to a host function; `else` on one that can fail (a value, `return`, or a block that leaves, with `err`); a `u8[N]` filled with `let b: u8[N] = "…"` or `b = "…"`, passed to one, and tested with `b == "…"` and `starts(b, "…")`; a function literal passed to one, `fn(e) { … }`, and the fields of its parameter, of any width and sign, big-endian or not, one of `u8` that takes an index also compared whole with a string by `==` and `starts`; its `when`, tests of those fields against constants, nested with `&&` `||` `!`, that the host reads as clauses with `moth_chunk_when` and may make before the run with `moth_when_pass`, or index across every function on one event with `moth_hook`, which finds the ones a context passes in about 20 ns for 100 of them and 50 for 1000; after a run a fault the language names ended, the line and column of what made it, with `moth_chunk_where` |
