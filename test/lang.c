@@ -1082,6 +1082,18 @@ static int when_run(const char *src, const void *ctx, const char *name, uint64_t
         CHECK_EQ(wpass_, (want) != 0);                                  \
     } while (0)
 
+/* The same, for a when whose clauses do not all fit the host's 16 tests:
+   it answers `want`, and the host's test passes it when it does, and may
+   when it does not. `host` is what the host's test says, or -1 for either. */
+#define WHEN_SOME(src, ctx, want, host) do {                            \
+        uint64_t wans_;                                                 \
+        int wpass_;                                                     \
+        CHECK_EQ(when_run((src), (ctx), 0, &wans_, &wpass_, __LINE__), 0); \
+        CHECK_EQ(wans_, (want));                                        \
+        if ((want) != 0 || (host) >= 0)                                 \
+            CHECK_EQ(wpass_, (want) != 0 ? 1 : (host));                 \
+    } while (0)
+
 /* A literal's `when`: the program's first test, and the same test as data
    the host may run before it. A run that fails it answers 0 and changes
    nothing, so the two agree; what may be in it is what a host can test. */
@@ -1132,6 +1144,52 @@ static void test_when(void)
     WHEN(L("e.x == 1 || e.v(2) == 7"), &t, 1);
     WHEN(L("e.x == 1 || e.v(2) == 8"), &t, 0);
     WHEN(L("(e.x == 3 || e.x == 9) && (e.s == -5 || e.s == BIG)"), &t9, 1);
+
+    /* in any nesting: || around &&, and ! over a test or a group, which
+       turns each test it reaches to its opposite */
+    WHEN(L("e.x == 1 || e.x == 3 && e.s == -5"), &t, 1);
+    WHEN(L("e.x == 1 || e.x == 3 && e.s == 4"), &t, 0);
+    WHEN(L("e.x == 3 && e.s == 4 || e.v(2) == 7"), &t, 1);
+    WHEN(L("(e.x == 1 && e.s < 0) || (e.x == 3 && e.v(1) > 30)"), &t, 0);
+    WHEN(L("(e.x == 1 && e.s < 0) || (e.x == 3 && (e.v(1) > 30 || e.v(2) == 7))"), &t, 1);
+    WHEN(L("!(e.x == 1)"), &t, 1);
+    WHEN(L("!(e.x == 3)"), &t, 0);
+    WHEN(L("!(e.x == 1 || e.s < 0)"), &t, 0);
+    WHEN(L("!(e.x > 5 && e.s < 0)"), &t, 1);
+    WHEN(L("!!(e.s <= -5)"), &t, 1);
+    WHEN(L("!(e.x & 2 != 0) || !(s32(e.v(0)) >= -100)"), &t, 0);
+    WHEN(L("e.x == 3 || !(e.x == 3)"), &t, 1);  /* always: the host is given no test */
+    WHEN(L("e.x == 3 || !(e.x == 3)"), &t9, 1);
+
+    /* more clauses than 16 tests hold: the host is given the fewest tests
+       that fit, which every context that passes the when passes too */
+    {
+        static const char *dnf = L("(e.x == 1 && e.v(1) == 1 && e.v(2) == 1 && e.s == 1) || "
+                                   "(e.x == 2 && e.v(1) == 2 && e.v(2) == 2 && e.s == 2) || "
+                                   "(e.x == 3 && e.v(1) == 20 && e.v(2) == 7 && e.s == -5) || "
+                                   "(e.x == 4 && e.v(1) == 4 && e.v(2) == 4 && e.s == 4)");
+        trec t2 = t, t7 = t;
+
+        t2.v[2] = 8;
+        t7.x = 7;
+        WHEN_SOME(dnf, &t, 1, 1);
+        WHEN_SOME(dnf, &t2, 0, -1);
+        WHEN_SOME(dnf, &t7, 0, 0);              /* no e.x of the four */
+        c = compile(dnf, &e);
+        CHECK(c != 0);
+        if (c != 0) {
+            w = moth_chunk_when(c, 1, &n);
+            CHECK_EQ(n, 16);
+            if (w != 0 && n == 16) {            /* first, the clause of the four e.x */
+                for (v = 0; v < 4; v++) {
+                    CHECK_EQ(w[v].off, 0);
+                    CHECK_EQ(w[v].k, v + 1);
+                    CHECK_EQ(w[v].cmp, v < 3 ? MOTH_EQ | MOTH_OR : MOTH_EQ);
+                }
+            }
+            release(c);
+        }
+    }
 
     /* through a conversion, and masked */
     WHEN(L("s32(e.v(0)) == -100"), &t, 1);
@@ -1208,12 +1266,41 @@ static void test_when(void)
     }
     CHECK_EQ(moth_when_pass(0, 0, &t), 1);      /* no tests: every context passes */
 
+    /* the host's tests of a nesting: its clauses, a test under ! turned to
+       its opposite, none that another implies, and none that always holds */
+    c = compile(L("e.x == 1 || e.x == 3 && !(s32(e.s) < -3)"), &e);
+    CHECK(c != 0);
+    if (c != 0) {
+        w = moth_chunk_when(c, 1, &n);
+        CHECK_EQ(n, 4);
+        if (w != 0 && n == 4) {
+            CHECK_EQ(w[0].k, 1);
+            CHECK_EQ(w[0].cmp, MOTH_EQ | MOTH_OR);
+            CHECK_EQ(w[1].k, 3);
+            CHECK_EQ(w[1].cmp, MOTH_EQ);
+            CHECK_EQ(w[2].k, 1);
+            CHECK_EQ(w[2].cmp, MOTH_EQ | MOTH_OR);
+            CHECK_EQ(w[3].conv, MOTH_T_S32);
+            CHECK_EQ(w[3].cmp, MOTH_GE | MOTH_SIGNED);
+            CHECK_EQ(w[3].k, (uint64_t)-3);
+        }
+        release(c);
+    }
+    c = compile(L("e.x == 1 && (e.x == 1 || e.s == 2) && (e.s == 2 || !(e.s == 2))"), &e);
+    CHECK(c != 0);
+    if (c != 0) {
+        w = moth_chunk_when(c, 1, &n);
+        CHECK_EQ(n, 1);
+        if (w != 0 && n == 1)
+            CHECK_EQ(w[0].cmp, MOTH_EQ);
+        release(c);
+    }
+
     /* what a when may not be, and where it is said */
     REFUSE("fn wf(a: u64) when a > 1 { return 1 }", 1, 15, "a function with a name has no when");
     REFUSE("host.idle(fn() when 1 == 1 { })", 1, 21, "no context");
-    REFUSE(L("e.x == 1 || e.x == 2 && e.s == 3"), 1, 47, "(a || b) && c");
     REFUSE(L("e.x"), 1, 26, "compares a field of the context with a constant");
-    REFUSE(L("!(e.x == 1)"), 1, 26, "!=");
+    REFUSE(L("!(e.x == 1 || e.x)"), 1, 40, "compares a field of the context with a constant");
     REFUSE("global wg1: u64\n" L("e.x == wg1"), 2, 33, "a constant");
     REFUSE(L("e.x == host.add3(1, 2, 3)"), 1, 33, "a constant");
     REFUSE(L("e.x == e.s"), 1, 33, "a constant");

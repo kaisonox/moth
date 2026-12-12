@@ -179,7 +179,9 @@ moth_type moth_chunk_result(const moth_chunk *c, uint32_t idx);    /* VOID when 
 uint32_t moth_chunk_insns(const moth_chunk *c);         /* over every program */
 
 /* A literal's `when`, as tests on its context: clauses joined by &&, each
-   one test or tests joined by ||, in the order they are written. A test reads
+   one test or tests joined by ||, which every context that passes the `when`
+   passes; all of its clauses when they fit, so that a context passes them
+   exactly when it passes the `when`, in the order they are made. A test reads
    the field as the body would, keeps the low bits of its conversion and
    extends them as it says, ands `mask`, and compares with `k`. A run whose
    context fails them answers 0 and changes nothing, so a host may skip it

@@ -188,7 +188,10 @@ itself with `moth_when_pass` and not start the run at all, or index the
 callbacks of one event by a clause of `==`, such as a port or a process; the
 callback means the same either way. A test compares a field, through a
 conversion or a mask, with a constant: no call and no global, which is what
-lets a host make it in a few instructions of C.
+lets a host make it in a few instructions of C. Tests nest with `&&`, `||`
+and `!` as in an `if`; the compiler hands the host the clauses they make,
+all of them when they fit in 16 tests, and otherwise the fewest-test ones,
+which the program then completes.
 
 [`include/moth_lang.h`](include/moth_lang.h) is the whole API.
 
@@ -236,7 +239,7 @@ The language:
 | storage | `let`; `global` with `=` and `+=` `-=` `\|=` `&=` `^=` (a function may not both read one and set it with `=`); `swap(g, v)` and `cas(g, old, new)`; `percpu` with `+=` `-=` in a function and read summed at top level; a state cut into spaces, where a later chunk in one sees its names and a name declared again keeps its value, and a slot nothing holds any more, its names forgotten and its chunks freed, goes to a new name |
 | control | `if`/`else`, arithmetic, comparison, `&&` `\|\|`; `for i in a..b max N` and `while e max N`, unrolled when small and repeated by the VM when not, with `break`, `continue` and an `else` the bound falls into; `return`; a chunk that is one expression |
 | functions | `fn` with a name at top level, its parameters and result typed, called at top level or inside a function the host runs, inlined when it is small and has no loop, otherwise compiled once for each program and called |
-| the host's | a call to a host function; `else` on one that can fail (a value, `return`, or a block that leaves, with `err`); a `u8[N]` filled with `let b: u8[N] = "…"` or `b = "…"`, passed to one, and tested with `b == "…"` and `starts(b, "…")`; a function literal passed to one, `fn(e) { … }`, and the fields of its parameter, of any width and sign, big-endian or not; its `when`, tests of those fields against constants that the host reads with `moth_chunk_when` and may make before the run with `moth_when_pass`; after a run a fault the language names ended, the line and column of what made it, with `moth_chunk_where` |
+| the host's | a call to a host function; `else` on one that can fail (a value, `return`, or a block that leaves, with `err`); a `u8[N]` filled with `let b: u8[N] = "…"` or `b = "…"`, passed to one, and tested with `b == "…"` and `starts(b, "…")`; a function literal passed to one, `fn(e) { … }`, and the fields of its parameter, of any width and sign, big-endian or not; its `when`, tests of those fields against constants, nested with `&&` `||` `!`, that the host reads as clauses with `moth_chunk_when` and may make before the run with `moth_when_pass`; after a run a fault the language names ended, the line and column of what made it, with `moth_chunk_where` |
 | refuses | the rest of the language, at its line and column |
 
 Both:

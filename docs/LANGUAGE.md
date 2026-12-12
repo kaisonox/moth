@@ -145,11 +145,12 @@ the host's, and the function means the same either way (L14).
 | | |
 |---|---|
 | on what | a literal passed straight to a host function that gives it a context. On a literal it gives none, `when` is refused: there is nothing to test. A named function has none: what it answered when its test failed would be a 0 that a caller wanting a `bool` or a count cannot tell from an answer |
-| its shape | clauses joined by `&&`, each one test or tests joined by `\|\|`, as a host can index them: a clause of `==` on one field is a set of keys. `\|\|` binds looser than `&&`, so one inside a `&&` is in parentheses, `(a \|\| b) && c`; a `\|\|` around a `&&` is refused, with that as the fix. Parentheses are for grouping only: the test itself, like an `if`'s, takes none |
+| its shape | tests joined by `&&`, `\|\|` and `!`, in any nesting, as in an `if`. The program tests it whole. The host is given it as clauses joined by `&&`, each one test or tests joined by `\|\|`, as a host can index them: a clause of `==` on one field is a set of keys. The compiler makes them: `a \|\| b && c` is `(a \|\| b) && (a \|\| c)`, and `!` turns each test under it to its opposite, `!(a == 1 && b < 2)` is `a != 1 \|\| b >= 2`. A test written twice is one test; a clause that holds a test and its opposite is dropped, since it always holds, and so is one another clause implies |
+| what the host is given | every clause, when they fit in 16 tests, and the host's test then holds exactly when the `when` does. When they do not, as an `\|\|` of several `&&` can make many, as many of the clauses with the fewest tests as fit: a test every context that passes the `when` passes, so the host skips only runs the program would answer 0 for, and the program tests the rest. Parentheses are for grouping only: the test itself, like an `if`'s, takes none |
 | a test | a field of the context and a constant, compared by `==` `!=` `<` `<=` `>` `>=`, the field on either side. The field is `c.f`, or `c.f(K)` with a constant index; it may be read through one conversion, `s32(c.f)`, and masked, `c.f & K != 0` — `&` binds tighter than a comparison (§6). Signed or not as §8 says for the same comparison in a body |
 | a constant | an integer, a constant of the provider's, or an expression of them that folds. Not a global: the host may have read the test before a write the run would see. Not a `let`, whose value the compiler does not know — §14 |
 | not in it | a call. A host function's may fail and costs what the host declared: it is the work a run is for, and it belongs in the body. A named function's body is code the host cannot read. `starts` and `==` on a string wait for a context with a `u8[N]` field — §14 |
-| how many | at most 16 tests |
+| how many | at most 16 tests, counting a test written twice, or its opposite, once |
 | cost | the test is the program's first code, and counts toward its cost as any other does |
 
 ---

@@ -544,7 +544,7 @@ static int gen_when_side(gen_comp *g, gen_code *c, const lang_node *n, gen_wside
 
 /* One test, `n`, into *t: a side that reads a field compared with a constant,
    signed as the same comparison in a body is. */
-static int gen_when_test(gen_comp *g, gen_code *c, const lang_node *n, moth_test *t)
+__attribute__((noinline)) static int gen_when_test(gen_comp *g, gen_code *c, const lang_node *n, moth_test *t)
 {
     static const struct { int op; uint8_t cmp, flip; } ops[] = {
         { T_EQ, MOTH_EQ, MOTH_EQ }, { T_NE, MOTH_NE, MOTH_NE }, { T_LT, MOTH_LT, MOTH_GT },
@@ -555,8 +555,6 @@ static int gen_when_test(gen_comp *g, gen_code *c, const lang_node *n, moth_test
     gen_val k;
     int i, r, flip = 0;
 
-    if (n->kind == N_UNARY && n->op == T_BANG)
-        return gen_fail_plain(g, n, "a when is tests: write != or the opposite comparison, not !");
     for (i = 0; i < 6 && !(n->kind == N_BINARY && n->op == ops[i].op); i++)
         ;
     if (i == 6)
@@ -582,50 +580,170 @@ static int gen_when_test(gen_comp *g, gen_code *c, const lang_node *n, moth_test
     return 0;
 }
 
-/* Tests joined by ||: one clause, onto t from *nt. */
-static int gen_when_clause(gen_comp *g, gen_code *c, const lang_node *n, moth_test *t, uint32_t *nt)
+/* A when as clauses joined by &&, each tests joined by ||: a clause is a set
+   of the tests it was written with, bit i test i as written and bit 16 + i
+   its opposite. No clause holds both, which would always hold. */
+#define GEN_WHEN_CLAUSES 64
+#define GEN_WHEN_NOT(cl) ((cl) >> 16)
+typedef struct gen_cnf {
+    uint32_t n, cap;
+    uint32_t c[];               /* `cap` of them, from the arena */
+} gen_cnf;
+
+/* The opposite comparison: == and !=, < and >=, <= and >. */
+static uint8_t gen_when_flip(uint8_t cmp)
 {
-    if (lang_too_deep(g->floor))
-        return gen_fail_plain(g, n, "a when " LANG_TOO_DEEP);
-    if (n->kind == N_BINARY && n->op == T_OROR) {
-        if (gen_when_clause(g, c, n->a, t, nt) != 0)
-            return -1;
-        t[*nt - 1].cmp |= MOTH_OR;
-        return gen_when_clause(g, c, n->b, t, nt);
+    static const uint8_t opp[] = { MOTH_NE, MOTH_EQ, MOTH_GE, MOTH_GT, MOTH_LE, MOTH_LT };
+
+    return (uint8_t)((cmp & ~0x0f) | opp[cmp & 0x0f]);
+}
+
+/* 1 when `a` reads what `b` does and compares it by `cmp` with what `b` does. */
+static int gen_when_same(const moth_test *a, const moth_test *b, uint8_t cmp)
+{
+    return a->off == b->off && a->type == b->type && a->conv == b->conv &&
+           a->mask == b->mask && a->k == b->k && a->cmp == cmp;
+}
+
+/* Clause `cl` onto `f`, unless it always holds or `f` is full: either way
+   `f` is still implied by what it is the clauses of, so a host may test it. */
+static void gen_cnf_add(gen_cnf *f, uint32_t cl)
+{
+    if ((cl & GEN_WHEN_NOT(cl) & 0xffff) == 0 && f->n < f->cap)
+        f->c[f->n++] = cl;
+}
+
+/* `n`, or its opposite when `neg`, as clauses, each a test of t[] or its
+   opposite: a test is made the next of t[], from *nt. && of two is the
+   clauses of both; || is each clause of one or'd with each of the other's,
+   which holds when either does. 0 with e set if refused. */
+static gen_cnf *gen_when_cnf(gen_comp *g, gen_code *c, const lang_node *n, int neg,
+                             moth_test *t, uint32_t *nt)
+{
+    gen_cnf *f, *a, *b;
+    uint32_t i, j, cap;
+    int both;
+
+    if (lang_too_deep(g->floor)) {
+        gen_fail_plain(g, n, "a when " LANG_TOO_DEEP);
+        return 0;
     }
-    if (n->kind == N_BINARY && n->op == T_ANDAND)
-        return gen_fail_plain(g, n, "a when is clauses joined by &&, each a test or tests joined by ||: "
-                                    "write (a || b) && c");
-    if (*nt == GEN_WHEN_TESTS)
-        return gen_fail_start(g, n, "a when has at most 16 tests");
-    return gen_when_test(g, c, n, &t[(*nt)++]);
+    if (n->kind == N_UNARY && n->op == T_BANG)
+        return gen_when_cnf(g, c, n->a, !neg, t, nt);
+    if (n->kind == N_BINARY && (n->op == T_ANDAND || n->op == T_OROR)) {
+        if ((a = gen_when_cnf(g, c, n->a, neg, t, nt)) == 0 ||
+            (b = gen_when_cnf(g, c, n->b, neg, t, nt)) == 0)
+            return 0;
+        both = (n->op == T_ANDAND) != neg;      /* not (a || b) is not a and not b */
+        cap = both ? a->n + b->n : a->n * b->n;
+        cap = cap < GEN_WHEN_CLAUSES ? cap : GEN_WHEN_CLAUSES;
+        if ((f = gen_new(g, n, sizeof(*f) + cap * sizeof(f->c[0]))) == 0)
+            return 0;
+        f->cap = cap;
+        if (both) {
+            for (i = 0; i < a->n; i++)
+                gen_cnf_add(f, a->c[i]);
+            for (i = 0; i < b->n; i++)
+                gen_cnf_add(f, b->c[i]);
+        } else {
+            for (i = 0; i < a->n; i++)
+                for (j = 0; j < b->n; j++)
+                    gen_cnf_add(f, a->c[i] | b->c[j]);
+        }
+        return f;
+    }
+    if (*nt == GEN_WHEN_TESTS) {
+        gen_fail_start(g, n, "a when has at most 16 tests");
+        return 0;
+    }
+    if (gen_when_test(g, c, n, &t[*nt]) != 0)
+        return 0;
+    /* a test made before, or its opposite, is that one: so a clause that
+       holds a test and its opposite always holds, and one implies another */
+    for (i = 0; i < *nt; i++) {
+        if (gen_when_same(&t[i], &t[*nt], t[i].cmp))
+            break;
+        if (gen_when_same(&t[i], &t[*nt], gen_when_flip(t[i].cmp))) {
+            neg = !neg;
+            break;
+        }
+    }
+    if (i == *nt)
+        ++*nt;
+    if ((f = gen_new(g, n, sizeof(*f) + sizeof(f->c[0]))) == 0)
+        return 0;
+    f->n = f->cap = 1;
+    f->c[0] = 1u << (i + (neg ? 16 : 0));
+    return f;
 }
 
-/* Clauses joined by &&. */
-static int gen_when_and(gen_comp *g, gen_code *c, const lang_node *n, moth_test *t, uint32_t *nt)
+static uint32_t gen_popcount(uint32_t v)
 {
-    if (lang_too_deep(g->floor))
-        return gen_fail_plain(g, n, "a when " LANG_TOO_DEEP);
-    if (n->kind == N_BINARY && n->op == T_ANDAND)
-        return gen_when_and(g, c, n->a, t, nt) != 0 ? -1 : gen_when_and(g, c, n->b, t, nt);
-    return gen_when_clause(g, c, n, t, nt);
+    uint32_t n = 0;
+
+    for (; v != 0; v &= v - 1)
+        n++;
+    return n;
 }
 
-/* A literal's when, `n`: refused unless it is tests a host can make, kept as
-   those tests for the host, and compiled as the program's first code, as an
-   `if` compiles its test, answering 0 when the context fails it. */
+/* The clauses of `f` the host gets, onto `out`, in the order they were made:
+   none that another of them implies, and as many of the fewest tests as fit
+   in 16. Every clause the when implies, a host testing some of them skips
+   only a run the program would answer 0 for (L14); all of them, it skips
+   every one. How many tests. */
+static uint32_t gen_when_pick(const gen_cnf *f, const moth_test *t, moth_test *out)
+{
+    uint8_t keep[GEN_WHEN_CLAUSES];
+    uint32_t i, j, k, size, left = GEN_WHEN_TESTS, n = 0, cl;
+
+    for (i = 0; i < f->n; i++) {
+        keep[i] = 1;
+        for (j = 0; j < f->n && keep[i]; j++)   /* a clause another's tests are some of */
+            if (j != i && (f->c[j] & f->c[i]) == f->c[j] && (f->c[j] != f->c[i] || j < i))
+                keep[i] = 0;
+    }
+    for (size = 1; size <= GEN_WHEN_TESTS; size++)
+        for (i = 0; i < f->n; i++)
+            if (keep[i] == 1 && gen_popcount(f->c[i]) == size)
+                keep[i] = size <= left ? (left -= size, 2) : 0;
+    for (i = 0; i < f->n; i++) {
+        if (keep[i] != 2)
+            continue;
+        for (k = 0, cl = f->c[i]; k < GEN_WHEN_TESTS; k++) {
+            if (cl & (1u << k)) {
+                out[n] = t[k];
+                out[n++].cmp |= MOTH_OR;
+            }
+            if (GEN_WHEN_NOT(cl) & (1u << k)) {
+                out[n] = t[k];
+                out[n].cmp = gen_when_flip(out[n].cmp);
+                out[n++].cmp |= MOTH_OR;
+            }
+        }
+        out[n - 1].cmp &= (uint8_t)~MOTH_OR;
+    }
+    return n;
+}
+
+/* A literal's when, `n`: tests of the context joined by && || and !, in any
+   nesting. The program's first code tests it whole, as an `if` would,
+   answering 0 when the context fails it; and the host is given those of its
+   clauses that fit, which the context passes whenever it passes `n`. */
 __attribute__((noinline)) int gen_when(gen_comp *g, gen_code *c, const lang_node *n)
 {
     gen_label *pass;
-    moth_test *t;
+    gen_cnf *f;
+    moth_test *t, *out;
     uint32_t nt = 0;
 
     if (c->ctx == 0)
         return gen_fail_start(g, n, "this host function's function has no context: a when has nothing to test");
-    if ((t = gen_new(g, n, GEN_WHEN_TESTS * sizeof(*t))) == 0 || gen_when_and(g, c, n, t, &nt) != 0)
+    if ((t = gen_new(g, n, GEN_WHEN_TESTS * sizeof(*t))) == 0 ||
+        (out = gen_new(g, n, GEN_WHEN_TESTS * sizeof(*out))) == 0 ||
+        (f = gen_when_cnf(g, c, n, 0, t, &nt)) == 0)
         return -1;
-    c->when = t;
-    c->nwhen = (uint8_t)nt;
+    c->when = out;
+    c->nwhen = (uint8_t)gen_when_pick(f, t, out);
     if ((pass = gen_label_new(g)) == 0 || gen_branch(g, c, n, 1, pass) != 0 ||
         gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 0, 0, 0, 0)) != 0 ||
         gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, c->exit) != 0)
