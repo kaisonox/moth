@@ -80,6 +80,8 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
         return gen_fail(g, n, GEN_NO_CAPTURE);
     case GEN_NAME_SYM:
         sym = m.sym;
+        if (sym->count != 0)
+            return gen_fail(g, n, "an array of the state is read an element at a time: name[i]");
         if (sym->kind == MOTH_K_PERCPU) {
             gen_val slot;
 
@@ -230,12 +232,95 @@ __attribute__((noinline)) int gen_index_at(gen_comp *g, gen_code *c, const lang_
 }
 
 /* `a[i]`: the element, widened as its width is declared. */
+/* The array of the state `n`, a[i], indexes, when it is one: 0 if not. */
+__attribute__((noinline)) gen_sym *gen_state_array(gen_comp *g, gen_code *c, const lang_node *n)
+{
+    gen_meaning m;
+
+    if (n->a->kind != N_NAME || gen_name_of(g, c, n->a, &m) != GEN_NAME_SYM || m.sym->count == 0)
+        return 0;
+    return m.sym;
+}
+
+/* The index of `n`, an element of the array of the state `sym`, into *iv: a
+   constant, which a load proves, or a value in a register, tested against
+   the count as it runs. A constant one past the count is refused, unless
+   only this copy of an unrolled loop knows it, which ends the run where it
+   runs, as a[i] of a let does. */
+int gen_state_index(gen_comp *g, gen_code *c, const lang_node *n, const gen_sym *sym, gen_val *iv)
+{
+    if (gen_expr(g, c, n->b, iv) != 0)
+        return -1;
+    if (!gen_is_int(iv->type))
+        return gen_fail_plain(g, n->b, "an index is an integer");
+    if (iv->is_const) {
+        if ((uint64_t)iv->k < sym->count)
+            return 0;
+        if (!iv->copy)
+            return gen_fail_plain(g, n, "an index outside the array");
+        iv->k = 0;                      /* the element no run reaches: the first */
+        return gen_fault_now(g, c, MOTH_LANG_RANGE, n);
+    }
+    return gen_inreg(g, c, iv, n) != 0 ? -1 : gen_range_check(g, c, iv->reg, sym->count, n);
+}
+
+/* The address of element *iv of `sym`, this CPU's for a percpu one, into a
+   register of its own, *r; the index's register is given back. */
+int gen_state_addr(gen_comp *g, gen_code *c, const lang_node *n, const gen_sym *sym, gen_val *iv, int *r)
+{
+    if ((*r = gen_reg(g, c, n)) < 0)
+        return -1;
+    if (iv->is_const)
+        return gen_map_addr(g, c, *r, sym->kind, (sym->idx + (uint32_t)iv->k) * 8);
+    if (gen_map_addr(g, c, *r, sym->kind, sym->idx * 8) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_LSH, iv->reg, 0, 0, 3)) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_ADD, *r, iv->reg, 0, 0)) != 0)
+        return -1;
+    gen_free(c, iv);
+    return 0;
+}
+
+/* `a[i]` of an array of the state: a global's element, or at top level a
+   percpu one's, summed over every CPU. */
+__attribute__((noinline)) static int gen_state_read(gen_comp *g, gen_code *c, const lang_node *n,
+                                                    const gen_sym *sym, gen_val *v)
+{
+    gen_val iv;
+    int r;
+
+    if (sym->kind == MOTH_K_PERCPU && c->in_fn)
+        return gen_fail(g, n->a, "a percpu value is read summed at top level; "
+                                 "reading one in a function is not built");
+    if (sym->kind == MOTH_K_GLOBAL && gen_touch_global(g, c, sym, 0, n->a) != 0)
+        return -1;
+    if (gen_state_index(g, c, n, sym, &iv) != 0)
+        return -1;
+    if (sym->kind == MOTH_K_PERCPU) {   /* the slot, for the sum */
+        if (iv.is_const)
+            iv.k += sym->idx;
+        else if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_ADD, iv.reg, 0, 0, (int32_t)sym->idx)) != 0)
+            return -1;
+        iv.type = MOTH_T_U64;
+        return gen_call_helper(g, c, LANG_H_SUM, &iv, 1, sym->type, v, n, 0);
+    }
+    if (gen_state_addr(g, c, n, sym, &iv, &r) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, r, r, 0, 0)) != 0)
+        return -1;
+    v->is_const = 0;
+    v->reg = r;
+    v->type = sym->type;
+    return 0;
+}
+
 __attribute__((noinline)) static int gen_index(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 {
     const gen_local *l;
+    const gen_sym *sym;
     int reg, off, dst;
 
-    if (gen_index_at(g, c, n, &l, &reg, &off) != 0)
+    if ((sym = gen_state_array(g, c, n)) != 0)
+        return gen_state_read(g, c, n, sym, v);
+    if (g->e->what != 0 || gen_index_at(g, c, n, &l, &reg, &off) != 0)
         return -1;
     if (reg >= 0) {
         dst = reg;                      /* the address is done with: its register holds the value */

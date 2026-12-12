@@ -19,6 +19,7 @@ static int gen_mentions(const lang_node *n, const lang_node *name)
     case N_DOT:
         return gen_mentions(n->a, name);
     case N_BINARY:
+    case N_INDEX:
         return gen_mentions(n->a, name) || gen_mentions(n->b, name);
     default:
         return 0;
@@ -84,15 +85,74 @@ __attribute__((noinline)) static int gen_assign_percpu(gen_comp *g, gen_code *c,
     return 0;
 }
 
+/* `a[i] = e` and `a[i] += e` and the rest on an array of the state, `sym`:
+   the index first, then the value. A percpu element only adds, inside a
+   function, plainly, as a percpu value does. A global's inside a function
+   is written as a global is, by an atomic, or by = where the function does
+   not read the array; at top level, plainly. */
+__attribute__((noinline)) static int gen_assign_state(gen_comp *g, gen_code *c, const lang_node *n,
+                                                      const gen_sym *sym)
+{
+    const lang_node *lv = n->a;
+    int compound = n->op != T_ASSIGN, r, t;
+    uint8_t aop = compound ? gen_compound_code(n->op) : 0;     /* ISA_ADD is 0 */
+    gen_val iv, v;
+
+    if (sym->kind == MOTH_K_PERCPU) {
+        if (!c->in_fn)
+            return gen_fail(g, lv->a, "a percpu value is added to inside a function the host runs");
+        if (n->op != T_ADDEQ && n->op != T_SUBEQ)
+            return gen_fail(g, lv->a, "a percpu value only adds: += or -=");
+    } else if (c->in_fn && n->op == T_ASSIGN) {
+        if (gen_mentions(n->b, lv->a))
+            return gen_fail(g, lv->a, "another CPU can write it between the read and the write: "
+                                      "use += -= |= &= ^=");
+        if (gen_touch_global(g, c, sym, 1, lv->a) != 0)
+            return -1;
+    }
+    if (gen_state_index(g, c, lv, sym, &iv) != 0 || gen_expr(g, c, n->b, &v) != 0)
+        return -1;
+    if (!gen_is_int(v.type))
+        return gen_fail_plain(g, n, "an array holds integers");
+    if (gen_inreg(g, c, &v, n) != 0 || gen_state_addr(g, c, lv, sym, &iv, &r) != 0)
+        return -1;
+    if (sym->kind == MOTH_K_GLOBAL && c->in_fn && compound) {
+        if (aop == ISA_SUB) {           /* no atomic subtracts: -= adds the value negated */
+            aop = ISA_ADD;
+            if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_NEG, v.reg, 0, 0, 0)) != 0)
+                return -1;
+        }
+        if (gen_emit(g, c, GEN_INSN(ISA_STX | ISA_ATOMIC | ISA_DW, r, v.reg, 0, aop)) != 0)
+            return -1;
+    } else {
+        if (compound) {
+            if ((t = gen_reg(g, c, n)) < 0 ||
+                gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, t, r, 0, 0)) != 0 ||
+                gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | aop, t, v.reg, 0, 0)) != 0)
+                return -1;
+            gen_free(c, &v);
+            v.reg = t;
+        }
+        if (gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, r, v.reg, 0, 0)) != 0)
+            return -1;
+    }
+    gen_reg_free(c, r);
+    gen_free(c, &v);
+    return 0;
+}
+
 /* `a[i] = e`, and `a[i] += e` and the rest: the element's address is worked
    out once, so what the index does happens once. */
 __attribute__((noinline)) static int gen_assign_index(gen_comp *g, gen_code *c, const lang_node *n)
 {
     const gen_local *l;
+    const gen_sym *sym;
     gen_val v;
     int reg, off, base, t;
 
-    if (gen_index_at(g, c, n->a, &l, &reg, &off) != 0)
+    if ((sym = gen_state_array(g, c, n->a)) != 0)
+        return gen_assign_state(g, c, n, sym);
+    if (g->e->what != 0 || gen_index_at(g, c, n->a, &l, &reg, &off) != 0)
         return -1;
     base = reg < 0 ? GEN_FP : reg;
     if (gen_expr(g, c, n->b, &v) != 0)
@@ -244,6 +304,8 @@ __attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const 
         return gen_fail_plain(g, lv, "only a name is assigned to");
     if (gen_assign_target(g, c, lv, &l, &sym) != 0)
         return -1;
+    if (sym != 0 && sym->count != 0)
+        return gen_fail(g, lv, "an array of the state is written an element at a time: name[i] = e");
     if (sym != 0 && sym->kind == MOTH_K_PERCPU)
         return gen_assign_percpu(g, c, n, sym);
     type = l != 0 ? l->type : sym->type;
@@ -370,21 +432,28 @@ static int gen_name_check(gen_comp *g, const lang_node *n, uint8_t kind)
    the commit clears; else a refusal naming the name that does not fit. A
    slot found free stays free while this chunk compiles: only a compile, and
    a forget, which the host keeps apart from it, add to a count. */
-static int gen_state_slot(gen_comp *g, const lang_node *n, uint8_t kind, uint32_t *idx)
+static int gen_state_slot(gen_comp *g, const lang_node *n, uint8_t kind, uint32_t want, uint32_t *idx)
 {
     moth_state *s = g->s;
-    uint32_t fresh = s->used[kind] + g->nfresh[kind];
+    uint32_t fresh = s->used[kind] + g->nfresh[kind], at, i;
 
-    if (fresh < s->cap[kind]) {
-        g->nfresh[kind]++;
+    if (want <= s->cap[kind] - fresh && fresh <= s->cap[kind]) {
+        g->nfresh[kind] += want;
         *idx = fresh;
         return 0;
     }
-    for (; g->reuse[kind] < s->used[kind]; g->reuse[kind]++)
-        if (__atomic_load_n(&s->refs[gen_ref(s, kind, g->reuse[kind])], __ATOMIC_ACQUIRE) == 0) {
-            *idx = g->reuse[kind]++;
+    /* `want` slots one after another that nothing holds, past those this
+       chunk has taken or passed over */
+    for (at = g->reuse[kind]; want <= s->used[kind] - at && at <= s->used[kind]; at = i + 1) {
+        for (i = at; i < at + want; i++)
+            if (__atomic_load_n(&s->refs[gen_ref(s, kind, i)], __ATOMIC_ACQUIRE) != 0)
+                break;
+        if (i == at + want) {
+            *idx = at;
+            g->reuse[kind] = at + want;
             return 0;
         }
+    }
     return gen_fail(g, n, kind == MOTH_K_GLOBAL ? "the state holds no more globals"
                                                 : "the state holds no more percpu values");
 }
@@ -392,19 +461,20 @@ static int gen_state_slot(gen_comp *g, const lang_node *n, uint8_t kind, uint32_
 /* A name of the state the chunk declares first, of `kind` and `type`: a
    slot of its map, and counted among what the chunk adds. 0 if refused, or
    if looking the name up already was. */
-static gen_sym *gen_sym_new(gen_comp *g, const lang_node *n, uint8_t kind, uint8_t type)
+static gen_sym *gen_sym_new(gen_comp *g, const lang_node *n, uint8_t kind, uint8_t type, uint32_t count)
 {
     gen_sym *sym;
 
     if (g->e->what != 0 || (sym = gen_new(g, n, sizeof(*sym))) == 0 ||
-        gen_state_slot(g, n, kind, &sym->idx) != 0)
+        gen_state_slot(g, n, kind, count != 0 ? count : 1, &sym->idx) != 0)
         return 0;
     sym->name = n->name;
     sym->nlen = n->nlen;
     sym->kind = kind;
     sym->type = type;
+    sym->count = (uint16_t)count;
     sym->added = 1;
-    sym->seq = g->ndecl[kind]++;
+    sym->seq = (uint16_t)g->ndecl[kind]++;
     sym->next = g->syms;
     g->syms = sym;
     return sym;
@@ -414,7 +484,8 @@ __attribute__((noinline)) static int gen_global_decl(gen_comp *g, gen_code *c, c
 {
     gen_sym *sym;
     gen_val v;
-    uint8_t type = n->type;
+    uint32_t count = n->type == MOTH_T_U8_ARRAY ? (uint32_t)n->ival : 0;
+    uint8_t type = count != 0 ? (n->esign ? MOTH_T_S64 : MOTH_T_U64) : n->type;
 
     if (gen_name_check(g, n, MOTH_K_GLOBAL) != 0)
         return -1;
@@ -430,9 +501,10 @@ __attribute__((noinline)) static int gen_global_decl(gen_comp *g, gen_code *c, c
             type = v.type;
     }
     if ((sym = gen_sym_of(g, n->name, n->nlen, MOTH_K_GLOBAL)) != 0) {
-        if (sym->type != type && !(n->type == MOTH_T_VOID && gen_compatible(sym->type, type)))
+        if (sym->count != count ||
+            (sym->type != type && !(n->type == MOTH_T_VOID && gen_compatible(sym->type, type))))
             return gen_fail(g, n, "the state has this global with another type");
-    } else if ((sym = gen_sym_new(g, n, MOTH_K_GLOBAL, type)) == 0) {
+    } else if ((sym = gen_sym_new(g, n, MOTH_K_GLOBAL, type, count)) == 0) {
         return -1;
     }
     sym->declared = 1;
@@ -489,13 +561,15 @@ __attribute__((noinline)) static int gen_fn_decl(gen_comp *g, const lang_node *n
 __attribute__((noinline)) static int gen_percpu_decl(gen_comp *g, const lang_node *n)
 {
     gen_sym *sym;
+    uint32_t count = n->type == MOTH_T_U8_ARRAY ? (uint32_t)n->ival : 0;
+    uint8_t type = count != 0 ? (n->esign ? MOTH_T_S64 : MOTH_T_U64) : n->type;
 
     if (gen_name_check(g, n, MOTH_K_PERCPU) != 0)
         return -1;
     if ((sym = gen_sym_of(g, n->name, n->nlen, MOTH_K_PERCPU)) != 0) {
-        if (sym->type != n->type)
+        if (sym->type != type || sym->count != count)
             return gen_fail(g, n, "the state has this percpu value with another type");
-    } else if ((sym = gen_sym_new(g, n, MOTH_K_PERCPU, n->type)) == 0) {
+    } else if ((sym = gen_sym_new(g, n, MOTH_K_PERCPU, type, count)) == 0) {
         return -1;
     }
     sym->declared = 1;

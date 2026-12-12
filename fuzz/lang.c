@@ -13,15 +13,16 @@
 
 #include "host.h"
 
-/* Every name's value in `s`, as many as fit; how many. */
+/* Every name's value in `s`, each element of an array's, as many as fit;
+   how many. */
 static uint32_t fz_values(const moth_state *s, uint64_t *v, uint32_t max)
 {
-    moth_name nm;
-    uint32_t i;
+    uint32_t i, e, n = 0;
 
-    for (i = 0; i < max && moth_state_name(s, i, &nm) == 0; i++)
-        v[i] = nm.value;
-    return i;
+    for (i = 0; n < max && moth_state_elem(s, i, 0, &v[n]) == 0; i++)
+        for (n++, e = 1; n < max && moth_state_elem(s, i, e, &v[n]) == 0; e++)
+            n++;
+    return n;
 }
 
 /* The place of what ended run `x` of a program of `c`, made from `src`: a
@@ -161,6 +162,8 @@ typedef struct fz_way {
     uint32_t nprogs, nruns, nnames;
     fz_end runs[FZ_RUNS];
     moth_name names[FZ_NAMES];      /* `name` points into the state, kept until compared */
+    uint64_t vals[4 * FZ_NAMES];    /* every element of every name's array */
+    uint32_t nvals;
     moth_state *s;
 } fz_way;
 
@@ -215,6 +218,7 @@ static void fz_way_run(fz_way *w, const char *src, size_t size, uint32_t unroll)
         }
     while (w->nnames < FZ_NAMES && moth_state_name(w->s, w->nnames, &w->names[w->nnames]) == 0)
         w->nnames++;
+    w->nvals = fz_values(w->s, w->vals, 4 * FZ_NAMES);
     moth_chunk_free(c, &A);
 }
 
@@ -250,7 +254,7 @@ static int fz_same_end(const fz_end *a, const fz_end *b)
 static int fz_same_name(const moth_name *a, const moth_name *b)
 {
     return a->len == b->len && memcmp(a->name, b->name, a->len) == 0 && a->kind == b->kind &&
-           a->type == b->type && a->value == b->value;
+           a->type == b->type && a->count == b->count && a->value == b->value;
 }
 
 /* Every way that compiled ends each run as the others do and leaves the same
@@ -284,6 +288,8 @@ static void fz_ways(const char *src, size_t size)
             for (k = 0; k < w[i].nnames; k++)
                 if (!fz_same_name(&w[i].names[k], &w[j].names[k]))
                     abort();
+            if (w[i].nvals != w[j].nvals || memcmp(w[i].vals, w[j].vals, w[i].nvals * sizeof(w[i].vals[0])) != 0)
+                abort();
         }
     for (i = 0; i < FZ_WAYS; i++)
         moth_state_free(w[i].s, &A);

@@ -130,6 +130,9 @@ int gen_bool_value(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label *l);
 int gen_when(gen_comp *g, gen_code *c, const lang_node *n);
 const gen_local *gen_array_arg(gen_comp *g, gen_code *c, const lang_node *n, const char *what);
+gen_sym *gen_state_array(gen_comp *g, gen_code *c, const lang_node *n);
+int gen_state_index(gen_comp *g, gen_code *c, const lang_node *n, const gen_sym *sym, gen_val *iv);
+int gen_state_addr(gen_comp *g, gen_code *c, const lang_node *n, const gen_sym *sym, gen_val *iv, int *r);
 
 /* ---- gen_call.c --------------------------------------------------------- */
 

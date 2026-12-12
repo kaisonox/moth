@@ -144,12 +144,18 @@ typedef struct moth_name {
     uint32_t len;
     uint32_t space;
     moth_kind kind;
-    moth_type type;
-    uint64_t value;
+    moth_type type;             /* an array's element's */
+    uint32_t count;             /* 0, or an array's N */
+    uint64_t value;             /* an array's first element */
 } moth_name;
 
 /* 0 and the i-th name, in the order they entered the state, or -1 past the last. */
 int moth_state_name(const moth_state *s, uint32_t i, moth_name *out);
+
+/* 0 and element `elem` of the i-th name's array, summed over every CPU for a
+   percpu one; or -1 past its last name or element. Element 0 of a name that
+   is not an array is its value. */
+int moth_state_elem(const moth_state *s, uint32_t i, uint32_t elem, uint64_t *out);
 
 /* Forgets every name of `space`. A slot of one goes to another name once
    every chunk that named it is freed too: until then a program the host

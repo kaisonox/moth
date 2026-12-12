@@ -81,9 +81,8 @@ static int parse_is_width(const lang_token *t)
     return 0;
 }
 
-/* `w[N]`, the name of the width read: an array of N, N > 0, of at most 256
-   bytes. Only u8 is built. */
-/* `w[N]`: N elements of a width, at most 256 bytes of them. */
+/* `w[N]`: N elements of a width, at most 256 bytes of them in a let; in the
+   state, of 8 bytes each, a slot, and at most as many as a table holds. */
 __attribute__((noinline)) static int parse_array(lang_parser *ps, const lang_token *name, lang_node *n)
 {
     static const struct { const char *s; uint8_t elem, sg; } w[] = {
@@ -100,8 +99,17 @@ __attribute__((noinline)) static int parse_array(lang_parser *ps, const lang_tok
         }
     if (parse_next(ps) != 0)
         return -1;
-    if (PS_TOK(ps).t != T_INT || PS_TOK(ps).ival == 0 ||
-        PS_TOK(ps).ival * n->elem > LANG_MAX_BYTES) {
+    if (n->kind == N_GLOBAL || n->kind == N_PERCPU) {
+        if (n->elem != 8) {
+            lang_fail(ps->e, name->line, name->col, "an array in the state is of u64 or s64, a slot each", 0, 0);
+            return -1;
+        }
+        if (PS_TOK(ps).t != T_INT || PS_TOK(ps).ival == 0 || PS_TOK(ps).ival >= LANG_MAX_SLOTS) {
+            parse_fail(ps, "w[N], N from 1 to 65535");
+            return -1;
+        }
+    } else if (PS_TOK(ps).t != T_INT || PS_TOK(ps).ival == 0 ||
+               PS_TOK(ps).ival * n->elem > LANG_MAX_BYTES) {
         parse_fail(ps, "w[N], N at least 1 and no more than 256 bytes of them");
         return -1;
     }
@@ -544,8 +552,11 @@ __attribute__((noinline)) static lang_node *parse_decl(lang_parser *ps, lang_kin
         if (parse_next(ps) != 0 || parse_type(ps, n) != 0)
             return 0;
     }
-    if (n->type == MOTH_T_U8_ARRAY && kind != N_LET)
-        return parse_fail(ps, "an array lives in a let, on one run's stack");
+    if (n->type == MOTH_T_U8_ARRAY && kind != N_LET) {
+        if (PS_TOK(ps).t == T_ASSIGN)
+            return parse_fail(ps, "an array in the state starts at 0, every element");
+        return n;
+    }
     if (n->type == MOTH_T_U8_ARRAY && PS_TOK(ps).t != T_ASSIGN)
         return n;
     if (kind == N_PERCPU) {

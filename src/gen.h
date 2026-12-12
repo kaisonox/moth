@@ -39,8 +39,9 @@ typedef struct chunk_name {
     uint32_t nlen;
     uint32_t space;
     uint8_t kind;               /* moth_kind */
-    uint8_t type;
-    uint32_t slot;
+    uint8_t type;               /* an array's element's */
+    uint32_t slot;              /* an array's first */
+    uint32_t count;             /* 0, or an array's N, its slots one after another */
 } chunk_name;
 
 struct moth_state {
@@ -77,12 +78,13 @@ static inline uint32_t gen_ref(const moth_state *s, uint8_t kind, uint32_t idx)
 typedef struct gen_sym {
     const char *name;
     uint32_t nlen;
-    uint32_t idx;               /* its slot in its kind's table */
+    uint32_t idx;               /* its slot in its kind's table, an array's first */
     uint8_t kind;               /* moth_kind */
-    uint8_t type;
+    uint8_t type;               /* an array's element's */
     uint8_t declared;           /* by this chunk */
     uint8_t added;              /* and new to the state: its slot is this chunk's to commit */
-    uint32_t seq;               /* if added, among the names of its kind it adds, in the text */
+    uint16_t seq;               /* if added, among the names of its kind it adds, in the text */
+    uint16_t count;             /* 0, or an array's N: a table's slots, less one, at most */
     struct gen_sym *next;
 } gen_sym;
 

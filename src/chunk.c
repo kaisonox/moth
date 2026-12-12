@@ -307,6 +307,7 @@ static int chunk_commit(moth_state *s, const gen_comp *g, const moth_alloc *a)
         cn->kind = sym->kind;
         cn->type = sym->type;
         cn->slot = sym->idx;
+        cn->count = sym->count;
         if ((cn->name = a->alloc(a->ud, sym->nlen)) == 0)
             goto fail;
         __builtin_memcpy(cn->name, sym->name, sym->nlen);
@@ -314,9 +315,11 @@ static int chunk_commit(moth_state *s, const gen_comp *g, const moth_alloc *a)
     for (sym = g->syms; sym != 0; sym = sym->next) {
         if (!sym->added)
             continue;
-        if (sym->idx < s->used[sym->kind])
-            chunk_clear(s, sym->kind, sym->idx);
-        __atomic_fetch_add(&s->refs[gen_ref(s, sym->kind, sym->idx)], 1, __ATOMIC_RELAXED);
+        for (i = 0; i < (sym->count != 0 ? sym->count : 1); i++) {
+            if (sym->idx + i < s->used[sym->kind])
+                chunk_clear(s, sym->kind, sym->idx + i);
+            __atomic_fetch_add(&s->refs[gen_ref(s, sym->kind, sym->idx + i)], 1, __ATOMIC_RELAXED);
+        }
     }
     s->nnames += n;
     for (i = 0; i < GEN_NKINDS; i++)
@@ -378,16 +381,17 @@ static int chunk_build(moth_chunk *c, moth_state *s, gen_comp *g, const moth_all
     /* every name of the state it reaches holds its slot while the chunk lives */
     n = 0;
     for (sym = g->syms; sym != 0; sym = sym->next)
-        n++;
+        n += sym->count != 0 ? sym->count : 1;
     if (n != 0 && (c->slots = a->alloc(a->ud, n * sizeof(*c->slots))) == 0)
         return lang_fail(e, 0, 0, "no memory for the chunk's slots", 0, 0);
     if (chunk_commit(s, g, a) != 0)
         return lang_fail(e, 0, 0, "no memory for the chunk's names", 0, 0);
     c->refs = s->refs;
-    for (sym = g->syms; sym != 0; sym = sym->next) {
-        c->slots[c->nslots] = gen_ref(s, sym->kind, sym->idx);
-        __atomic_fetch_add(&c->refs[c->slots[c->nslots++]], 1, __ATOMIC_RELAXED);
-    }
+    for (sym = g->syms; sym != 0; sym = sym->next)
+        for (i = 0; i < (sym->count != 0 ? sym->count : 1); i++) {
+            c->slots[c->nslots] = gen_ref(s, sym->kind, sym->idx + i);
+            __atomic_fetch_add(&c->refs[c->slots[c->nslots++]], 1, __ATOMIC_RELAXED);
+        }
     return 0;
 }
 
@@ -501,40 +505,58 @@ uint32_t moth_chunk_insns(const moth_chunk *c)
     return n;
 }
 
+/* Slot `slot` of `kind`, summed over every CPU for a percpu one, each copy
+   read whole while functions may still be writing it. */
+static uint64_t chunk_slot_value(const moth_state *s, uint8_t kind, uint32_t slot)
+{
+    const moth_map *m = &s->maps[kind];
+    uint64_t v = 0;
+    uint32_t cpu;
+
+    for (cpu = 0; cpu < (kind == MOTH_K_PERCPU ? m->ncpu : 1); cpu++)
+        v += __atomic_load_n((const uint64_t *)moth_map_value(m, cpu, 0) + slot, __ATOMIC_RELAXED);
+    return v;
+}
+
 int moth_state_name(const moth_state *s, uint32_t i, moth_name *out)
 {
     const chunk_name *cn;
-    const moth_map *m;
-    uint64_t v = 0;
-    uint32_t cpu;
 
     if (i >= s->nnames)
         return -1;
     cn = &s->names[i];
-    m = &s->maps[cn->kind];
-    if (cn->kind == MOTH_K_PERCPU) {
-        for (cpu = 0; cpu < m->ncpu; cpu++)
-            v += __atomic_load_n((const uint64_t *)moth_map_value(m, cpu, 0) + cn->slot, __ATOMIC_RELAXED);
-    } else {
-        v = __atomic_load_n((const uint64_t *)moth_map_value(m, 0, 0) + cn->slot, __ATOMIC_RELAXED);
-    }
     out->name = cn->name;
     out->len = cn->nlen;
     out->space = cn->space;
     out->kind = (moth_kind)cn->kind;
     out->type = (moth_type)cn->type;
-    out->value = v;
+    out->count = cn->count;
+    out->value = chunk_slot_value(s, cn->kind, cn->slot);
+    return 0;
+}
+
+int moth_state_elem(const moth_state *s, uint32_t i, uint32_t elem, uint64_t *out)
+{
+    const chunk_name *cn;
+
+    if (i >= s->nnames)
+        return -1;
+    cn = &s->names[i];
+    if (elem >= (cn->count != 0 ? cn->count : 1))
+        return -1;
+    *out = chunk_slot_value(s, cn->kind, cn->slot + elem);
     return 0;
 }
 
 void moth_state_forget(moth_state *s, uint32_t space, const moth_alloc *a)
 {
-    uint32_t i, n = 0;
+    uint32_t i, j, n = 0;
 
     for (i = 0; i < s->nnames; i++) {
         if (s->names[i].space == space) {
-            __atomic_fetch_sub(&s->refs[gen_ref(s, s->names[i].kind, s->names[i].slot)], 1,
-                               __ATOMIC_RELEASE);
+            for (j = 0; j < (s->names[i].count != 0 ? s->names[i].count : 1); j++)
+                __atomic_fetch_sub(&s->refs[gen_ref(s, s->names[i].kind, s->names[i].slot + j)], 1,
+                                   __ATOMIC_RELEASE);
             a->free(a->ud, s->names[i].name);
             continue;
         }

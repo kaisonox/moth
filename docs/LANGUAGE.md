@@ -229,8 +229,10 @@ concurrency model.
 |---|---|---|---|---|
 | `let x` | its block: one run's stack | the code it is in | nothing | outlive its block; be written by a function that captured it |
 | `percpu x: u64` | one copy per CPU, in the state | a function, by `+=` and `-=` on the copy of the CPU it runs on | a load and a store, no atomic | be read in a function; be assigned |
+| `percpu h: u64[N]` | N slots per CPU, one after another | the same, `h[i] += e` | the index's test, a load and a store, no atomic | the same; be named but by an element |
 | `percpu m: map[k] u64 max N` | one table per CPU | the same, `m[k] += e` | a lookup, no atomic | the same |
 | `global x: u64` | one copy, in the state | top level; a function **only** by `+= -= \|= &= ^=`, `swap`, `cas`, and by `=` where it does not also read `x` | one atomic | read `x` and set it with `=` in one function: refused, with `+=`, `swap` and `cas` as the hint |
+| `global a: u64[N]` | N slots, one after another | each element as a global is: `a[i] += e`, and `a[i] = e` where the function does not read `a` | the index's test and one atomic | be named but by an element; be given to `swap` or `cas` |
 | `global m: map[k] v max N` | one table, in the state | any CPU, the value as a global is | a lookup that may insert | delete in a function |
 
 **A function that writes no global writes no line another CPU writes.** The
@@ -288,6 +290,20 @@ adds around it land on either side.
 CPU's alone only while the run holds that CPU: a host runs a function that
 writes one with the CPU held, and names the CPU. A CPU past the copies the
 host asked for ends the run before its first instruction.
+
+**An array in the state is N names in one.** `global a: u64[N]` and
+`percpu h: u64[N]` take N slots one after another, `u64` or `s64` with 1 ≤ N
+< 65536, every element 0 when the name enters the state; an initializer is
+refused, and so is a narrower width, which a slot of 8 bytes would hold
+whole anyway. Each element is written and read as the name would be if it
+were one value, so a histogram is `h[bucket] += 1` in a function and
+`for i in 0..N max N { t += h[i] }` at top level. An index is a constant,
+which a load proves and an out-of-range one is refused, or a value tested
+as it runs, which ends the run with `MOTH_LANG_RANGE` past the last
+element, as `a[i]` of a `let` does. Declared again, an array keeps its
+values only with the same element and N; any other is another type. The
+host reads element `e` of the i-th name with `moth_state_elem`, and
+`moth_state_name` gives N as `count` and element 0 as `value`.
 
 At top level, `x` reads a percpu value summed over every CPU: each copy
 read whole, one after another, while functions may still be adding. The sum
@@ -510,7 +526,7 @@ names, so nothing in the state moves once a program can reach it:
 | one state | the host makes it, and compiles every chunk against it. A name in it is visible to every later chunk of its space |
 | globals | one table of 8-byte slots, its size fixed when the state is made |
 | percpu values | one table of 8-byte slots for each CPU, sized the same way |
-| a full table | its slots are each given once, in order; past the last, a slot nothing holds goes to a new name, at 0 on every CPU. The chunk that declares one name more than that is refused, naming it |
+| a full table | its slots are each given once, in order; past the last, a slot nothing holds goes to a new name, at 0 on every CPU, and an array of N gets the first N one after another that nothing holds. The chunk that declares one name more than that is refused, naming it: an array is refused where the free slots are enough but not one after another |
 | what holds a slot | the name that has it, and each chunk whose programs name it, one each while the chunk lives. A program holds the slot's address, so a name forgotten while a chunk that named it is held keeps its slot for that chunk, which may still write it |
 | a chunk that compiles | its new names enter the state, each with a slot of its own, before its top level runs |
 | a chunk refused | no name of it enters the state, and it takes no slot |
@@ -586,7 +602,8 @@ advance that this table should exist.
 |---|---|
 | a `map` in the language, against a table its provider hands it | a chunk whose author must declare a keyed table the host did not think of. Until one, a provider's table costs the same call and leaves `DESIGN.md` §4 alone; see §12 |
 | per-thread storage | a host that names a thread, and a key it gives the language |
-| an array past 256 bytes, built from others, walked by `for x in`, or outside a `let` | a chunk that needs it, against the 512-byte stack. Every width is built, and indexing: a constant index is an offset and costs nothing, while one that is not costs 8 instructions — the test, the fault it jumps over, and working the address out — and 256 bytes is half of what one path of a program may hold |
+| an array past 256 bytes, built from others, walked by `for x in`, or narrower than `u64` in the state | a chunk that needs it, against the 512-byte stack. Every width is built in a `let`, and `u64` and `s64` in the state, and indexing: a constant index is an offset and costs nothing, while one that is not costs 8 instructions — the test, the fault it jumps over, and working the address out — and 256 bytes is half of what one path of a program may hold |
+| `log2(x)`, the bucket of a power-of-two histogram | a chunk on a hot path where the bucket's cost matters. Written in the language it is a binary search of six `if`s, about 67 instructions, where an instruction of the VM's would be one: `h[log2(ns)] += 1` works today with that function in place of the built-in |
 | whether `x / 0` is worth an instruction on every division | the count of divisions by something not a constant in real chunks |
 | a percpu value read in a function | a use that needs this CPU's partial sum, and not the total |
 | a section that changes several globals as one, `atomic { … }` | an invariant over two globals a chunk cannot keep with `cas`. It would be a try-lock, a few instructions long, with no call inside, and a CPU that does not get it counted |

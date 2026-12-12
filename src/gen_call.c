@@ -87,6 +87,10 @@ static const gen_sym *gen_atomic_target(gen_comp *g, gen_code *c, const lang_nod
     default:
         return gen_fail(g, arg, "the first argument is a global, by name"), (const gen_sym *)0;
     }
+    if (m.sym->count != 0) {
+        gen_fail(g, arg, "swap and cas take a global that is one value, not an array");
+        return 0;
+    }
     if ((sym = m.sym)->kind != MOTH_K_GLOBAL) {
         gen_fail(g, arg, sym->kind == MOTH_K_PERCPU ? "a percpu value only adds: += or -="
                                                     : "the first argument is a global, by name");

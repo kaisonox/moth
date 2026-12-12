@@ -206,6 +206,7 @@ gen_sym *gen_sym_find(gen_comp *g, const char *s, uint32_t n)
     v->name = cn->name;
     v->nlen = cn->nlen;
     v->idx = cn->slot;
+    v->count = cn->count;
     v->kind = cn->kind;
     v->type = cn->type;
     v->next = g->syms;

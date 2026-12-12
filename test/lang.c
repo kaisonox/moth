@@ -2483,6 +2483,138 @@ static void test_state(void)
     CHECK(moth_state_new(&s, &pv, 1, 1, 0, &A) != 0);   /* percpu values need a CPU */
 }
 
+/* Runs the top level of `src` against `s`, which ends with the fault the
+   language names `want`. */
+static void faults_in(moth_state *s, const char *src, moth_lang_fault want, int line)
+{
+    moth_chunk *c = compile_in(s, 0, src, line);
+    moth_exec x;
+    uint64_t r;
+
+    if (c == 0)
+        return;
+    checks++;
+    if (moth_chunk_run(c, &x, 0, &r) >= 0 || moth_lang_fault_of(&x) != want) {
+        fails++;
+        printf("%s:%d: the top level did not end with fault %d\n", __FILE__, line, (int)want);
+    }
+    moth_chunk_free(c, &A);
+}
+
+/* An array in the state: N slots one after another, of u64 or s64, written
+   an element at a time as its kind says, read at top level, a percpu one
+   summed over every CPU. */
+static void test_state_arrays(void)
+{
+    const char *hist =
+        "percpu lat: u64[8]\n"
+        "global seen: u64[4]\n"
+        "global hh = host.later(1, fn(e) { lat[e.x & 7] += 1; seen[e.x & 3] += e.x })\n";
+    moth_state *s;
+    moth_chunk *a;
+    moth_exec x;
+    moth_name nm;
+    tuser u = { 0 };
+    trec ctx;
+    uint64_t r, v;
+    uint32_t i;
+
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK(moth_state_new(&s, &pv, 16, 9, NCPU, &A) == 0);
+
+    /* a histogram: each CPU adds to its own copy, the top level reads the sum */
+    if ((a = compile_in(s, 0, hist, __LINE__)) == 0)
+        return;
+    CHECK_EQ(moth_chunk_run(a, &x, &u, &r), 0);
+    for (i = 0; i < 20; i++) {
+        ctx.x = i;
+        CHECK_EQ(run_fn(a, 1, &ctx, i % NCPU, &r), 0);
+    }
+    moth_chunk_free(a, &A);
+    CHECK_EQ(RUN_IN(s, "return lat[3]"), 3);            /* 3, 11, 19 */
+    CHECK_EQ(RUN_IN(s, "return lat[7]"), 2);
+    CHECK_EQ(RUN_IN(s, "let t = 0\nfor i in 0..8 max 8 { t += lat[i] }\nreturn t"), 20);
+    CHECK_EQ(RUN_IN(s, "let t = 0\nlet n = 8\nfor i in 0..n max 300 { t += lat[i] }\nreturn t"), 20);
+    CHECK_EQ(RUN_IN(s, "let k = 5\nreturn lat[k]"), 2);
+    CHECK_EQ(RUN_IN(s, "return seen[1]"), 1 + 5 + 9 + 13 + 17);
+    CHECK_EQ(state_names(s), 3);
+    /* the globals entered first, then the percpu value */
+    CHECK(moth_state_name(s, 2, &nm) == 0 && nm.kind == MOTH_K_PERCPU && nm.count == 8 &&
+          nm.type == MOTH_T_U64 && nm.value == 3);      /* 0, 8, 16 */
+    CHECK(moth_state_elem(s, 2, 3, &v) == 0 && v == 3);
+    CHECK(moth_state_elem(s, 2, 8, &v) != 0);
+    CHECK(moth_state_name(s, 0, &nm) == 0 && nm.kind == MOTH_K_GLOBAL && nm.count == 4);
+    CHECK(moth_state_elem(s, 0, 2, &v) == 0 && v == 2 + 6 + 10 + 14 + 18);
+    CHECK(moth_state_name(s, 1, &nm) == 0 && nm.count == 0);
+    CHECK(moth_state_elem(s, 1, 0, &v) == 0 && v == nm.value);  /* not an array: its value */
+    CHECK(moth_state_elem(s, 1, 1, &v) != 0);
+    CHECK(moth_state_elem(s, 3, 0, &v) != 0);
+
+    /* a global's elements at top level, plainly; s64 ones read signed */
+    CHECK_EQ(RUN_IN(s, "global sa: s64[3]\nsa[1] -= 7\nsa[2] = sa[1] * 2\nreturn sa[2]"), (uint64_t)-14);
+    CHECK_EQ(RUN_IN(s, "return sa[1] < 0"), 1);
+    CHECK_EQ(RUN_IN(s, "seen[0] |= 0x100\nseen[0] ^= 1\nreturn seen[0]"), (40 | 0x100) ^ 1);
+    /* declared again with its type and count: kept, values and all */
+    CHECK_EQ(RUN_IN(s, "global sa: s64[3]\nreturn sa[2]"), (uint64_t)-14);
+
+    /* inside a function, a global's element by an atomic, or by = where the
+       function does not read the array */
+    if ((a = compile_in(s, 0, "host.later(1, fn(e) { sa[0] = 5; seen[e.x & 3] -= 1 })", __LINE__)) != 0) {
+        CHECK_EQ(moth_chunk_run(a, &x, &u, &r), 0);
+        ctx.x = 1;
+        CHECK_EQ(run_fn(a, 1, &ctx, 0, &r), 0);
+        moth_chunk_free(a, &A);
+    }
+    CHECK_EQ(RUN_IN(s, "return sa[0] + seen[1]"), 5 + 45 - 1);
+
+    /* an index past the count: refused when it is a constant, a fault when
+       it is a value or only an unrolled copy knows it */
+    REFUSE_IN(s, "return lat[8]", 1, 11, "an index outside the array");
+    faults_in(s, "let k = 8\nreturn lat[k]", MOTH_LANG_RANGE, __LINE__);
+    faults_in(s, "let k = 0 - 1\nseen[k] = 1", MOTH_LANG_RANGE, __LINE__);
+    faults_in(s, "let t = 0\nfor i in 0..9 max 9 { t += seen[i] }\nreturn t", MOTH_LANG_RANGE, __LINE__);
+
+    /* what an array of the state is not */
+    REFUSE_IN(s, "return seen", 1, 8, "read an element at a time");
+    REFUSE_IN(s, "seen = 1", 1, 1, "written an element at a time");
+    REFUSE_IN(s, "lat[0] += 1", 1, 1, "inside a function the host runs");
+    REFUSE_IN(s, "host.later(1, fn(e) { lat[0] = 1 })", 1, 23, "only adds");
+    REFUSE_IN(s, "host.later(1, fn(e) { return lat[0] })", 1, 30, "read summed at top level");
+    REFUSE_IN(s, "host.later(1, fn(e) { seen[0] = seen[1] })", 1, 23, "use += -= |= &= ^=");
+    REFUSE_IN(s, "host.later(1, fn(e) { seen[0] = 1; return seen[1] })", 1, 43, "sets it with =");
+    REFUSE_IN(s, "host.later(1, fn(e) { swap(seen, 1) })", 1, 28, "not an array");
+    REFUSE_IN(s, "global seen: u64[5]", 1, 8, "another type");
+    REFUSE_IN(s, "global seen: u64", 1, 8, "another type");
+    REFUSE_IN(s, "global sa: u64[3]", 1, 8, "another type");
+    REFUSE_IN(s, "percpu lat: u64[8]\nglobal lat2: u8[2]", 2, 14, "u64 or s64");
+    REFUSE_IN(s, "global big: u64[9]", 1, 8, "no more globals");   /* 16, and 8 taken */
+    REFUSE_IN(s, "global z: u64[0]", 1, 15, "N from 1 to 65535");
+    REFUSE_IN(s, "global z: u64[2] = 1", 1, 18, "starts at 0");
+    moth_state_free(s, &A);
+
+    /* slots given again: an array takes a run of free ones, at 0, and none
+       when the free ones are not one after another */
+    CHECK(moth_state_new(&s, &pv, 4, 0, 1, &A) == 0);
+    CHECK_EQ(RUN_SP(s, 1, "global a3: u64[3]\na3[2] = 9\nreturn a3[2]"), 9);
+    CHECK_EQ(RUN_SP(s, 2, "global one: u64 = 1\nreturn one"), 1);
+    moth_state_forget(s, 1, &A);                        /* slots 0, 1, 2 free */
+    CHECK_EQ(RUN_SP(s, 3, "global b2: u64[2]\nglobal c1: u64\nreturn b2[0] + b2[1] + c1"), 0);
+    moth_state_forget(s, 3, &A);
+    moth_state_forget(s, 2, &A);                        /* all free again */
+    CHECK_EQ(RUN_SP(s, 4, "global x1: u64 = 1\nglobal gap: u64\nglobal x2: u64 = 2\nreturn x1"), 1);
+    moth_state_forget(s, 4, &A);
+    /* four names in slots 0 to 3; forgetting the second and the fourth
+       leaves two free, not one after another */
+    CHECK_EQ(RUN_SP(s, 5, "global k0: u64\nreturn k0"), 0);
+    CHECK_EQ(RUN_SP(s, 6, "global k1: u64\nreturn k1"), 0);
+    CHECK_EQ(RUN_SP(s, 7, "global k2: u64\nreturn k2"), 0);
+    CHECK_EQ(RUN_SP(s, 6, "global k3: u64\nreturn k3"), 0);
+    moth_state_forget(s, 6, &A);
+    REFUSE_SP(s, 8, "global two: u64[2]", 1, 8, "no more globals");
+    CHECK_EQ(RUN_SP(s, 8, "global l1: u64[1]\nglobal l3: u64\nreturn l1[0] + l3"), 0);
+    moth_state_free(s, &A);
+}
+
 /* A function belongs to its chunk: the state holds values, not code. */
 static void test_fn_per_chunk(void)
 {
@@ -2808,7 +2940,7 @@ static void test_u8_array(void)
     REFUSE("let b: u8[4] = \"ab\" == \"ab\"", 1, 16, "a string fills an array");
     REFUSE("let b: u8[4]\nlet p: u8[4]\nb = p", 3, 5, "a string fills an array");
     REFUSE("let b: u8[4]\nb += \"ab\"", 2, 1, "take an integer");
-    REFUSE("global g: u8[4] = \"ab\"", 1, 17, "an array lives in a let");
+    REFUSE("global g: u8[4] = \"ab\"", 1, 11, "an array in the state is of u64 or s64");
 
     /* a stack slot a call gave back is zeroed for an array declared on it */
     EVAL("let a = 1; let b = 2; let c = 3; let d = 4; let e = 5\n"
@@ -2832,7 +2964,7 @@ static void test_u8_array(void)
     release(c);
 
     REFUSE("let b: u8[8] = 1", 1, 16, "a string fills an array");
-    REFUSE("global b: u8[8]", 1, 16, "lives in a let");
+    REFUSE("global b: u8[8]", 1, 11, "an array in the state is of u64 or s64");
     REFUSE("let b: u8[0]", 1, 11, "no more than 256 bytes");
     REFUSE("let b: u8[257]", 1, 11, "no more than 256 bytes");
     REFUSE("let a: u8[256]\nlet b: u8[256]\nlet c = 1", 3, 5, "512-byte stack");
@@ -2939,6 +3071,7 @@ int main(void)
     test_dotted_name();
     test_spaces();
     test_slot_reuse();
+    test_state_arrays();
     test_refusals();
     test_limits();
     printf("lang: %d checks, %d failed\n", checks, fails);
