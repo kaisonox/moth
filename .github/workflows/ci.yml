@@ -38,6 +38,19 @@ jobs:
           echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
       - run: make cross
 
+  # What a Windows embedder links: the same three files built for the MSVC ABI,
+  # audited for a symbol beyond memset and memcpy, run by test/win.c, and
+  # linked into a DLL with no C runtime that is then loaded and called.
+  # clang-cl, because vm.c dispatches through a computed goto, takes a label's
+  # address and initialises a range of an array, none of which cl.exe compiles.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: vm, load and map for Windows
+        shell: pwsh
+        run: ./build-win.ps1 -Dll
+
   fuzz:
     runs-on: ubuntu-24.04
     strategy:

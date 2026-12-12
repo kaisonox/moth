@@ -272,3 +272,26 @@ make bench     # time per run and per step, -O2, no sanitizer; taskset picks the
 ```
 
 `make cross` fails if the object needs anything but `memset` and `memcpy`.
+
+On Windows, where an embedder is built by MSVC:
+
+```powershell
+./build-win.ps1        # vm, load and map for the MSVC ABI, then test/win.c
+./build-win.ps1 -Dll   # and a DLL with no C runtime, loaded and called
+```
+
+It builds the three files a host runs programs with — `vm.c`, `load.c` and
+`map.c` — audits the objects with `dumpbin` for a symbol beyond `memset` and
+`memcpy`, and runs `test/win.c` against them. `-Dll` links `test/win_embed.c`
+with `/NODEFAULTLIB /NOENTRY`, checks the DLL imports nothing at all, then
+loads it and calls its export: what an injected DLL or a driver does.
+
+It builds with **clang-cl, not cl.exe**, and that is not a preference. `vm.c`
+dispatches through a computed goto (`goto *ops[in->op]`), takes the address of
+a label (`&&bad`), initialises a range of an array (`[0 ... 255]`) and holds an
+empty `__asm__` that keeps the handlers' jumps apart; MSVC compiles none of the
+four. clang-cl compiles all of them and emits objects that link with MSVC's, so
+a host built by `cl.exe` links these in unchanged. `-Compiler cl` is there to
+see the refusal rather than take it on trust. Which compiler builds these three
+files is the whole of what Windows asks for: no `#ifdef _MSC_VER`, and no
+second dispatch loop to keep in step with the first.
