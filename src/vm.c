@@ -130,29 +130,66 @@ int moth_run(moth_exec *x, uint64_t *ret)
 #define IMM64   ((uint64_t)(int64_t)in->imm)
 #define OFF     ((uint64_t)(int64_t)in->off)
 
-/* D is dst, S the operand; for ALU both are 32 bits and dst is zero-extended. */
+/* Each opcode is a label, and each label ends by going to the next one's
+   through the table: one indirect jump per instruction, at the end of its
+   own handler, where a switch has one for them all. The empty asm, which
+   makes no instruction, keeps the compiler from merging handlers' jumps
+   back into one: merged, the jump after a helper call costs a fifth more. */
+#define DISPATCH() do { __asm__ volatile(""); in = &p->insns[pc]; steps++; goto *ops[in->op]; } while (0)
+#define ON()       do { pc++; DISPATCH(); } while (0)
+
+/* The ALU's operations, the jumps' conditions, and the widths of a memory
+   access, each listed once: for the table and for the handlers. D is dst
+   and S the operand; a signed condition reads them as ST. */
+#define VM_ALU(X)                                                               \
+    X(ISA_ADD, D += S)                                                          \
+    X(ISA_SUB, D -= S)                                                          \
+    X(ISA_MUL, D *= S)                                                          \
+    X(ISA_OR,  D |= S)                                                          \
+    X(ISA_AND, D &= S)                                                          \
+    X(ISA_XOR, D ^= S)
+#define VM_JMP(X)                                                               \
+    X(ISA_JEQ,  D == S)                                                         \
+    X(ISA_JGT,  D > S)                                                          \
+    X(ISA_JGE,  D >= S)                                                         \
+    X(ISA_JSET, (D & S) != 0)                                                   \
+    X(ISA_JNE,  D != S)                                                         \
+    X(ISA_JSGT, (ST)D > (ST)S)                                                  \
+    X(ISA_JSGE, (ST)D >= (ST)S)                                                 \
+    X(ISA_JLT,  D < S)                                                          \
+    X(ISA_JLE,  D <= S)                                                         \
+    X(ISA_JSLT, (ST)D < (ST)S)                                                  \
+    X(ISA_JSLE, (ST)D <= (ST)S)
+#define VM_SIZES(X) X(ISA_W) X(ISA_H) X(ISA_B) X(ISA_DW)
+
+/* for ALU both are 32 bits and dst is zero-extended */
 #define ALU64(code, expr)                                                       \
-    case ISA_ALU64 | ISA_K | code: { uint64_t D = DST, S = IMM64; expr; DST = D; } break; \
-    case ISA_ALU64 | ISA_X | code: { uint64_t D = DST, S = SRC;   expr; DST = D; } break;
+    a64k_##code: { uint64_t D = DST, S = IMM64; expr; DST = D; } ON();          \
+    a64x_##code: { uint64_t D = DST, S = SRC;   expr; DST = D; } ON();
 #define ALU32(code, expr)                                                       \
-    case ISA_ALU | ISA_K | code: { uint32_t D = (uint32_t)DST, S = (uint32_t)in->imm; expr; DST = D; } break; \
-    case ISA_ALU | ISA_X | code: { uint32_t D = (uint32_t)DST, S = (uint32_t)SRC;     expr; DST = D; } break;
+    a32k_##code: { uint32_t D = (uint32_t)DST, S = (uint32_t)in->imm; expr; DST = D; } ON(); \
+    a32x_##code: { uint32_t D = (uint32_t)DST, S = (uint32_t)SRC;     expr; DST = D; } ON();
 #define JMP64(code, cond)                                                       \
-    case ISA_JMP | ISA_K | code: { uint64_t D = DST, S = IMM64; if (cond) pc += in->off; } break; \
-    case ISA_JMP | ISA_X | code: { uint64_t D = DST, S = SRC;   if (cond) pc += in->off; } break;
+    j64k_##code: { typedef int64_t ST; (void)sizeof(ST); uint64_t D = DST, S = IMM64; if (cond) pc += in->off; } ON(); \
+    j64x_##code: { typedef int64_t ST; (void)sizeof(ST); uint64_t D = DST, S = SRC;   if (cond) pc += in->off; } ON();
 #define JMP32(code, cond)                                                       \
-    case ISA_JMP32 | ISA_K | code: { uint32_t D = (uint32_t)DST, S = (uint32_t)in->imm; if (cond) pc += in->off; } break; \
-    case ISA_JMP32 | ISA_X | code: { uint32_t D = (uint32_t)DST, S = (uint32_t)SRC;     if (cond) pc += in->off; } break;
+    j32k_##code: { typedef int32_t ST; (void)sizeof(ST); uint32_t D = (uint32_t)DST, S = (uint32_t)in->imm; if (cond) pc += in->off; } ON(); \
+    j32x_##code: { typedef int32_t ST; (void)sizeof(ST); uint32_t D = (uint32_t)DST, S = (uint32_t)SRC;     if (cond) pc += in->off; } ON();
 #define LOAD(size, T, CAST)                                                     \
-    case ISA_LDX | ISA_MEM | size: {                                            \
+    ldx_##size: {                                                               \
         uint64_t a = SRC + OFF; T v;                                            \
         if ((m = vm_at(x, stack, a, sizeof(T), 0)) == 0) VM_FAULT(MOTH_FAULT_ADDR, a); \
-        __builtin_memcpy(&v, m, sizeof(v)); DST = CAST v; } break;
+        __builtin_memcpy(&v, m, sizeof(v)); DST = CAST v; } ON();
+#define LOADSX(size, T)                                                         \
+    ldsx_##size: {                                                              \
+        uint64_t a = SRC + OFF; T v;                                            \
+        if ((m = vm_at(x, stack, a, sizeof(T), 0)) == 0) VM_FAULT(MOTH_FAULT_ADDR, a); \
+        __builtin_memcpy(&v, m, sizeof(v)); DST = (uint64_t)(int64_t)v; } ON();
 #define STORE(cls, size, T, VAL)                                                \
-    case cls | ISA_MEM | size: {                                                \
+    st_##cls##_##size: {                                                        \
         uint64_t a = DST + OFF; T v = (T)(VAL);                                 \
         if ((m = vm_at(x, stack, a, sizeof(T), 1)) == 0) VM_FAULT(MOTH_FAULT_ADDR, a); \
-        __builtin_memcpy(m, &v, sizeof(v)); } break;
+        __builtin_memcpy(m, &v, sizeof(v)); } ON();
 /* An atomic at `a`, which `m` points at and is in bounds. */
 #define ATOMIC_AT(T)                                                            \
         T *q, old = 0, s = (T)SRC;                                              \
@@ -173,264 +210,259 @@ int moth_run(moth_exec *x, uint64_t *ret)
         if ((in->imm & ISA_FETCH) && in->imm != ISA_CMPXCHG)                    \
             SRC = old;
 #define ATOMIC(size, T)                                                         \
-    case ISA_STX | ISA_ATOMIC | size: {                                         \
+    at_##size: {                                                                \
         uint64_t a = DST + OFF;                                                 \
         if ((m = vm_at(x, stack, a, sizeof(T), 1)) == 0) VM_FAULT(MOTH_FAULT_ADDR, a); \
         { ATOMIC_AT(T) }                                                        \
-    } break;
+    } ON();
 
 /* The same, where the load proved the access lands inside the stack or a
    map: no region is looked for. */
 #define PLOAD(mode, size, T, CAST)                                              \
-    case ISA_LDX | mode | size: {                                               \
+    pld_##mode##_##size: {                                                      \
         T v; __builtin_memcpy(&v, (const void *)(uintptr_t)(SRC + OFF), sizeof(v)); \
-        DST = CAST v; } break;
+        DST = CAST v; } ON();
 #define PSTORE(cls, size, T, VAL)                                               \
-    case cls | ISA_PROVEN | size: {                                             \
-        T v = (T)(VAL); __builtin_memcpy((void *)(uintptr_t)(DST + OFF), &v, sizeof(v)); } break;
+    pst_##cls##_##size: {                                                       \
+        T v = (T)(VAL); __builtin_memcpy((void *)(uintptr_t)(DST + OFF), &v, sizeof(v)); } ON();
 #define PATOMIC(size, T)                                                        \
-    case ISA_STX | ISA_PROVEN_X | size: {                                       \
+    pat_##size: {                                                               \
         uint64_t a = DST + OFF;                                                 \
         m = (void *)(uintptr_t)a;                                               \
         { ATOMIC_AT(T) }                                                        \
-    } break;
+    } ON();
 
-    for (;;) {
-        in = &p->insns[pc];
-        steps++;
-        switch (in->op) {
-        ALU64(ISA_ADD, D += S)
-        ALU64(ISA_SUB, D -= S)
-        ALU64(ISA_MUL, D *= S)
-        ALU64(ISA_DIV, D = in->off ? vm_sdiv64((int64_t)D, (int64_t)S) : (S ? D / S : 0))
-        ALU64(ISA_OR,  D |= S)
-        ALU64(ISA_AND, D &= S)
-        ALU64(ISA_LSH, D <<= (S & 63))
-        ALU64(ISA_RSH, D >>= (S & 63))
-        ALU64(ISA_MOD, D = in->off ? vm_smod64((int64_t)D, (int64_t)S) : (S ? D % S : D))
-        ALU64(ISA_XOR, D ^= S)
-        ALU64(ISA_ARSH, D = (uint64_t)((int64_t)D >> (S & 63)))
-        case ISA_ALU64 | ISA_K | ISA_MOV:
-            DST = IMM64;
-            break;
-        case ISA_ALU64 | ISA_X | ISA_MOV:
-            switch (in->off) {
-            case 0:  DST = SRC; break;
-            case 8:  DST = (uint64_t)(int64_t)(int8_t)SRC; break;
-            case 16: DST = (uint64_t)(int64_t)(int16_t)SRC; break;
-            default: DST = (uint64_t)(int64_t)(int32_t)SRC; break;
-            }
-            break;
-        case ISA_ALU64 | ISA_K | ISA_NEG:
-            DST = -DST;
-            break;
-        case ISA_ALU64 | ISA_K | ISA_END:
-            switch (in->imm) {
-            case 16: DST = __builtin_bswap16((uint16_t)DST); break;
-            case 32: DST = __builtin_bswap32((uint32_t)DST); break;
-            default: DST = __builtin_bswap64(DST); break;
-            }
-            break;
+/* The table: an opcode the load accepted goes to its handler, and any other
+   to `bad`, which a program from moth_load never reaches. */
+#define T_ALU(code, expr)                                                       \
+    [ISA_ALU64 | ISA_K | code] = &&a64k_##code, [ISA_ALU64 | ISA_X | code] = &&a64x_##code, \
+    [ISA_ALU | ISA_K | code] = &&a32k_##code,   [ISA_ALU | ISA_X | code] = &&a32x_##code,
+#define T_JMP(code, cond)                                                       \
+    [ISA_JMP | ISA_K | code] = &&j64k_##code,   [ISA_JMP | ISA_X | code] = &&j64x_##code, \
+    [ISA_JMP32 | ISA_K | code] = &&j32k_##code, [ISA_JMP32 | ISA_X | code] = &&j32x_##code,
+#define T_MEM(size)                                                             \
+    [ISA_LDX | ISA_MEM | size] = &&ldx_##size,                                  \
+    [ISA_ST | ISA_MEM | size] = &&st_ISA_ST_##size,                             \
+    [ISA_STX | ISA_MEM | size] = &&st_ISA_STX_##size,                           \
+    [ISA_LDX | ISA_PROVEN | size] = &&pld_ISA_PROVEN_##size,                    \
+    [ISA_ST | ISA_PROVEN | size] = &&pst_ISA_ST_##size,                         \
+    [ISA_STX | ISA_PROVEN | size] = &&pst_ISA_STX_##size,
+#define T_MEMSX(size)                                                           \
+    [ISA_LDX | ISA_MEMSX | size] = &&ldsx_##size,                               \
+    [ISA_LDX | ISA_PROVEN_X | size] = &&pld_ISA_PROVEN_X_##size,
+#define T_ATOMIC(size)                                                          \
+    [ISA_STX | ISA_ATOMIC | size] = &&at_##size,                                \
+    [ISA_STX | ISA_PROVEN_X | size] = &&pat_##size,
 
-        ALU32(ISA_ADD, D += S)
-        ALU32(ISA_SUB, D -= S)
-        ALU32(ISA_MUL, D *= S)
-        ALU32(ISA_DIV, D = in->off ? vm_sdiv32((int32_t)D, (int32_t)S) : (S ? D / S : 0))
-        ALU32(ISA_OR,  D |= S)
-        ALU32(ISA_AND, D &= S)
-        ALU32(ISA_LSH, D <<= (S & 31))
-        ALU32(ISA_RSH, D >>= (S & 31))
-        ALU32(ISA_MOD, D = in->off ? vm_smod32((int32_t)D, (int32_t)S) : (S ? D % S : D))
-        ALU32(ISA_XOR, D ^= S)
-        ALU32(ISA_ARSH, D = (uint32_t)((int32_t)D >> (S & 31)))
-        case ISA_ALU | ISA_K | ISA_MOV:
-            DST = (uint32_t)in->imm;
-            break;
-        case ISA_ALU | ISA_X | ISA_MOV:
-            switch (in->off) {
-            case 0:  DST = (uint32_t)SRC; break;
-            case 8:  DST = (uint32_t)(int32_t)(int8_t)SRC; break;
-            default: DST = (uint32_t)(int32_t)(int16_t)SRC; break;
-            }
-            break;
-        case ISA_ALU | ISA_K | ISA_NEG:
-            DST = (uint32_t)-(uint32_t)DST;
-            break;
-        case ISA_ALU | ISA_K | ISA_END:         /* to little-endian: this host already is */
-            switch (in->imm) {
-            case 16: DST = (uint16_t)DST; break;
-            case 32: DST = (uint32_t)DST; break;
-            default: break;
-            }
-            break;
-        case ISA_ALU | ISA_X | ISA_END:         /* to big-endian */
-            switch (in->imm) {
-            case 16: DST = __builtin_bswap16((uint16_t)DST); break;
-            case 32: DST = __builtin_bswap32((uint32_t)DST); break;
-            default: DST = __builtin_bswap64(DST); break;
-            }
-            break;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winitializer-overrides"
+    static const void *const ops[256] = {
+        [0 ... 255] = &&bad,
+        VM_ALU(T_ALU)
+        T_ALU(ISA_DIV, 0) T_ALU(ISA_MOD, 0)
+        T_ALU(ISA_LSH, 0) T_ALU(ISA_RSH, 0) T_ALU(ISA_ARSH, 0)
+        [ISA_ALU64 | ISA_K | ISA_MOV] = &&mov64k, [ISA_ALU64 | ISA_X | ISA_MOV] = &&mov64x,
+        [ISA_ALU | ISA_K | ISA_MOV] = &&mov32k,   [ISA_ALU | ISA_X | ISA_MOV] = &&mov32x,
+        [ISA_ALU64 | ISA_K | ISA_NEG] = &&neg64,  [ISA_ALU | ISA_K | ISA_NEG] = &&neg32,
+        [ISA_ALU64 | ISA_K | ISA_END] = &&bswap,  [ISA_ALU | ISA_K | ISA_END] = &&tole,
+        [ISA_ALU | ISA_X | ISA_END] = &&tobe,
+        [ISA_JMP | ISA_K | ISA_JA] = &&ja,        [ISA_JMP32 | ISA_K | ISA_JA] = &&ja32,
+        VM_JMP(T_JMP)
+        [ISA_JMP | ISA_K | ISA_CALL] = &&call,    [ISA_JMP | ISA_K | ISA_EXIT] = &&exit,
+        [ISA_JMP | ISA_K | ISA_MOTH_LOOP] = &&loop, [ISA_JMP | ISA_K | ISA_MOTH_NEXT] = &&next,
+        VM_SIZES(T_MEM)
+        T_MEMSX(ISA_W) T_MEMSX(ISA_H) T_MEMSX(ISA_B)
+        T_ATOMIC(ISA_W) T_ATOMIC(ISA_DW)
+        [ISA_LD_IMM64] = &&imm64,
+    };
+#pragma clang diagnostic pop
 
-        case ISA_JMP | ISA_K | ISA_JA:
-            pc += in->off;
-            break;
-        case ISA_JMP32 | ISA_K | ISA_JA:
-            pc += in->imm;
-            break;
-        JMP64(ISA_JEQ,  D == S)
-        JMP64(ISA_JGT,  D > S)
-        JMP64(ISA_JGE,  D >= S)
-        JMP64(ISA_JSET, (D & S) != 0)
-        JMP64(ISA_JNE,  D != S)
-        JMP64(ISA_JSGT, (int64_t)D > (int64_t)S)
-        JMP64(ISA_JSGE, (int64_t)D >= (int64_t)S)
-        JMP64(ISA_JLT,  D < S)
-        JMP64(ISA_JLE,  D <= S)
-        JMP64(ISA_JSLT, (int64_t)D < (int64_t)S)
-        JMP64(ISA_JSLE, (int64_t)D <= (int64_t)S)
-        JMP32(ISA_JEQ,  D == S)
-        JMP32(ISA_JGT,  D > S)
-        JMP32(ISA_JGE,  D >= S)
-        JMP32(ISA_JSET, (D & S) != 0)
-        JMP32(ISA_JNE,  D != S)
-        JMP32(ISA_JSGT, (int32_t)D > (int32_t)S)
-        JMP32(ISA_JSGE, (int32_t)D >= (int32_t)S)
-        JMP32(ISA_JLT,  D < S)
-        JMP32(ISA_JLE,  D <= S)
-        JMP32(ISA_JSLT, (int32_t)D < (int32_t)S)
-        JMP32(ISA_JSLE, (int32_t)D <= (int32_t)S)
-        case ISA_JMP | ISA_K | ISA_CALL: {
-            const moth_helper *h;
+    DISPATCH();
 
-            if (ISA_SRCREG(in) == ISA_PSEUDO_CALL) {    /* the load bounded the depth */
-                uint32_t e = lb + ISA_DST(in);
+    VM_ALU(ALU64)
+    ALU64(ISA_DIV, D = in->off ? vm_sdiv64((int64_t)D, (int64_t)S) : (S ? D / S : 0))
+    ALU64(ISA_MOD, D = in->off ? vm_smod64((int64_t)D, (int64_t)S) : (S ? D % S : D))
+    ALU64(ISA_LSH, D <<= (S & 63))
+    ALU64(ISA_RSH, D >>= (S & 63))
+    ALU64(ISA_ARSH, D = (uint64_t)((int64_t)D >> (S & 63)))
+mov64k:
+    DST = IMM64;
+    ON();
+mov64x:
+    switch (in->off) {
+    case 0:  DST = SRC; break;
+    case 8:  DST = (uint64_t)(int64_t)(int8_t)SRC; break;
+    case 16: DST = (uint64_t)(int64_t)(int16_t)SRC; break;
+    default: DST = (uint64_t)(int64_t)(int32_t)SRC; break;
+    }
+    ON();
+neg64:
+    DST = -DST;
+    ON();
+bswap:
+    switch (in->imm) {
+    case 16: DST = __builtin_bswap16((uint16_t)DST); break;
+    case 32: DST = __builtin_bswap32((uint32_t)DST); break;
+    default: DST = __builtin_bswap64(DST); break;
+    }
+    ON();
 
-                if (e >= MOTH_MAX_CALLS)
-                    VM_FAULT(MOTH_FAULT_INSN, in->op);
-                __builtin_memcpy(calls[e].saved, &r[6], sizeof(calls[e].saved));
-                calls[e].ret = (uint16_t)(pc + 1);
-                calls[e].frame = (uint16_t)in->off;
-                calls[e].u.lb = (uint16_t)lb;
-                lb = e + 1;
-                r[10] -= (uint16_t)in->off;
-                pc = (uint32_t)in->imm;
-                continue;
-            }
-            h = &env->helpers[in->imm];
+    VM_ALU(ALU32)
+    ALU32(ISA_DIV, D = in->off ? vm_sdiv32((int32_t)D, (int32_t)S) : (S ? D / S : 0))
+    ALU32(ISA_MOD, D = in->off ? vm_smod32((int32_t)D, (int32_t)S) : (S ? D % S : D))
+    ALU32(ISA_LSH, D <<= (S & 31))
+    ALU32(ISA_RSH, D >>= (S & 31))
+    ALU32(ISA_ARSH, D = (uint32_t)((int32_t)D >> (S & 31)))
+mov32k:
+    DST = (uint32_t)in->imm;
+    ON();
+mov32x:
+    switch (in->off) {
+    case 0:  DST = (uint32_t)SRC; break;
+    case 8:  DST = (uint32_t)(int32_t)(int8_t)SRC; break;
+    default: DST = (uint32_t)(int32_t)(int16_t)SRC; break;
+    }
+    ON();
+neg32:
+    DST = (uint32_t)-(uint32_t)DST;
+    ON();
+tole:                                   /* to little-endian: this host already is */
+    switch (in->imm) {
+    case 16: DST = (uint16_t)DST; break;
+    case 32: DST = (uint32_t)DST; break;
+    default: break;
+    }
+    ON();
+tobe:                                   /* to big-endian */
+    switch (in->imm) {
+    case 16: DST = __builtin_bswap16((uint16_t)DST); break;
+    case 32: DST = __builtin_bswap32((uint32_t)DST); break;
+    default: DST = __builtin_bswap64(DST); break;
+    }
+    ON();
 
-            steps += h->cost;
-            r[0] = h->fn(x, r[1], r[2], r[3], r[4], r[5]);
-            if (x->fault != MOTH_FAULT_NONE) {
-                x->fault_pc = pc;
-                x->steps = steps;
-                return -(int)x->fault;
-            }
-            break;
-        }
-        case ISA_JMP | ISA_K | ISA_EXIT:
-            if (lb != 0) {              /* back to the caller, r0 its answer */
-                uint32_t e = lb - 1;
+ja:
+    pc += in->off;
+    ON();
+ja32:
+    pc += in->imm;
+    ON();
+    VM_JMP(JMP64)
+    VM_JMP(JMP32)
+call: {
+        const moth_helper *h;
 
-                __builtin_memcpy(&r[6], calls[e].saved, sizeof(calls[e].saved));
-                r[10] += calls[e].frame;
-                pc = calls[e].ret;
-                lb = calls[e].u.lb;
-                continue;
-            }
-            x->steps = steps;
-            *ret = r[0];
-            return 0;
-        case ISA_JMP | ISA_K | ISA_MOTH_LOOP: {     /* dst passes, imm at most */
-            uint64_t k = DST < (uint64_t)in->imm ? DST : (uint64_t)in->imm;
-            uint32_t e = lb + ISA_SRCREG(in) - 1;
+        if (ISA_SRCREG(in) == ISA_PSEUDO_CALL) {    /* the load bounded the depth */
+            uint32_t e = lb + ISA_DST(in);
 
-            DST = 0;
-            if (k == 0) {               /* past its NEXT */
-                pc += (uint32_t)in->off + 1;
-                break;
-            }
             if (e >= MOTH_MAX_CALLS)
                 VM_FAULT(MOTH_FAULT_INSN, in->op);
-            calls[e].u.loop.i = 0;
-            calls[e].u.loop.n = (uint16_t)k;
-            break;
+            __builtin_memcpy(calls[e].saved, &r[6], sizeof(calls[e].saved));
+            calls[e].ret = (uint16_t)(pc + 1);
+            calls[e].frame = (uint16_t)in->off;
+            calls[e].u.lb = (uint16_t)lb;
+            lb = e + 1;
+            r[10] -= (uint16_t)in->off;
+            pc = (uint32_t)in->imm;
+            DISPATCH();
         }
-        case ISA_JMP | ISA_K | ISA_MOTH_NEXT: {     /* the next pass, dst its count, or on */
-            uint32_t e = lb + ISA_SRCREG(in) - 1;
+        h = &env->helpers[in->imm];
 
-            if (++calls[e].u.loop.i < calls[e].u.loop.n) {
-                DST = calls[e].u.loop.i;
-                pc = (uint32_t)in->imm;
-                continue;
-            }
-            break;
+        steps += h->cost;
+        r[0] = h->fn(x, r[1], r[2], r[3], r[4], r[5]);
+        if (x->fault != MOTH_FAULT_NONE) {
+            x->fault_pc = pc;
+            x->steps = steps;
+            return -(int)x->fault;
         }
-
-        LOAD(ISA_W,  uint32_t, (uint64_t))
-        LOAD(ISA_H,  uint16_t, (uint64_t))
-        LOAD(ISA_B,  uint8_t,  (uint64_t))
-        LOAD(ISA_DW, uint64_t, (uint64_t))
-        case ISA_LDX | ISA_MEMSX | ISA_W: {
-            uint64_t a = SRC + OFF; int32_t v;
-            if ((m = vm_at(x, stack, a, sizeof(v), 0)) == 0) VM_FAULT(MOTH_FAULT_ADDR, a);
-            __builtin_memcpy(&v, m, sizeof(v)); DST = (uint64_t)(int64_t)v;
-            break;
-        }
-        case ISA_LDX | ISA_MEMSX | ISA_H: {
-            uint64_t a = SRC + OFF; int16_t v;
-            if ((m = vm_at(x, stack, a, sizeof(v), 0)) == 0) VM_FAULT(MOTH_FAULT_ADDR, a);
-            __builtin_memcpy(&v, m, sizeof(v)); DST = (uint64_t)(int64_t)v;
-            break;
-        }
-        case ISA_LDX | ISA_MEMSX | ISA_B: {
-            uint64_t a = SRC + OFF; int8_t v;
-            if ((m = vm_at(x, stack, a, sizeof(v), 0)) == 0) VM_FAULT(MOTH_FAULT_ADDR, a);
-            __builtin_memcpy(&v, m, sizeof(v)); DST = (uint64_t)(int64_t)v;
-            break;
-        }
-
-        STORE(ISA_ST,  ISA_W,  uint32_t, in->imm)
-        STORE(ISA_ST,  ISA_H,  uint16_t, in->imm)
-        STORE(ISA_ST,  ISA_B,  uint8_t,  in->imm)
-        STORE(ISA_ST,  ISA_DW, uint64_t, IMM64)
-        STORE(ISA_STX, ISA_W,  uint32_t, SRC)
-        STORE(ISA_STX, ISA_H,  uint16_t, SRC)
-        STORE(ISA_STX, ISA_B,  uint8_t,  SRC)
-        STORE(ISA_STX, ISA_DW, uint64_t, SRC)
-
-        ATOMIC(ISA_W,  uint32_t)
-        ATOMIC(ISA_DW, uint64_t)
-
-        PLOAD(ISA_PROVEN,   ISA_W,  uint32_t, (uint64_t))
-        PLOAD(ISA_PROVEN,   ISA_H,  uint16_t, (uint64_t))
-        PLOAD(ISA_PROVEN,   ISA_B,  uint8_t,  (uint64_t))
-        PLOAD(ISA_PROVEN,   ISA_DW, uint64_t, (uint64_t))
-        PLOAD(ISA_PROVEN_X, ISA_W,  int32_t,  (uint64_t)(int64_t))
-        PLOAD(ISA_PROVEN_X, ISA_H,  int16_t,  (uint64_t)(int64_t))
-        PLOAD(ISA_PROVEN_X, ISA_B,  int8_t,   (uint64_t)(int64_t))
-        PSTORE(ISA_ST,  ISA_W,  uint32_t, in->imm)
-        PSTORE(ISA_ST,  ISA_H,  uint16_t, in->imm)
-        PSTORE(ISA_ST,  ISA_B,  uint8_t,  in->imm)
-        PSTORE(ISA_ST,  ISA_DW, uint64_t, IMM64)
-        PSTORE(ISA_STX, ISA_W,  uint32_t, SRC)
-        PSTORE(ISA_STX, ISA_H,  uint16_t, SRC)
-        PSTORE(ISA_STX, ISA_B,  uint8_t,  SRC)
-        PSTORE(ISA_STX, ISA_DW, uint64_t, SRC)
-        PATOMIC(ISA_W,  uint32_t)
-        PATOMIC(ISA_DW, uint64_t)
-
-        case ISA_LD_IMM64:
-            if (ISA_SRCREG(in) == ISA_PSEUDO_MAP_VALUE)
-                DST = (uint64_t)(uintptr_t)vm_map_base(env->maps[in->imm], x->cpu)
-                      + (uint64_t)(int64_t)in[1].imm;
-            else
-                DST = (uint64_t)(uint32_t)in->imm | ((uint64_t)(uint32_t)in[1].imm << 32);
-            pc++;
-            break;
-
-        default:
-            VM_FAULT(MOTH_FAULT_INSN, in->op);
-        }
-        pc++;
+        ON();
     }
+exit:
+    if (lb != 0) {                      /* back to the caller, r0 its answer */
+        uint32_t e = lb - 1;
+
+        __builtin_memcpy(&r[6], calls[e].saved, sizeof(calls[e].saved));
+        r[10] += calls[e].frame;
+        pc = calls[e].ret;
+        lb = calls[e].u.lb;
+        DISPATCH();
+    }
+    x->steps = steps;
+    *ret = r[0];
+    return 0;
+loop: {                                 /* dst passes, imm at most */
+        uint64_t k = DST < (uint64_t)in->imm ? DST : (uint64_t)in->imm;
+        uint32_t e = lb + ISA_SRCREG(in) - 1;
+
+        DST = 0;
+        if (k == 0) {                   /* past its NEXT */
+            pc += (uint32_t)in->off + 1;
+            ON();
+        }
+        if (e >= MOTH_MAX_CALLS)
+            VM_FAULT(MOTH_FAULT_INSN, in->op);
+        calls[e].u.loop.i = 0;
+        calls[e].u.loop.n = (uint16_t)k;
+        ON();
+    }
+next: {                                 /* the next pass, dst its count, or on */
+        uint32_t e = lb + ISA_SRCREG(in) - 1;
+
+        if (++calls[e].u.loop.i < calls[e].u.loop.n) {
+            DST = calls[e].u.loop.i;
+            pc = (uint32_t)in->imm;
+            DISPATCH();
+        }
+        ON();
+    }
+
+    LOAD(ISA_W,  uint32_t, (uint64_t))
+    LOAD(ISA_H,  uint16_t, (uint64_t))
+    LOAD(ISA_B,  uint8_t,  (uint64_t))
+    LOAD(ISA_DW, uint64_t, (uint64_t))
+    LOADSX(ISA_W, int32_t)
+    LOADSX(ISA_H, int16_t)
+    LOADSX(ISA_B, int8_t)
+
+    STORE(ISA_ST,  ISA_W,  uint32_t, in->imm)
+    STORE(ISA_ST,  ISA_H,  uint16_t, in->imm)
+    STORE(ISA_ST,  ISA_B,  uint8_t,  in->imm)
+    STORE(ISA_ST,  ISA_DW, uint64_t, IMM64)
+    STORE(ISA_STX, ISA_W,  uint32_t, SRC)
+    STORE(ISA_STX, ISA_H,  uint16_t, SRC)
+    STORE(ISA_STX, ISA_B,  uint8_t,  SRC)
+    STORE(ISA_STX, ISA_DW, uint64_t, SRC)
+
+    ATOMIC(ISA_W,  uint32_t)
+    ATOMIC(ISA_DW, uint64_t)
+
+    PLOAD(ISA_PROVEN,   ISA_W,  uint32_t, (uint64_t))
+    PLOAD(ISA_PROVEN,   ISA_H,  uint16_t, (uint64_t))
+    PLOAD(ISA_PROVEN,   ISA_B,  uint8_t,  (uint64_t))
+    PLOAD(ISA_PROVEN,   ISA_DW, uint64_t, (uint64_t))
+    PLOAD(ISA_PROVEN_X, ISA_W,  int32_t,  (uint64_t)(int64_t))
+    PLOAD(ISA_PROVEN_X, ISA_H,  int16_t,  (uint64_t)(int64_t))
+    PLOAD(ISA_PROVEN_X, ISA_B,  int8_t,   (uint64_t)(int64_t))
+    PSTORE(ISA_ST,  ISA_W,  uint32_t, in->imm)
+    PSTORE(ISA_ST,  ISA_H,  uint16_t, in->imm)
+    PSTORE(ISA_ST,  ISA_B,  uint8_t,  in->imm)
+    PSTORE(ISA_ST,  ISA_DW, uint64_t, IMM64)
+    PSTORE(ISA_STX, ISA_W,  uint32_t, SRC)
+    PSTORE(ISA_STX, ISA_H,  uint16_t, SRC)
+    PSTORE(ISA_STX, ISA_B,  uint8_t,  SRC)
+    PSTORE(ISA_STX, ISA_DW, uint64_t, SRC)
+    PATOMIC(ISA_W,  uint32_t)
+    PATOMIC(ISA_DW, uint64_t)
+
+imm64:
+    if (ISA_SRCREG(in) == ISA_PSEUDO_MAP_VALUE)
+        DST = (uint64_t)(uintptr_t)vm_map_base(env->maps[in->imm], x->cpu)
+              + (uint64_t)(int64_t)in[1].imm;
+    else
+        DST = (uint64_t)(uint32_t)in->imm | ((uint64_t)(uint32_t)in[1].imm << 32);
+    pc++;
+    ON();
+
+bad:
+    VM_FAULT(MOTH_FAULT_INSN, in->op);
 }

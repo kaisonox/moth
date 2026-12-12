@@ -199,14 +199,22 @@ is checked and not only argued: every run of `make test` and of both fuzzers
 fails if `x->steps` passes `prog->cost`.
 
 A step is not a unit of time. `make bench` times each kind on its own; on
-one laptop an instruction on registers is about 1.5 to 2 ns, and so is a load
-or store the load proved, to the stack, the context or any map; one it did
-not prove about 3, an atomic about 3 to 4, and a call of the program's own
-about 2 to 2.5, with as much again for the `EXIT` back. A loop the VM repeats
-takes about one and a half times the time of an unrolled one, a `NEXT` and
-the name's store and load each pass (`make bench`, `unroll` and `rolled`: 60
-additions, about 9 ns each unrolled and 13.5 repeated on one machine), in a
+one laptop an instruction on registers is about 2 ns, and a load or store the
+load proved, to the stack, the context or any map, about 1.7; one it did not
+prove about 3, an atomic about 3, and a call of the program's own about 2 to
+2.5, with as much again for the `EXIT` back. A loop the VM repeats takes
+about one and a half times the time of an unrolled one, a `NEXT` and the
+name's store and load each pass (`make bench`, `unroll` and `rolled`: 60
+additions, about 6.5 ns each unrolled and 9.5 repeated on one machine), in a
 tenth of the instructions.
+
+The interpreter goes from one instruction to the next through a table of
+the handlers' addresses, by the opcode, with a jump at the end of each
+handler of its own. A processor then predicts each jump from the
+instruction that makes it, where one jump shared by every opcode predicts
+from them all: against a `switch`, a run of `make bench` takes a tenth to
+two fifths less time, about a quarter on registers and three tenths in
+loops, unrolled or repeated.
 
 ## 8. Invariants
 
