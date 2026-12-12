@@ -291,6 +291,26 @@ static void test_atomic(void)
     CHECK_EQ(*v, 0xfffffffd);
     CHECK_EQ(FAULT(x, LDMAP(2, 0, 4), MOV64_K(3, 1), ATOM(ISA_DW, 2, 3, 0, ISA_ADD)), -MOTH_FAULT_ALIGN);
     CHECK_EQ(FAULT(x, LDMAP(2, 0, 2), MOV64_K(3, 1), ATOM(ISA_W, 2, 3, 0, ISA_ADD)), -MOTH_FAULT_ALIGN);
+
+    /* each operation, with FETCH and without, of each width: what it leaves
+       in memory, and in src what it found or what src held */
+    {
+        static const struct { int32_t op; uint64_t left; } ops[] = {
+            { ISA_ADD, 0xc + 0xa }, { ISA_OR, 0xc | 0xa }, { ISA_AND, 0xc & 0xa }, { ISA_XOR, 0xc ^ 0xa },
+        };
+        static const uint8_t sizes[] = { ISA_W, ISA_DW };
+        uint32_t i, k, f;
+
+        for (i = 0; i < 4; i++)
+            for (k = 0; k < 2; k++)
+                for (f = 0; f < 2; f++) {
+                    *v = 0xc;
+                    CHECK_EQ(EV(LDMAP(2, 0, 16), MOV64_K(3, 0xa),
+                                ATOM(sizes[k], 2, 3, 0, ops[i].op | (f ? ISA_FETCH : 0)), MOV64_X(0, 3)),
+                             f ? 0xc : 0xa);
+                    CHECK_EQ(*v, ops[i].left);
+                }
+    }
 }
 
 static void test_call(void)

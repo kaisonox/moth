@@ -267,7 +267,7 @@ make test      # host tests, ASan and UBSan
 make cross     # aarch64, -mgeneral-regs-only -ffixed-x18, no libc
 make fuzz      # libFuzzer on programs, FUZZ_SECONDS=60
 make fuzz-lang # libFuzzer on text
-make bench     # time per run and per step, -O2, no sanitizer
+make bench     # time per run and per step, -O2, no sanitizer; taskset picks the threads' CPUs
 ```
 
 `make cross` fails if the object needs anything but `memset` and `memcpy`.

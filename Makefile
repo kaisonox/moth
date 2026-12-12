@@ -78,7 +78,7 @@ fuzz-lang: $(BUILD)/fuzz-lang
 
 $(BUILD)/bench: $(SRCS) $(HDRS) bench/bench.c test/asm.h
 	@mkdir -p $(BUILD)
-	$(CC) -std=gnu99 -O2 -Iinclude $(WARN) -o $@ $(SRCS) bench/bench.c
+	$(CC) -std=gnu99 -O2 -pthread -Iinclude $(WARN) -o $@ $(SRCS) bench/bench.c
 
 bench: $(BUILD)/bench
 	$(BUILD)/bench

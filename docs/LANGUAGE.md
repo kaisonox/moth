@@ -311,7 +311,8 @@ thread, or a CPU under a hook that may nest. The lane then decides only how
 often two CPUs write one line. The atomic costs no more than the load, the
 add and the store it replaces, which are three instructions where it is one:
 `make bench`, `adds` and `shared`, four adds in about 87 ns plain and 70
-shared on one machine, on a line no other CPU writes. Everything else is as
+shared on one machine, on a line no other CPU writes, and a sixth less on
+each core of an arm64 phone, a Cortex-X3, A715 and A510, with LSE or without. Everything else is as
 in any state: a percpu value is still only added to, in a function, and read
 summed at top level.
 

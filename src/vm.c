@@ -190,18 +190,25 @@ int moth_run(moth_exec *x, uint64_t *ret)
         uint64_t a = DST + OFF; T v = (T)(VAL);                                 \
         if ((m = vm_at(x, stack, a, sizeof(T), 1)) == 0) VM_FAULT(MOTH_FAULT_ADDR, a); \
         __builtin_memcpy(m, &v, sizeof(v)); } ON();
-/* An atomic at `a`, which `m` points at and is in bounds. */
+/* An atomic at `a`, which `m` points at and is in bounds. One that answers
+   nothing only has to be whole, and is relaxed: nothing after it in the run
+   waits for it, which on arm64 is an ldadd where it would be an ldaddal. One
+   that answers what it found is ordered with every other CPU's. */
 #define ATOMIC_AT(T)                                                            \
         T *q, old = 0, s = (T)SRC;                                              \
         if (a & (sizeof(T) - 1)) VM_FAULT(MOTH_FAULT_ALIGN, a);                 \
         q = (T *)m;                                                             \
-        switch (in->imm & ~ISA_FETCH) {                                         \
-        case ISA_ADD: old = __atomic_fetch_add(q, s, __ATOMIC_SEQ_CST); break;  \
-        case ISA_OR:  old = __atomic_fetch_or(q, s, __ATOMIC_SEQ_CST); break;   \
-        case ISA_AND: old = __atomic_fetch_and(q, s, __ATOMIC_SEQ_CST); break;  \
-        case ISA_XOR: old = __atomic_fetch_xor(q, s, __ATOMIC_SEQ_CST); break;  \
-        case ISA_XCHG & ~ISA_FETCH: old = __atomic_exchange_n(q, s, __ATOMIC_SEQ_CST); break; \
-        case ISA_CMPXCHG & ~ISA_FETCH:                                          \
+        switch (in->imm) {                                                      \
+        case ISA_ADD: __atomic_fetch_add(q, s, __ATOMIC_RELAXED); break;        \
+        case ISA_OR:  __atomic_fetch_or(q, s, __ATOMIC_RELAXED); break;         \
+        case ISA_AND: __atomic_fetch_and(q, s, __ATOMIC_RELAXED); break;        \
+        case ISA_XOR: __atomic_fetch_xor(q, s, __ATOMIC_RELAXED); break;        \
+        case ISA_ADD | ISA_FETCH: old = __atomic_fetch_add(q, s, __ATOMIC_SEQ_CST); break; \
+        case ISA_OR | ISA_FETCH:  old = __atomic_fetch_or(q, s, __ATOMIC_SEQ_CST); break;  \
+        case ISA_AND | ISA_FETCH: old = __atomic_fetch_and(q, s, __ATOMIC_SEQ_CST); break; \
+        case ISA_XOR | ISA_FETCH: old = __atomic_fetch_xor(q, s, __ATOMIC_SEQ_CST); break; \
+        case ISA_XCHG: old = __atomic_exchange_n(q, s, __ATOMIC_SEQ_CST); break; \
+        case ISA_CMPXCHG:                                                       \
             old = (T)r[0];                                                      \
             __atomic_compare_exchange_n(q, &old, s, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); \
             r[0] = old;                                                         \

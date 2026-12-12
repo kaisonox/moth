@@ -46,7 +46,14 @@ A run reaches three kinds of memory, and nothing else:
 An access is checked against each, in that order. One that fits none ends the
 run with `MOTH_FAULT_ADDR`, at the instruction and with the address. An atomic
 also needs its address aligned to its size, or the run ends with
-`MOTH_FAULT_ALIGN`.
+`MOTH_FAULT_ALIGN`. One without `FETCH` answers nothing and is only whole:
+nothing after it in the run waits for it, and two of them, to two
+addresses, may reach another CPU in either order. One with `FETCH`, `XCHG`
+or `CMPXCHG` answers what it found and is sequentially consistent with
+every other CPU's. On arm64 the first is an `ldadd`, where an ordered one is
+an `ldaddal` that holds back the loads after it: four adds to one place took
+about 280 ns ordered and 220 relaxed on a Cortex-A715, and four threads
+adding to one global 710 and 440.
 
 Most accesses are proved at load instead, and a run does not look for their
 region. No jump goes backward, so one walk from the first instruction to the
@@ -207,6 +214,14 @@ about one and a half times the time of an unrolled one, a `NEXT` and the
 name's store and load each pass (`make bench`, `unroll` and `rolled`: 60
 additions, about 6.5 ns each unrolled and 9.5 repeated on one machine), in a
 tenth of the instructions.
+
+What several CPUs share costs more than any instruction. The `t-` cases of
+`make bench` run one program on four threads at once, each pinned to one of
+the CPUs `taskset` leaves the process, two of which may be one core's
+hyperthreads: four adds to one global every thread writes took about 285 ns
+a run where four to a percpu value, on a lane each, took 60, plainly or by
+an atomic; with every thread on one lane the atomics took as long as the
+global's, and the plain adds kept a quarter of what was added.
 
 The interpreter goes from one instruction to the next through a table of
 the handlers' addresses, by the opcode, with a jump at the end of each

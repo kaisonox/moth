@@ -5,8 +5,12 @@
 
    The VM cases isolate one thing each: a run that does nothing, the stack's
    zeroing, an instruction that touches no memory, a load from each region,
-   and an atomic. The language cases are what a chunk compiles to. */
-#define _POSIX_C_SOURCE 199309L
+   and an atomic. The language cases are what a chunk compiles to. The last
+   cases run one program on several threads at once, each pinned to a CPU of
+   the process's own, so `taskset` picks the CPUs. */
+#define _GNU_SOURCE
+#include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -338,6 +342,127 @@ static void lang_case(const char *name, const char *what, const char *src, uint3
     moth_state_free(s, &A);
 }
 
+/* ---- adds from several threads at once ------------------------------------ */
+
+#define THREADS     4
+#define T_RUNS      200000
+
+static const char global_adds_src[] =
+    "global gadds: u64\n"
+    "net.on_packet(fn(p) { gadds += 1; gadds += 1; gadds += 1; gadds += 1 })\n";
+
+static const char percpu_adds_src[] =
+    "percpu padds: u64\n"
+    "net.on_packet(fn(p) { padds += 1; padds += 1; padds += 1; padds += 1 })\n";
+
+typedef struct t_job {
+    const moth_prog *prog;
+    int cpu;
+    uint32_t lane;
+    pthread_barrier_t *start;
+    double ns;
+} t_job;
+
+static void *t_runs(void *arg)
+{
+    static struct packet pk = { 100, 6, 80, { 0, 0, 0, 0, 0, 0 } };
+    t_job *j = arg;
+    cpu_set_t set;
+    moth_exec x;
+    uint64_t r;
+    double t0;
+    int i;
+
+    CPU_ZERO(&set);
+    CPU_SET(j->cpu, &set);
+    sched_setaffinity(0, sizeof(set), &set);
+    pthread_barrier_wait(j->start);
+    t0 = now_ns();
+    for (i = 0; i < T_RUNS; i++) {
+        memset(&x, 0, sizeof(x));
+        x.prog = j->prog;
+        x.ctx = &pk;
+        x.cpu = j->lane;
+        if (moth_run(&x, &r) != 0)
+            exit(1);
+    }
+    j->ns = (now_ns() - t0) / T_RUNS;
+    return 0;
+}
+
+/* ns a run with one thread on each of cpus[n], the slowest thread's, the
+   fastest of the rounds: on a lane each, or on lane 0 every one; and how
+   many of the adds landed, out of how many. */
+static void threads_case(const char *name, const char *what, const char *src, uint32_t flags,
+                         int one_lane, const int *cpus, int n)
+{
+    moth_state *s;
+    moth_chunk *c;
+    moth_lang_error e;
+    moth_exec x;
+    moth_name nm;
+    pthread_t th[THREADS];
+    pthread_barrier_t start;
+    t_job jb[THREADS];
+    uint64_t r;
+    double best = 0;
+    int round, i;
+
+    if (moth_state_new(&s, &net, 4, 4, THREADS, flags, &A) != 0 ||
+        moth_compile(&c, s, 0, src, strlen(src), 0, &A, &e) != 0 || moth_chunk_run(c, &x, 0, &r) != 0)
+        exit(1);
+    for (round = 0; round < ROUNDS; round++) {
+        double worst = 0;
+
+        pthread_barrier_init(&start, 0, (unsigned)n);
+        for (i = 0; i < n; i++) {
+            jb[i].prog = moth_chunk_prog(c, kept);
+            jb[i].cpu = cpus[i];
+            jb[i].lane = one_lane ? 0 : (uint32_t)i;
+            jb[i].start = &start;
+            if (pthread_create(&th[i], 0, t_runs, &jb[i]) != 0)
+                exit(1);
+        }
+        for (i = 0; i < n; i++) {
+            pthread_join(th[i], 0);
+            worst = jb[i].ns > worst ? jb[i].ns : worst;
+        }
+        pthread_barrier_destroy(&start);
+        if (round == 0 || worst < best)
+            best = worst;
+    }
+    moth_state_name(s, 0, &nm);
+    printf("%-10s %5u %6llu %9.1f %8.2f   %s, %d threads", name, moth_chunk_prog(c, kept)->n,
+           (unsigned long long)moth_chunk_prog(c, kept)->cost, best,
+           best / (double)moth_chunk_prog(c, kept)->cost, what, n);
+    if (nm.value != 4ull * T_RUNS * ROUNDS * (uint64_t)n)
+        printf(": %.0f%% of the adds kept", 100.0 * (double)nm.value / (4.0 * T_RUNS * ROUNDS * n));
+    printf("\n");
+    moth_chunk_free(c, &A);
+    moth_state_free(s, &A);
+}
+
+static void threads_cases(void)
+{
+    cpu_set_t set;
+    int cpus[THREADS], n = 0, i;
+
+    if (sched_getaffinity(0, sizeof(set), &set) != 0)
+        return;
+    for (i = 0; i < CPU_SETSIZE && n < THREADS; i++)
+        if (CPU_ISSET(i, &set))
+            cpus[n++] = i;
+    if (n < 2)
+        return;
+    threads_case("t-global", "4 adds to one global", global_adds_src, 0, 0, cpus, n);
+    threads_case("t-percpu", "4 percpu adds, a lane each: plain", percpu_adds_src, 0, 0, cpus, n);
+    threads_case("t-shared", "the same, lanes shared: atomics", percpu_adds_src, MOTH_LANES_SHARED, 0,
+                 cpus, n);
+    threads_case("t-onelane", "lanes shared, every thread on lane 0", percpu_adds_src,
+                 MOTH_LANES_SHARED, 1, cpus, n);
+    threads_case("t-race", "plain, every thread on lane 0", percpu_adds_src, 0, 1, cpus, n);
+}
+
 /* ---- finding the functions an event is for ------------------------------- */
 
 /* The fastest round's ns to find, among n functions on one event each with
@@ -440,6 +565,7 @@ int main(void)
     lang_case("rolled", "s += i, 60 times of 300, the VM repeating it", rolled_src, 0);
     lang_case("adds", "4 percpu adds, a lane a run's alone: plain", adds_src, 0);
     lang_case("shared", "the same, lanes shared: 4 atomics", adds_src, MOTH_LANES_SHARED);
+    threads_cases();
     hook_cases();
     return 0;
 }
