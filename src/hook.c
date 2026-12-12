@@ -17,7 +17,7 @@ struct moth_hook {
     uint32_t n;
     void **user;                /* each entry's */
     uint32_t *at, *nt;          /* where each entry's tests are, and how many */
-    moth_test *tests;
+    moth_test *tests;           /* every entry's, one after another: there if any entry is */
     hook_key *keys;             /* by value, then by entry */
     uint32_t nkeys;
     uint32_t *rest;             /* the entries no key finds, in order */
@@ -141,8 +141,9 @@ int moth_hook_build(moth_hook **out, const moth_hook_entry *e, uint32_t n, const
     if ((n != 0 && ((h->user = a->alloc(a->ud, n * sizeof(*h->user))) == 0 ||
                     (h->at = a->alloc(a->ud, n * sizeof(*h->at))) == 0 ||
                     (h->nt = a->alloc(a->ud, n * sizeof(*h->nt))) == 0 ||
-                    (h->rest = a->alloc(a->ud, n * sizeof(*h->rest))) == 0)) ||
-        (ntests != 0 && (h->tests = a->alloc(a->ud, ntests * sizeof(*h->tests))) == 0) ||
+                    (h->rest = a->alloc(a->ud, n * sizeof(*h->rest))) == 0 ||
+                    /* one at least, so an entry with no tests has an address of them */
+                    (h->tests = a->alloc(a->ud, (ntests != 0 ? ntests : 1) * sizeof(*h->tests))) == 0)) ||
         (nkeys != 0 && (h->keys = a->alloc(a->ud, nkeys * sizeof(*h->keys))) == 0)) {
         moth_hook_free(h, a);
         return -1;
