@@ -147,9 +147,9 @@ the host's, and the function means the same either way (L14).
 | on what | a literal passed straight to a host function that gives it a context. On a literal it gives none, `when` is refused: there is nothing to test. A named function has none: what it answered when its test failed would be a 0 that a caller wanting a `bool` or a count cannot tell from an answer |
 | its shape | tests joined by `&&`, `\|\|` and `!`, in any nesting, as in an `if`. The program tests it whole. The host is given it as clauses joined by `&&`, each one test or tests joined by `\|\|`, as a host can index them: a clause of `==` on one field is a set of keys. The compiler makes them: `a \|\| b && c` is `(a \|\| b) && (a \|\| c)`, and `!` turns each test under it to its opposite, `!(a == 1 && b < 2)` is `a != 1 \|\| b >= 2`. A test written twice is one test; a clause that holds a test and its opposite is dropped, since it always holds, and so is one another clause implies |
 | what the host is given | every clause, when they fit in 16 tests, and the host's test then holds exactly when the `when` does. When they do not, as an `\|\|` of several `&&` can make many, as many of the clauses with the fewest tests as fit: a test every context that passes the `when` passes, so the host skips only runs the program would answer 0 for, and the program tests the rest. Parentheses are for grouping only: the test itself, like an `if`'s, takes none |
-| a test | a field of the context and a constant, compared by `==` `!=` `<` `<=` `>` `>=`, the field on either side. The field is `c.f`, or `c.f(K)` with a constant index; it may be read through one conversion, `s32(c.f)`, and masked, `c.f & K != 0` — `&` binds tighter than a comparison (§6). Signed or not as §8 says for the same comparison in a body |
+| a test | a field of the context and a constant, compared by `==` `!=` `<` `<=` `>` `>=`, the field on either side. The field is `c.f`, or `c.f(K)` with a constant index; it may be read through one conversion, `s32(c.f)`, and masked, `c.f & K != 0` — `&` binds tighter than a comparison (§6). Signed or not as §8 says for the same comparison in a body. Or a field of `u8` that takes an index and a string, `c.comm == "bash"`, `c.comm != "sh"` or `starts(c.comm, "ba")`, as a body compares them: the host is given the pieces a body loads, each a test of a word's bytes under a mask, or of a narrower width at the field's end, none of them past the field; `==` is a clause for each, `!=` one clause of them all turned to `!=`. Each counts among the 16 |
 | a constant | an integer, a constant of the provider's, or an expression of them that folds. Not a global: the host may have read the test before a write the run would see. Not a `let`, whose value the compiler does not know — §14 |
-| not in it | a call. A host function's may fail and costs what the host declared: it is the work a run is for, and it belongs in the body. A named function's body is code the host cannot read. `starts` and `==` on a string wait for a context with a `u8[N]` field — §14 |
+| not in it | a call. A host function's may fail and costs what the host declared: it is the work a run is for, and it belongs in the body. A named function's body is code the host cannot read. A string a field points at, which only a host function can copy, and which may fail to be: the body's, after the `when` has passed |
 | how many | at most 16 tests, counting a test written twice, or its opposite, once |
 | cost | the test is the program's first code, and counts toward its cost as any other does |
 
@@ -404,8 +404,14 @@ struct and copies nothing: `e.f` loads the field's width at its offset, at
 any alignment, and widens it to `u64`, or to `s64` with its sign for an
 `s*` field; a big-endian one, a port in a packet header, is turned into the
 number it holds as it is read. An indexed field's elements lie a width
-apart. A field that does not lie inside its record's size, every element of
-it, is refused where it is read: the host declared it wrong.
+apart. One of `u8`, a name the record carries such as a task's `comm[16]`,
+is also its bytes read whole: `e.comm == "bash"` holds when they are the
+string and then a 0, unless the string fills them, and `starts(e.comm,
+"ba")` when they begin with it, as for a `let b: u8[N]`. A word that would
+end past the field is read where the field ends, and fewer than eight bytes
+four, two and one, so no load lands past it. A field that does not lie
+inside its record's size, every element of it, is refused where it is read:
+the host declared it wrong.
 
 A host function that takes a function gets the index of the program it
 compiled to. The host fetches that program from the chunk and runs it, with
@@ -582,5 +588,4 @@ advance that this table should exist.
 | a percpu value merged by max or min | a chunk that needs a largest value; a `cas` loop cannot be written without a backward jump |
 | a pair of values read consistent | a percpu record whose writer bumps a sequence count, read again by the host until it holds still |
 | a `let` of the top level in a `when`: `let pid = sys.self()`, then `when c.tgid == pid` | the plumbing a capture needs. Its value is known only when the host function takes the literal, so the tests would be filled then and not when the chunk compiles |
-| a `u8[N]` field of the context, with `starts` and `==` in a body and in a `when` | a host whose record carries a name, `comm[16]`: such a test is a compare of a length known before the run |
 | `c.f in [a, b, c]` | chunks that write the same `\|\|` of `==` often: it would be that, written shorter |

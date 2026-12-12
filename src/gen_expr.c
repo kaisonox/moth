@@ -439,6 +439,99 @@ __attribute__((noinline)) int gen_ctx_index(gen_comp *g, gen_code *c, const lang
     return gen_field_load(g, c, f, iv.reg, iv.reg, f->off, v);    /* in the index's register */
 }
 
+/* Bytes a string is compared with: a `let b: u8[N]` on the stack, or a u8
+   field of the context that takes an index, read whole. */
+typedef struct gen_bytes {
+    int base;                   /* GEN_FP or GEN_CTX */
+    int off;                    /* of the first byte, from base */
+    uint32_t count;
+    uint8_t elem;               /* the width of each, in bytes */
+    uint8_t ctx;                /* a field: no read lands past its last byte */
+} gen_bytes;
+
+/* One piece of a comparison with a string: `k` of its bytes, at `p` within
+   a load of `w` bytes at `off`, and what they hold, little-endian. */
+typedef struct gen_piece {
+    int off;
+    uint8_t w, p, k;
+    uint64_t lit;
+} gen_piece;
+
+/* The piece of the first `m` bytes of `str` (a 0 past its end) that starts
+   at byte *i of `b`, and *i past it; 0 when there is none left. An array on
+   the stack is read eight bytes at a time, its slots whole. A field is read
+   only inside it: a word that ends past it is the word that ends where it
+   does, and one of fewer than eight bytes is read four, two and one. */
+static int gen_string_piece(const gen_bytes *b, const lang_node *str, uint32_t m, uint32_t *i,
+                            gen_piece *pc)
+{
+    const uint8_t *lit = (const uint8_t *)str->name;
+    uint32_t j, at = *i;
+
+    if (at >= m)
+        return 0;
+    pc->k = (uint8_t)(m - at < 8 ? m - at : 8);
+    pc->w = 8;
+    pc->p = 0;
+    pc->off = b->off + (int)at;
+    if (b->ctx && at + 8 > b->count) {
+        if (b->count >= 8) {
+            pc->off = b->off + (int)b->count - 8;
+            pc->p = (uint8_t)(at - (b->count - 8));
+        } else {
+            pc->w = pc->k >= 4 ? 4 : pc->k >= 2 ? 2 : 1;
+            pc->k = pc->w;
+        }
+    }
+    for (pc->lit = 0, j = 0; j < pc->k; j++)
+        pc->lit |= (uint64_t)(at + j < str->nlen ? lit[at + j] : 0) << (8 * j);
+    *i = at + pc->k;
+    return 1;
+}
+
+/* How many bytes of `str` a comparison reads: `whole`, the string and then
+   a 0 unless it fills the bytes; otherwise only its own, as a prefix. 0 and
+   e set if it does not fit. */
+static int gen_string_len(gen_comp *g, const gen_bytes *b, const lang_node *str, int whole,
+                          uint32_t *m)
+{
+    if (b->elem != 1)
+        return gen_fail_plain(g, str, "a string is compared with an array of u8");
+    if (str->nlen > b->count)
+        return gen_fail_plain(g, str, "a string longer than the array it is compared with");
+    *m = str->nlen + (whole && str->nlen < b->count);
+    return 0;
+}
+
+/* `n` as bytes a string is compared with: a `let b: u8[N]` by name, or
+   `c.f`, a field of the context of u8 that takes an index. */
+static int gen_bytes_of(gen_comp *g, gen_code *c, const lang_node *n, const char *what, gen_bytes *b)
+{
+    const gen_local *bl;
+    const moth_field *f;
+
+    if (n->kind == N_DOT && n->a->kind == N_NAME && gen_name_of(g, c, n->a, 0) == GEN_NAME_CTX) {
+        if ((f = gen_ctx_field(g, c, n)) == 0)
+            return -1;
+        if ((f->type & ~MOTH_BE) != MOTH_T_U8 || f->count == 0)
+            return gen_fail(g, n, "a string is compared with a field of u8 that takes an index");
+        b->base = GEN_CTX;
+        b->off = f->off;
+        b->count = f->count;
+        b->elem = 1;
+        b->ctx = 1;
+        return 0;
+    }
+    if ((bl = gen_array_arg(g, c, n, what)) == 0)
+        return -1;
+    b->base = GEN_FP;
+    b->off = bl->slot;
+    b->count = bl->count;
+    b->elem = bl->elem;
+    b->ctx = 0;
+    return 0;
+}
+
 /* ---- a literal's when ----------------------------------------------------- */
 
 /* What one side of a test reads: a field of the context, through at most one
@@ -613,6 +706,96 @@ static void gen_cnf_add(gen_cnf *f, uint32_t cl)
         f->c[f->n++] = cl;
 }
 
+/* The test just made, t[*nt], as a clause's bit: a test made before, or its
+   opposite, is that one, so a clause that holds a test and its opposite
+   always holds, and one implies another; else the next. */
+static uint32_t gen_when_atom(moth_test *t, uint32_t *nt, int neg)
+{
+    uint32_t i;
+
+    for (i = 0; i < *nt; i++) {
+        if (gen_when_same(&t[i], &t[*nt], t[i].cmp))
+            break;
+        if (gen_when_same(&t[i], &t[*nt], gen_when_flip(t[i].cmp))) {
+            neg = !neg;
+            break;
+        }
+    }
+    if (i == *nt)
+        ++*nt;
+    return 1u << (i + (neg ? 16 : 0));
+}
+
+/* `c.f == "…"`, `c.f != "…"` or `starts(c.f, "…")`. */
+static int gen_when_is_string(const lang_node *n)
+{
+    if (n->kind == N_BINARY && (n->op == T_EQ || n->op == T_NE))
+        return n->a->kind == N_STRING || n->b->kind == N_STRING;
+    return n->kind == N_CALL && n->a->kind == N_NAME &&
+           gen_builtin(n->a->name, n->a->nlen, 0, 0) == GEN_BUILTIN_STARTS;
+}
+
+/* A string test of a field of the context, or its opposite when `neg`, as
+   clauses: each piece a body compares, a test of a word's bytes under a
+   mask, or of a narrower field. That the field holds the string is every
+   piece holding, one clause each; that it does not, one clause of them all
+   turned to !=. */
+__attribute__((noinline)) static gen_cnf *gen_when_string(gen_comp *g, gen_code *c, const lang_node *n,
+                                                          int neg, moth_test *t, uint32_t *nt)
+{
+    static const uint8_t type[] = { 0, MOTH_T_U8, MOTH_T_U16, 0, MOTH_T_U32, 0, 0, 0, MOTH_T_U64 };
+    const lang_node *b, *str;
+    gen_bytes by;
+    gen_piece pc;
+    gen_cnf *f;
+    uint32_t m, i = 0, bit;
+    int whole = n->kind == N_BINARY, holds;
+
+    if (whole) {
+        b = n->a->kind == N_STRING ? n->b : n->a;
+        str = n->a->kind == N_STRING ? n->a : n->b;
+        holds = (n->op == T_EQ) != neg;
+    } else {
+        b = n->b;
+        str = b != 0 ? b->next : 0;
+        if (b == 0 || str == 0 || str->next != 0 || str->kind != N_STRING) {
+            gen_fail_start(g, n, "starts takes a u8 array and a string: starts(b, \"…\")");
+            return 0;
+        }
+        holds = !neg;
+    }
+    if (!(b->kind == N_DOT && b->a->kind == N_NAME && gen_name_of(g, c, b->a, 0) == GEN_NAME_CTX)) {
+        gen_fail_start(g, b, "a when compares a string with a field of the context: c.f == \"…\"");
+        return 0;
+    }
+    if (gen_bytes_of(g, c, b, 0, &by) != 0 || gen_string_len(g, &by, str, whole, &m) != 0)
+        return 0;
+    if ((f = gen_new(g, n, sizeof(*f) + GEN_WHEN_TESTS * sizeof(f->c[0]))) == 0)
+        return 0;
+    f->cap = GEN_WHEN_TESTS;
+    for (bit = 0; gen_string_piece(&by, str, m, &i, &pc); ) {
+        moth_test *x = &t[*nt];
+
+        if (*nt == GEN_WHEN_TESTS) {
+            gen_fail_start(g, n, "a when has at most 16 tests");
+            return 0;
+        }
+        x->off = (uint16_t)pc.off;
+        x->type = type[pc.w];
+        x->conv = 0;
+        x->cmp = holds ? MOTH_EQ : MOTH_NE;
+        x->mask = pc.k < pc.w ? ((1ULL << (8 * pc.k)) - 1) << (8 * pc.p) : ~0ULL;
+        x->k = pc.lit << (8 * pc.p);
+        if (holds)
+            gen_cnf_add(f, gen_when_atom(t, nt, 0));
+        else
+            bit |= gen_when_atom(t, nt, 0);
+    }
+    if (!holds && bit != 0)
+        gen_cnf_add(f, bit);
+    return f;
+}
+
 /* `n`, or its opposite when `neg`, as clauses, each a test of t[] or its
    opposite: a test is made the next of t[], from *nt. && of two is the
    clauses of both; || is each clause of one or'd with each of the other's,
@@ -652,28 +835,18 @@ static gen_cnf *gen_when_cnf(gen_comp *g, gen_code *c, const lang_node *n, int n
         }
         return f;
     }
+    if (gen_when_is_string(n))
+        return gen_when_string(g, c, n, neg, t, nt);
     if (*nt == GEN_WHEN_TESTS) {
         gen_fail_start(g, n, "a when has at most 16 tests");
         return 0;
     }
     if (gen_when_test(g, c, n, &t[*nt]) != 0)
         return 0;
-    /* a test made before, or its opposite, is that one: so a clause that
-       holds a test and its opposite always holds, and one implies another */
-    for (i = 0; i < *nt; i++) {
-        if (gen_when_same(&t[i], &t[*nt], t[i].cmp))
-            break;
-        if (gen_when_same(&t[i], &t[*nt], gen_when_flip(t[i].cmp))) {
-            neg = !neg;
-            break;
-        }
-    }
-    if (i == *nt)
-        ++*nt;
     if ((f = gen_new(g, n, sizeof(*f) + sizeof(f->c[0]))) == 0)
         return 0;
     f->n = f->cap = 1;
-    f->c[0] = 1u << (i + (neg ? 16 : 0));
+    f->c[0] = gen_when_atom(t, nt, neg);
     return f;
 }
 
@@ -846,43 +1019,38 @@ const gen_local *gen_array_arg(gen_comp *g, gen_code *c, const lang_node *n, con
     return gen_fail(g, n, what), (const gen_local *)0;
 }
 
-/* Jumps to `l` when a u8 array matches the string as `when` says: `whole`,
-   the string and then a 0 unless it fills the array; otherwise only its
-   bytes, as a prefix. Eight bytes at a time, the last word shifted to the
-   length. */
+/* Jumps to `l` when the bytes `b` match the string as `when` says, `whole`
+   or as a prefix: a piece at a time, each loaded, shifted down to its bytes
+   and up to the top when they are fewer than the load, and compared. */
 __attribute__((noinline)) static int gen_string_test(gen_comp *g, gen_code *c, const lang_node *at,
-                                                    const gen_local *b, const lang_node *str,
+                                                    const gen_bytes *b, const lang_node *str,
                                                     int whole, int when, gen_label *l)
 {
-    const uint8_t *lit = (const uint8_t *)str->name;
-    uint32_t m = str->nlen, i, j;
     gen_label *miss = l;
+    gen_piece pc;
+    uint32_t m, i = 0;
     int rv, rk;
 
-    if (b->elem != 1)
-        return gen_fail_plain(g, str, "a string is compared with an array of u8");
-    if (str->nlen > b->count)
-        return gen_fail_plain(g, str, "a string longer than the array it is compared with");
-    if (whole && m < b->count)
-        m++;                        /* the 0 after it */
+    if (gen_string_len(g, b, str, whole, &m) != 0)
+        return -1;
     if (m == 0)
         return when ? gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, l) : 0;
     if (when && (miss = gen_label_new(g)) == 0)
         return -1;
     if ((rv = gen_reg(g, c, at)) < 0 || (rk = gen_reg(g, c, at)) < 0)
         return -1;
-    for (i = 0; i < m; i += 8) {
-        uint32_t k = m - i < 8 ? m - i : 8;
-        uint64_t w = 0;
+    while (gen_string_piece(b, str, m, &i, &pc)) {
+        uint64_t w = pc.lit;
 
-        for (j = 0; j < k; j++)
-            w |= (uint64_t)(j + i < str->nlen ? lit[i + j] : 0) << (8 * j);
-        if (gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, rv, GEN_FP, b->slot + (int)i, 0)) != 0)
+        if (gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | gen_size_of(pc.w), rv, b->base, pc.off, 0)) != 0)
             return -1;
-        if (k < 8 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_LSH, rv, 0, 0, 64 - 8 * (int)k)) != 0)
+        if (pc.p != 0 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_RSH, rv, 0, 0, 8 * pc.p)) != 0)
             return -1;
-        if (k < 8)
-            w <<= 64 - 8 * k;
+        if (pc.k < pc.w) {
+            if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_LSH, rv, 0, 0, 64 - 8 * (int)pc.k)) != 0)
+                return -1;
+            w <<= 64 - 8 * pc.k;
+        }
         if (gen_mov_k(g, c, rk, (int64_t)w) != 0 ||
             gen_jump(g, c, ISA_JMP | ISA_X | ISA_JNE, rv, rk, 0, miss) != 0)
             return -1;
@@ -997,20 +1165,22 @@ int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label
     if (n->kind == N_BINARY && (n->op == T_EQ || n->op == T_NE) &&
         (n->a->kind == N_STRING || n->b->kind == N_STRING)) {
         const lang_node *b = n->a->kind == N_STRING ? n->b : n->a, *s = n->a->kind == N_STRING ? n->a : n->b;
-        const gen_local *bl = gen_array_arg(g, c, b, "a string is compared with a u8 array by name: b == \"…\"");
+        gen_bytes by;
 
-        return bl == 0 ? -1 : gen_string_test(g, c, n, bl, s, 1, n->op == T_EQ ? when : !when, l);
+        if (gen_bytes_of(g, c, b, "a string is compared with a u8 array by name: b == \"…\"", &by) != 0)
+            return -1;
+        return gen_string_test(g, c, n, &by, s, 1, n->op == T_EQ ? when : !when, l);
     }
     if (n->kind == N_CALL && n->a->kind == N_NAME &&
         gen_builtin(n->a->name, n->a->nlen, 0, 0) == GEN_BUILTIN_STARTS) {
         const lang_node *b = n->b, *s = b != 0 ? b->next : 0;
-        const gen_local *bl;
+        gen_bytes by;
 
         if (b == 0 || s == 0 || s->next != 0 || s->kind != N_STRING)
             return gen_fail_start(g, n, "starts takes a u8 array and a string: starts(b, \"…\")");
-        if ((bl = gen_array_arg(g, c, b, "starts takes a u8 array by name: starts(b, \"…\")")) == 0)
+        if (gen_bytes_of(g, c, b, "starts takes a u8 array by name: starts(b, \"…\")", &by) != 0)
             return -1;
-        return gen_string_test(g, c, n, bl, s, 0, when, l);
+        return gen_string_test(g, c, n, &by, s, 0, when, l);
     }
     if (n->kind == N_BINARY && gen_is_compare(n->op))
         return gen_compare(g, c, n, when, l);

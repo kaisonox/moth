@@ -58,6 +58,9 @@ static const moth_field fields[] = {
     { "x", 0, 0, MOTH_T_U64 },
     { "v", 8, 6, MOTH_T_U64 },
     { "s", 56, 0, MOTH_T_S64 },
+    /* bytes, a name's and one that ends where the record does */
+    { "n", 8, 16, MOTH_T_U8 },
+    { "t", 59, 5, MOTH_T_U8 },
 #ifdef MOTH_BE
     /* narrow ones over the same bytes, at offsets no width divides; left
        out for a library that has none, which make same-code may build */

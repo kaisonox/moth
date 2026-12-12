@@ -87,8 +87,14 @@ static const moth_field rec_fields[] = {
     { "x", 0, 0, MOTH_T_U64 },
     { "v", 8, 6, MOTH_T_U64 },
     { "s", 56, 0, MOTH_T_S64 },
+    /* bytes over the same record, as a name a host's record carries */
+    { "name", 8, 16, MOTH_T_U8 },
+    { "tag", 24, 5, MOTH_T_U8 },                /* fewer than a word */
+    { "label", 44, 12, MOTH_T_U8 },             /* a word and a half */
+    { "tail", 59, 5, MOTH_T_U8 },               /* its last byte the record's */
+    { "x8", 0, 0, MOTH_T_U8 },                  /* one byte, no index */
 };
-static const moth_ctx_type rec = { rec_fields, 3, sizeof(trec) };
+static const moth_ctx_type rec = { rec_fields, 8, sizeof(trec) };
 
 /* A record as a host's own struct lays it out, 40 bytes: narrow fields, at
    offsets no width divides, some big-endian. */
@@ -1315,6 +1321,111 @@ static void test_when(void)
         sprintf(many + strlen(many), " || e.x == %u", n);
     strcat(many, " { return 1 })");
     REFUSE(many, 0, 0, "at most 16 tests");
+#undef L
+}
+
+/* A field of u8 that takes an index, read whole: compared with a string by
+   == and starts, in a body and in a when, where it is tests of words under
+   a mask, none past the field. */
+static void test_ctx_bytes(void)
+{
+    trec t;
+    uint8_t *b = (uint8_t *)&t;
+    moth_lang_error e;
+    moth_chunk *c;
+    const moth_test *w;
+    uint64_t a;
+    uint32_t n;
+    int p;
+
+    memset(&t, 0, sizeof(t));
+    t.x = 3;
+    memcpy(b + 8, "bash", 4);                   /* name, then zeros */
+    memcpy(b + 24, "ab", 2);                    /* tag */
+    memcpy(b + 44, "hello world!", 12);         /* label, whole */
+    memcpy(b + 59, "abcde", 5);                 /* tail, whole */
+
+#define L(cond) "host.later(1, fn(e) when " cond " { return 1 })"
+    WHEN(L("e.name == \"bash\""), &t, 1);
+    WHEN(L("e.name == \"bas\""), &t, 0);         /* a 0 follows it, and h is not one */
+    WHEN(L("e.name == \"bashx\""), &t, 0);
+    WHEN(L("\"bash\" == e.name"), &t, 1);
+    WHEN(L("e.name != \"bash\""), &t, 0);
+    WHEN(L("e.name != \"zsh\""), &t, 1);
+    WHEN(L("starts(e.name, \"bas\")"), &t, 1);
+    WHEN(L("starts(e.name, \"bat\")"), &t, 0);
+    WHEN(L("starts(e.name, \"\")"), &t, 1);
+    WHEN(L("!starts(e.name, \"ba\")"), &t, 0);
+    WHEN(L("!(e.name == \"bash\") || e.x == 3"), &t, 1);
+    WHEN(L("(e.name == \"sh\" || e.name == \"bash\") && e.x == 3"), &t, 1);
+    WHEN(L("e.label == \"hello world!\""), &t, 1);   /* fills it: no 0 after */
+    WHEN(L("e.label == \"hello world?\""), &t, 0);
+    WHEN(L("starts(e.label, \"hello wo\")"), &t, 1);
+    WHEN(L("starts(e.label, \"hello wox\")"), &t, 0);
+    WHEN(L("e.tag == \"ab\""), &t, 1);
+    WHEN(L("starts(e.tag, \"abc\")"), &t, 0);
+    WHEN(L("e.tail == \"abcde\""), &t, 1);
+    WHEN(L("e.tail == \"abcdf\""), &t, 0);
+    WHEN(L("starts(e.tail, \"abc\")"), &t, 1);
+
+    /* in a body, the same */
+#define B(body) "host.later(1, fn(e) { " body " })"
+    CHECK_EQ(when_run(B("if e.name == \"bash\" { return 1 }\nreturn 2"), &t, 0, &a, &p, __LINE__), 0);
+    CHECK_EQ(a, 1);
+    CHECK_EQ(when_run(B("if starts(e.label, \"hello\") && e.tail != \"abcdx\" { return 1 }\nreturn 2"),
+                      &t, 0, &a, &p, __LINE__), 0);
+    CHECK_EQ(a, 1);
+    CHECK_EQ(when_run(B("if e.label == \"hello world\" { return 1 }\nreturn 2"), &t, 0, &a, &p, __LINE__), 0);
+    CHECK_EQ(a, 2);
+    CHECK_EQ(when_run(B("if starts(e.tag, \"a\") { return 1 }\nreturn 2"), &t, 0, &a, &p, __LINE__), 0);
+    CHECK_EQ(a, 1);
+#undef B
+
+    /* the host's tests: a word under a mask, and the last word of a field
+       that ends inside one, read where the field ends */
+    c = compile(L("e.label == \"hello world!\" && e.name == \"bash\""), &e);
+    CHECK(c != 0);
+    if (c != 0) {
+        w = moth_chunk_when(c, 1, &n);
+        CHECK_EQ(n, 3);
+        if (w != 0 && n == 3) {
+            CHECK_EQ(w[0].off, 44);
+            CHECK_EQ(w[0].type, MOTH_T_U64);
+            CHECK_EQ(w[0].mask, ~0ULL);
+            CHECK_EQ(w[0].k, 0x6f77206f6c6c6568ULL);     /* "hello wo" */
+            CHECK_EQ(w[1].off, 48);
+            CHECK_EQ(w[1].mask, 0xffffffff00000000ULL);
+            CHECK_EQ(w[1].k, 0x21646c7200000000ULL);     /* "rld!" in the top half */
+            CHECK_EQ(w[2].off, 8);
+            CHECK_EQ(w[2].mask, 0xffffffffffULL);        /* "bash" and its 0 */
+            CHECK_EQ(w[2].k, 0x68736162ULL);
+            CHECK_EQ(w[2].cmp, MOTH_EQ);
+        }
+        release(c);
+    }
+    c = compile(L("e.tail != \"abcde\""), &e);         /* one clause: some piece differs */
+    CHECK(c != 0);
+    if (c != 0) {
+        w = moth_chunk_when(c, 1, &n);
+        CHECK_EQ(n, 2);
+        if (w != 0 && n == 2) {
+            CHECK_EQ(w[0].off, 59);
+            CHECK_EQ(w[0].type, MOTH_T_U32);
+            CHECK_EQ(w[0].cmp, MOTH_NE | MOTH_OR);
+            CHECK_EQ(w[1].off, 63);
+            CHECK_EQ(w[1].type, MOTH_T_U8);
+            CHECK_EQ(w[1].cmp, MOTH_NE);
+        }
+        release(c);
+    }
+
+    /* what is not one */
+    REFUSE(L("e.x8 == \"a\""), 1, 27, "a field of u8 that takes an index");
+    REFUSE(L("e.v == \"a\""), 1, 27, "a field of u8 that takes an index");
+    REFUSE(L("e.tag == \"abcdef\""), 1, 35, "a string longer than the array");
+    REFUSE(("let lb: u8[4] = \"abc\"\nhost.later(1, fn(e) when lb == \"abc\" { return 1 })"),
+           2, 26, "a when compares a string with a field of the context");
+    REFUSE("host.later(1, fn(e) { return e.name })", 1, 31, "this field takes an index");
 #undef L
 }
 
@@ -2717,6 +2828,7 @@ int main(void)
     test_ctx_index();
     test_ctx_widths();
     test_when();
+    test_ctx_bytes();
     test_named_scope();
     test_names();
     test_state();
