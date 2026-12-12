@@ -365,17 +365,28 @@ static int gen_name_check(gen_comp *g, const lang_node *n, uint8_t kind)
     return 0;
 }
 
-/* The next slot of a kind's table, or a refusal naming the name that does
-   not fit. */
+/* A slot of a kind's table: the next the table never gave, or once it has
+   given them all, one whose count is 0, which no name and no chunk holds and
+   the commit clears; else a refusal naming the name that does not fit. A
+   slot found free stays free while this chunk compiles: only a compile, and
+   a forget, which the host keeps apart from it, add to a count. */
 static int gen_state_slot(gen_comp *g, const lang_node *n, uint8_t kind, uint32_t *idx)
 {
-    uint32_t used = g->s->used[kind] + g->ndecl[kind];
+    moth_state *s = g->s;
+    uint32_t fresh = s->used[kind] + g->nfresh[kind];
 
-    if (used >= g->s->cap[kind])
-        return gen_fail(g, n, kind == MOTH_K_GLOBAL ? "the state holds no more globals"
-                                                    : "the state holds no more percpu values");
-    *idx = used;
-    return 0;
+    if (fresh < s->cap[kind]) {
+        g->nfresh[kind]++;
+        *idx = fresh;
+        return 0;
+    }
+    for (; g->reuse[kind] < s->used[kind]; g->reuse[kind]++)
+        if (__atomic_load_n(&s->refs[gen_ref(s, kind, g->reuse[kind])], __ATOMIC_ACQUIRE) == 0) {
+            *idx = g->reuse[kind]++;
+            return 0;
+        }
+    return gen_fail(g, n, kind == MOTH_K_GLOBAL ? "the state holds no more globals"
+                                                : "the state holds no more percpu values");
 }
 
 /* A name of the state the chunk declares first, of `kind` and `type`: a
@@ -392,7 +403,8 @@ static gen_sym *gen_sym_new(gen_comp *g, const lang_node *n, uint8_t kind, uint8
     sym->nlen = n->nlen;
     sym->kind = kind;
     sym->type = type;
-    g->ndecl[kind]++;
+    sym->added = 1;
+    sym->seq = g->ndecl[kind]++;
     sym->next = g->syms;
     g->syms = sym;
     return sym;

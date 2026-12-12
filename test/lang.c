@@ -2275,10 +2275,82 @@ static void test_spaces(void)
     CHECK_EQ(space_value(s, 2, "n"), (uint64_t)-1);
     moth_chunk_free(a, &A);
 
-    /* a forgotten name's slot is not given to another */
+    /* the table has given every slot, and the old n's and p's, which no name
+       and no chunk holds now, go to new names, starting at 0 */
     CHECK_EQ(RUN_SP(s, 4, "global a: u64 = 1\nreturn a"), 1);
-    REFUSE_SP(s, 4, "global b: u64", 1, 8, "no more globals");
-    REFUSE_SP(s, 4, "percpu q: u64\npercpu w: u64", 2, 8, "no more percpu values");
+    CHECK_EQ(RUN_SP(s, 4, "global b: u64\nreturn b"), 0);
+    CHECK_EQ(RUN_SP(s, 4, "percpu q: u64\npercpu w: u64\nreturn q + w"), 0);
+    REFUSE_SP(s, 4, "global c: u64", 1, 8, "no more globals");
+    REFUSE_SP(s, 4, "percpu e: u64", 1, 8, "no more percpu values");
+    moth_state_free(s, &A);
+}
+
+/* A slot goes to another name once no name and no chunk holds it: a chunk
+   freed after its names are forgotten gives them back, and one still held
+   keeps them, whatever its programs may yet write. */
+static void test_slot_reuse(void)
+{
+    moth_state *s;
+    moth_chunk *a, *b;
+    moth_exec x;
+    tuser u = { 0 };
+    trec ctx;
+    uint64_t r;
+    uint32_t cpu;
+
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK(moth_state_new(&s, &pv, 2, 1, NCPU, &A) == 0);
+
+    /* a unit that is loaded, run, and unloaded, again and again, each time
+       in a space of its own: past the table's size */
+    for (cpu = 0; cpu < 8; cpu++) {
+        if ((a = compile_in(s, 10 + cpu,
+                            "global hits: u64 = 7\nglobal seen: u64\npercpu lane: u64\n"
+                            "host.later(1, fn(e) { hits += 1; seen = 1; lane += 1 })", __LINE__)) == 0)
+            break;
+        memset(&u, 0, sizeof(u));                   /* what the host kept of the last */
+        CHECK_EQ(moth_chunk_run(a, &x, &u, &r), 0);
+        CHECK_EQ(run_fn(a, 1, &ctx, cpu % NCPU, &r), 0);
+        CHECK_EQ(space_value(s, 10 + cpu, "hits"), 8);
+        CHECK_EQ(space_value(s, 10 + cpu, "seen"), 1);
+        CHECK_EQ(space_value(s, 10 + cpu, "lane"), 1);
+        moth_chunk_free(a, &A);
+        moth_state_forget(s, 10 + cpu, &A);
+    }
+    CHECK_EQ(state_names(s), 0);
+
+    /* forgotten while a chunk that names it is held: the slot stays the old
+       name's, and a new one does not get it until the chunk is freed */
+    if ((a = compile_in(s, 1, "global old: u64\npercpu op: u64\n"
+                              "host.later(1, fn(e) { old += 1; op += 1 })", __LINE__)) == 0)
+        return;
+    CHECK_EQ(moth_chunk_run(a, &x, &u, &r), 0);
+    moth_state_forget(s, 1, &A);
+    CHECK_EQ(RUN_SP(s, 2, "global one: u64 = 4\nreturn one"), 4);
+    REFUSE_SP(s, 2, "global two: u64", 1, 8, "no more globals");
+    REFUSE_SP(s, 2, "percpu tp: u64", 1, 8, "no more percpu values");
+    CHECK_EQ(run_fn(a, 1, &ctx, 0, &r), 0);         /* writes a slot no name has */
+    CHECK_EQ(run_fn(a, 1, &ctx, NCPU - 1, &r), 0);
+    CHECK_EQ(space_value(s, 2, "one"), 4);
+
+    /* a second chunk that names a name holds its slot too: forgotten, the
+       slot waits for the last of them */
+    if ((b = compile_in(s, 2, "host.later(1, fn(e) { one += 1 })", __LINE__)) == 0)
+        return;
+    CHECK_EQ(moth_chunk_run(b, &x, &u, &r), 0);
+    moth_state_forget(s, 2, &A);
+    moth_chunk_free(a, &A);                         /* old's and op's slots are free */
+    CHECK_EQ(RUN_SP(s, 3, "global two: u64\npercpu tp: u64\nreturn two + tp"), 0);
+    REFUSE_SP(s, 3, "global three: u64", 1, 8, "no more globals");
+    CHECK_EQ(run_fn(b, 1, &ctx, 0, &r), 0);
+    CHECK_EQ(space_value(s, 3, "two"), 0);          /* b writes one's slot, not two's */
+    moth_chunk_free(b, &A);
+    CHECK_EQ(RUN_SP(s, 3, "global three: u64\nreturn three"), 0);
+
+    /* a refused chunk holds nothing: a slot it would have taken is still free */
+    moth_state_forget(s, 3, &A);
+    REFUSE_SP(s, 4, "global x1: u64\nglobal x2: u64\nreturn nope", 3, 8, "no such name");
+    CHECK_EQ(RUN_SP(s, 4, "global x1: u64 = 1\nglobal x2: u64 = 2\nreturn x1 + x2"), 3);
     moth_state_free(s, &A);
 }
 
@@ -2564,6 +2636,7 @@ int main(void)
     test_fn_per_chunk();
     test_dotted_name();
     test_spaces();
+    test_slot_reuse();
     test_refusals();
     test_limits();
     printf("lang: %d checks, %d failed\n", checks, fails);

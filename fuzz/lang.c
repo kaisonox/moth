@@ -46,11 +46,20 @@ static void fz_where(const moth_chunk *c, const moth_exec *x, int rc, const char
         abort();
 }
 
+/* What a chunk left: the top level's end, and every name's value once each
+   function has run. */
+typedef struct fz_seen {
+    int rc;
+    uint64_t answer;
+    uint32_t n;
+    uint64_t v[32];
+} fz_seen;
+
 /* Compiles and runs `src` against `s`: 0 if it compiled. Each function runs
    on two contexts that differ by CPU and on one of zeros, and where its
    `when` would have the host skip the run, the run answers 0 and changes
-   nothing (L14). */
-static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size)
+   nothing (L14). What it left goes in `seen`, if not 0. */
+static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size, fz_seen *seen)
 {
     static const moth_lang_limits lim = { 16 << 10, 0, 0, 0 };
     uint64_t ctx[8], r, before[32], after[32];
@@ -70,6 +79,10 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size)
     if (x.steps > moth_chunk_prog(c, 0)->cost)
         abort();
     fz_where(c, &x, rc, src, size, &line, &col);
+    if (seen != 0) {
+        seen->rc = rc;
+        seen->answer = rc == 0 ? r : 0;
+    }
     for (i = 1; i < moth_chunk_nprogs(c); i++)
         for (k = 0; k < 3; k++) {
             cpu = k & 1;
@@ -90,6 +103,8 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size)
                          memcmp(before, after, nb * sizeof(before[0])) != 0))
                 abort();
         }
+    if (seen != 0)
+        seen->n = fz_values(s, seen->v, 32);
     moth_chunk_free(c, &A);
     return 0;
 }
@@ -245,9 +260,13 @@ static void fz_ways(const char *src, size_t size)
 }
 
 /* Twice in one space of one state, so the second meets every name the first
-   left; then those forgotten, and once in another space. */
+   left; then those forgotten, and once in another space. With every chunk
+   freed and every name forgotten, no slot is held, so the last compiles and
+   runs as the first did in a state that was new: a slot given again starts
+   at 0, and one the first two took is no reason to refuse it. */
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
+    static fz_seen first, last;
     moth_state *s;
     char *src;
     moth_name nm;
@@ -258,10 +277,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     /* a copy of its own size, so ASan sees a read past the text */
     src = malloc(size ? size : 1);
     memcpy(src, data, size);
-    if (fz_one(s, 0, src, size) == 0) {
-        (void)fz_one(s, 0, src, size);
+    if (fz_one(s, 0, src, size, &first) == 0) {
+        (void)fz_one(s, 0, src, size, 0);
         moth_state_forget(s, 0, &A);
-        (void)fz_one(s, 1, src, size);
+        if (fz_one(s, 1, src, size, &last) != 0 || last.rc != first.rc ||
+            last.answer != first.answer || last.n != first.n ||
+            memcmp(last.v, first.v, first.n * sizeof(first.v[0])) != 0)
+            abort();
     }
     fz_ways(src, size);
     free(src);

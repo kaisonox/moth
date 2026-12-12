@@ -499,12 +499,14 @@ names, so nothing in the state moves once a program can reach it:
 | one state | the host makes it, and compiles every chunk against it. A name in it is visible to every later chunk of its space |
 | globals | one table of 8-byte slots, its size fixed when the state is made |
 | percpu values | one table of 8-byte slots for each CPU, sized the same way |
-| a full table | the chunk that declares one name too many is refused, naming it |
+| a full table | its slots are each given once, in order; past the last, a slot nothing holds goes to a new name, at 0 on every CPU. The chunk that declares one name more than that is refused, naming it |
+| what holds a slot | the name that has it, and each chunk whose programs name it, one each while the chunk lives. A program holds the slot's address, so a name forgotten while a chunk that named it is held keeps its slot for that chunk, which may still write it |
 | a chunk that compiles | its new names enter the state, each with a slot of its own, before its top level runs |
 | a chunk refused | no name of it enters the state, and it takes no slot |
 | a function rerun | a new program for the same name reads and writes the same slots, so a counter goes on from where the old one left it |
 | a top level that faults | what ran stays: its new names, and what it stored. A function it handed the host may already hold their slots |
-| `drop x`, forgetting a space | forgets the names. Their slots are not given to another until the host empties the state: a chunk that named one may not be freed yet, and its programs hold the slot's address. So a name's life and its slot's are not the same, which is §12's row and §14's |
+| `drop x`, forgetting a space | forgets the names. Each slot goes to another name once the last chunk that named it is freed: a name's life and its slot's are not the same. A host that unloads a unit frees its chunks and forgets its space, in either order, and the unit's slots are free when both are done |
+| who may free a chunk, and when | any thread, at the same time as a compile or a forget, once no run is inside it: freeing a chunk lets go of its slots with one atomic each and touches nothing else of the state. The compile that gives a slot again clears it then, and the host's wait for the last run, which freeing the chunk's code needs anyway, puts what those runs stored before the clear. No lock, and nothing on the path of a run |
 | emptying the state | the host's, when no program of it can run: it frees the state and makes another |
 
 A `let` at top level belongs to its chunk, and a named function too: the
@@ -523,7 +525,6 @@ functions with it.
 | a hash table, shared, insert-only from a function, slots claimed by compare-and-swap | `global m: map[…]` | a map type, and the same helpers |
 | a capture block per call, read-only, after the context | captures | the host copies it in when it takes the function; the program reads it as context |
 | freeing a program or a table once no run is inside it | a replaced function, `drop` of a table | the host's: a count of runs inside each, or a grace period. moth frees; it cannot know when |
-| giving a slot nothing names any more to another name | `drop` of a global or a percpu value | the state's, and **not** a grace period: a slot needs no run to be outside it, only every chunk that named it to be gone. `moth_chunk_free` already says that, since it unloads the chunk's programs; what is missing is the count |
 | the compiler and the state | everything above | new |
 
 A hash table's helpers take its index as an argument and answer a pointer
@@ -565,12 +566,12 @@ advance that this table should exist.
 | L12 | A chunk means the same however its loops compile: unrolled, repeated by the VM, or as the compiler chooses. One way may be refused where another is not only for a limit: instructions, steps, calls, stack, registers, the compile arena, or the functions a chunk holds, one of which each copy of an unrolled loop that holds a literal makes | `make fuzz-lang`, which compiles each chunk all three ways and compares every run's end, the place of its fault, and every name's value |
 | L13 | A name means one thing in one place, however it is used, and a named function reads the same names wherever it is called | `test_names` and `test_named_scope` in `test/lang.c`: a name a `let` hides, read, written and swapped; one function called at top level and inside a host's function |
 | L14 | A function means the same whether its host tests its `when` before running it or not: a run the tests would skip answers 0 and changes nothing | `make fuzz-lang`, which runs each function a host keeps on each context both ways, through `moth_when_pass` and not, and compares its end and every name's value |
+| L15 | A slot goes to another name only once no name and no chunk holds it, and starts at 0: a chunk compiled after every chunk of a state is freed and every name forgotten means what it means in a state that is new | `make fuzz-lang`, which compiles each chunk twice in one space, forgets it, compiles it in another, and compares the top level's end and every name's value with the first; `test_slot_reuse` in `test/lang.c` |
 
 ## 14. Open
 
 | | What would settle it |
 |---|---|
-| a slot given to another name, rather than held until the state is emptied | a state that runs out: 65536 of a kind, or the fewer its host asked for. Nothing has. The hard half is already answered — a name and the chunks that reach its slot have different lives, so `drop` cannot give the slot back, but the last of those chunks being freed can — and what is missing is bookkeeping: a chunk keeps no list of the slots its programs name, though the compiler built one to compile them. See §12 |
 | a `map` in the language, against a table its provider hands it | a chunk whose author must declare a keyed table the host did not think of. Until one, a provider's table costs the same call and leaves `DESIGN.md` §4 alone; see §12 |
 | per-thread storage | a host that names a thread, and a key it gives the language |
 | an array past 256 bytes, built from others, walked by `for x in`, or outside a `let` | a chunk that needs it, against the 512-byte stack. Every width is built, and indexing: a constant index is an offset and costs nothing, while one that is not costs 8 instructions — the test, the fault it jumps over, and working the address out — and 256 bytes is half of what one path of a program may hold |

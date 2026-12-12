@@ -51,6 +51,9 @@ struct moth_chunk {
     uint32_t when_at[GEN_MAX_PROGS], nwhen[GEN_MAX_PROGS];
     gen_fault *faults;          /* every program's, each laid out: `prog` and `pc` */
     uint32_t nfaults;
+    uint32_t *refs;             /* the state's counts, which outlive the chunk */
+    uint32_t *slots;            /* where in them the count of each slot its programs name is */
+    uint32_t nslots;            /* each holding one of those counts */
 };
 
 static uint64_t chunk_fault(moth_exec *x, uint64_t code, uint64_t a2, uint64_t a3,
@@ -188,6 +191,13 @@ void moth_chunk_free(moth_chunk *c, const moth_alloc *a)
         a->free(a->ud, c->tests);
     if (c->faults != 0)
         a->free(a->ud, c->faults);
+    /* the slots its programs named: once no name and no chunk holds one, a
+       compile may clear it and give it another name. The host frees a chunk
+       once no run is inside it, so what its runs stored comes before this */
+    for (i = 0; i < c->nslots; i++)
+        __atomic_fetch_sub(&c->refs[c->slots[i]], 1, __ATOMIC_RELEASE);
+    if (c->slots != 0)
+        a->free(a->ud, c->slots);
     a->free(a->ud, c);
 }
 
@@ -218,9 +228,12 @@ int moth_state_new(moth_state **out, const moth_provider *pv, uint32_t nglobals,
     }
     for (i = 0; i < pv->nhelpers; i++)
         s->helpers[CHUNK_NLANG + i] = pv->helpers[i];
-    if (nglobals + npercpu != 0 &&
-        (s->names = a->alloc(a->ud, (nglobals + npercpu) * sizeof(*s->names))) == 0)
-        goto fail;
+    if (nglobals + npercpu != 0) {
+        if ((s->names = a->alloc(a->ud, (nglobals + npercpu) * sizeof(*s->names))) == 0 ||
+            (s->refs = a->alloc(a->ud, (nglobals + npercpu) * sizeof(*s->refs))) == 0)
+            goto fail;
+        __builtin_memset(s->refs, 0, (nglobals + npercpu) * sizeof(*s->refs));
+    }
     /* a table of no slots is one a program never names; the VM wants a map */
     if (moth_map_init(&s->maps[MOTH_K_GLOBAL], MOTH_MAP_ARRAY, 8 * (nglobals ? nglobals : 1), 1, 1, a) != 0)
         goto fail;
@@ -251,17 +264,30 @@ void moth_state_free(moth_state *s, const moth_alloc *a)
         moth_map_fini(&s->maps[i], a);
     if (s->names != 0)
         a->free(a->ud, s->names);
+    if (s->refs != 0)
+        a->free(a->ud, s->refs);
     if (s->helpers != 0)
         a->free(a->ud, s->helpers);
     a->free(a->ud, s);
 }
 
+/* Slot `idx` of `kind` as a new name finds it: 0, on every CPU's copy. */
+static void chunk_clear(moth_state *s, uint8_t kind, uint32_t idx)
+{
+    const moth_map *m = &s->maps[kind];
+    uint32_t cpu;
+
+    for (cpu = 0; cpu < m->ncpu; cpu++)
+        __builtin_memset(m->data + (uint64_t)cpu * m->stride + 8u * idx, 0, 8);
+}
+
 /* The names a chunk declared that the state did not have, in the order of
-   their slots, which is the order of the text. All of them, or none. */
+   the text, the globals before the percpu values, each holding its slot. A
+   slot given before, which no name and no chunk held, starts at 0 again.
+   All of them, or none. */
 static int chunk_commit(moth_state *s, const gen_comp *g, const moth_alloc *a)
 {
-    /* where a kind's new names start: the globals it declared, then the
-       percpu values, each in the order of their slots */
+    /* where a kind's new names start */
     uint32_t at[GEN_NKINDS], base = s->nnames, n = 0, i;
     const gen_sym *sym;
     chunk_name *cn;
@@ -273,9 +299,9 @@ static int chunk_commit(moth_state *s, const gen_comp *g, const moth_alloc *a)
     if (n != 0)
         __builtin_memset(&s->names[base], 0, n * sizeof(*s->names));
     for (sym = g->syms; sym != 0; sym = sym->next) {
-        if (sym->idx < s->used[sym->kind])
+        if (!sym->added)
             continue;                   /* a name the state already had */
-        cn = &s->names[at[sym->kind] + sym->idx - s->used[sym->kind]];
+        cn = &s->names[at[sym->kind] + sym->seq];
         cn->nlen = sym->nlen;
         cn->space = g->space;
         cn->kind = sym->kind;
@@ -285,9 +311,16 @@ static int chunk_commit(moth_state *s, const gen_comp *g, const moth_alloc *a)
             goto fail;
         __builtin_memcpy(cn->name, sym->name, sym->nlen);
     }
+    for (sym = g->syms; sym != 0; sym = sym->next) {
+        if (!sym->added)
+            continue;
+        if (sym->idx < s->used[sym->kind])
+            chunk_clear(s, sym->kind, sym->idx);
+        __atomic_fetch_add(&s->refs[gen_ref(s, sym->kind, sym->idx)], 1, __ATOMIC_RELAXED);
+    }
     s->nnames += n;
     for (i = 0; i < GEN_NKINDS; i++)
-        s->used[i] += g->ndecl[i];
+        s->used[i] += g->nfresh[i];
     return 0;
 fail:
     for (i = base; i < base + n; i++)
@@ -299,7 +332,8 @@ fail:
 static int chunk_build(moth_chunk *c, moth_state *s, gen_comp *g, const moth_alloc *a,
                        moth_lang_error *e)
 {
-    uint32_t i, ntests = 0;
+    uint32_t i, n, ntests = 0;
+    const gen_sym *sym;
     moth_error le;
 
     for (i = 0; i < g->nprogs; i++)
@@ -341,8 +375,19 @@ static int chunk_build(moth_chunk *c, moth_state *s, gen_comp *g, const moth_all
         c->result[i] = g->progs[i].answer;
         c->nprogs = i + 1;
     }
+    /* every name of the state it reaches holds its slot while the chunk lives */
+    n = 0;
+    for (sym = g->syms; sym != 0; sym = sym->next)
+        n++;
+    if (n != 0 && (c->slots = a->alloc(a->ud, n * sizeof(*c->slots))) == 0)
+        return lang_fail(e, 0, 0, "no memory for the chunk's slots", 0, 0);
     if (chunk_commit(s, g, a) != 0)
         return lang_fail(e, 0, 0, "no memory for the chunk's names", 0, 0);
+    c->refs = s->refs;
+    for (sym = g->syms; sym != 0; sym = sym->next) {
+        c->slots[c->nslots] = gen_ref(s, sym->kind, sym->idx);
+        __atomic_fetch_add(&c->refs[c->slots[c->nslots++]], 1, __ATOMIC_RELAXED);
+    }
     return 0;
 }
 
@@ -488,6 +533,8 @@ void moth_state_forget(moth_state *s, uint32_t space, const moth_alloc *a)
 
     for (i = 0; i < s->nnames; i++) {
         if (s->names[i].space == space) {
+            __atomic_fetch_sub(&s->refs[gen_ref(s, s->names[i].kind, s->names[i].slot)], 1,
+                               __ATOMIC_RELEASE);
             a->free(a->ud, s->names[i].name);
             continue;
         }

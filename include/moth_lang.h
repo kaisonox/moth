@@ -116,8 +116,11 @@ typedef struct moth_lang_error {
 /* The names chunks leave behind and the tables that hold their values: one
    of 8-byte slots for globals, and one for each of `ncpu` CPUs for percpu
    values, each its size fixed here. Nothing in them moves while the state
-   lives. Compiles, forgetting, and reading its names are the host's to
-   serialize. */
+   lives. A slot is held by the name that has it and by each chunk whose
+   programs name it; once nothing holds it, a compile that finds the table
+   full gives it to a new name, at 0. Compiles, forgetting, and reading its
+   names are the host's to serialize; moth_chunk_free is not, and may run
+   at the same time as any of them, in any thread. */
 typedef struct moth_state moth_state;
 
 int moth_state_new(moth_state **out, const moth_provider *pv, uint32_t nglobals,
@@ -148,8 +151,9 @@ typedef struct moth_name {
 /* 0 and the i-th name, in the order they entered the state, or -1 past the last. */
 int moth_state_name(const moth_state *s, uint32_t i, moth_name *out);
 
-/* Forgets every name of `space`. Their slots are not given to another name:
-   a program the host still holds may write them. */
+/* Forgets every name of `space`. A slot of one goes to another name once
+   every chunk that named it is freed too: until then a program the host
+   holds may write it. */
 void moth_state_forget(moth_state *s, uint32_t space, const moth_alloc *a);
 
 typedef struct moth_chunk moth_chunk;
@@ -206,6 +210,10 @@ const moth_test *moth_chunk_when(const moth_chunk *c, uint32_t idx, uint32_t *n)
 /* 1 when the context passes the tests: every clause, and in a clause one test. */
 int moth_when_pass(const moth_test *t, uint32_t n, const void *ctx);
 
+/* Once no run is inside any of its programs: what those runs stored is the
+   host's to make seen by this thread first, as freeing code a CPU may be
+   running already asks. It lets go of the state's slots its programs name,
+   which a later compile may give another name. */
 void moth_chunk_free(moth_chunk *c, const moth_alloc *a);
 
 /* What ended a run that the language ends: 0 when it was not the language. */

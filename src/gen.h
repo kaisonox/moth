@@ -50,10 +50,27 @@ struct moth_state {
     moth_map maps[MOTH_MAX_MAPS];
     moth_map *mapp[MOTH_MAX_MAPS];
     uint32_t nmaps;             /* 1 when it holds no percpu value */
-    uint32_t cap[GEN_NKINDS], used[GEN_NKINDS];     /* slots, by moth_kind */
+    uint32_t cap[GEN_NKINDS], used[GEN_NKINDS];     /* slots, by moth_kind; used is the most
+                                                       ever given, each slot past it new */
     chunk_name *names;          /* cap[0] + cap[1] of them */
     uint32_t nnames;
+    uint32_t *refs;             /* for each slot, gen_ref's: what holds it */
 };
+
+/* Where in `s->refs` the count of slot `idx` of `kind` is: what holds the
+   slot, a name of the state that has it and each chunk whose programs name
+   it, one each. A slot whose count is 0 is free to give another name. Only
+   a compile and a forget add to a count or read one, and the host
+   serializes those; a chunk freed takes its own from any thread, at once,
+   so every change is atomic. A kind's counts follow the kinds' before it. */
+static inline uint32_t gen_ref(const moth_state *s, uint8_t kind, uint32_t idx)
+{
+    uint32_t k;
+
+    for (k = 0; k < kind; k++)
+        idx += s->cap[k];
+    return idx;
+}
 
 /* A name of the state the chunk reaches: one it declares, or one the state
    already had. Its kind says which table its slot is in. */
@@ -64,6 +81,8 @@ typedef struct gen_sym {
     uint8_t kind;               /* moth_kind */
     uint8_t type;
     uint8_t declared;           /* by this chunk */
+    uint8_t added;              /* and new to the state: its slot is this chunk's to commit */
+    uint32_t seq;               /* if added, among the names of its kind it adds, in the text */
     struct gen_sym *next;
 } gen_sym;
 
@@ -172,6 +191,8 @@ typedef struct gen_comp {
     uint32_t nprogs;
     gen_sym *syms;
     uint32_t ndecl[GEN_NKINDS]; /* new to the state, by moth_kind */
+    uint32_t nfresh[GEN_NKINDS];    /* of those, the slots past the state's used */
+    uint32_t reuse[GEN_NKINDS];     /* where to look for a slot free again, past those taken */
     gen_fn *fns;                /* the chunk's own functions, latest first */
     gen_ool *ools;              /* every one compiled for a program, to free */
     gen_fault *faults;          /* every program's, from the host's allocator, not the
