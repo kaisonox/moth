@@ -180,7 +180,7 @@ static int fz_a_limit(const char *what)
     static const char *const limits[] = {
         "past the instructions",            /* copies of an unrolled loop */
         "longest run passes",               /* a repeated loop's steps */
-        "past 8 deep",                      /* a repeated loop is a call */
+        "past 8 deep",                      /* a repeated loop holds an entry, as a call does */
         "MOTH_MAX_CALLS",
         "512-byte stack",
         "fits the stack below",
@@ -210,7 +210,7 @@ static int fz_same_name(const moth_name *a, const moth_name *b)
 
 /* Every way that compiled ends each run as the others do and leaves the same
    names with the same values. A way may be refused where another is not only
-   for a limit: a repeated loop costs more steps and a call deeper, and an
+   for a limit: a repeated loop costs more steps and an entry deeper, and an
    unrolled one more instructions. A loop that holds a function literal makes a program for
    each copy where it unrolls, so ways with other counts of programs number
    the host's handles otherwise, and are not compared. */

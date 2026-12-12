@@ -70,11 +70,17 @@
 #define ISA_PSEUDO_MAP_VALUE 6                          /* src_reg: map_val(map_by_idx(imm)) + next_imm */
 #define ISA_PSEUDO_CALL 1                               /* CALL src_reg: pc + 1 + imm, a function of the
                                                            program's own. In the load's copy, imm is that
-                                                           pc and off the caller's frame */
-#define ISA_MOTH_REPEAT 3                               /* CALL src_reg, moth's own: that function called
-                                                           up to off times (1 to 32767), r1 of them, in the
-                                                           caller's frame; see DESIGN.md §4b. In the load's
-                                                           copy, imm is its pc */
+                                                           pc, off the caller's frame, and dst the loops
+                                                           open at the call */
+
+/* Jump codes RFC 9669 leaves unused, moth's own: a loop the VM runs, with no
+   jump back in the program as written (DESIGN.md §4b). In the load's copy,
+   src of each is the loop's level, its depth among the loops open in its
+   function, from 1. */
+#define ISA_MOTH_LOOP   0xe0    /* {LOOP, K, JMP}: dst passes, imm at most (1 to 32767), of the
+                                   instructions up to its NEXT at pc + 1 + off */
+#define ISA_MOTH_NEXT   0xf0    /* {NEXT, K, JMP}: the loop's end, dst its LOOP's. In the
+                                   load's copy, imm is the pc of the loop's first instruction */
 
 /* atomic imm */
 #define ISA_FETCH       0x01

@@ -72,6 +72,7 @@ enum {
     GEN_BUILTIN_CONV        /* u8(x) … s64(x) */
 };
 
+#define GEN_TOO_DEEP "functions and loops the VM runs, inside one another, past 8 deep"
 #define GEN_NO_CTX "a function with a name does not see the context of the function it is called inside"
 #define GEN_NO_CAPTURE "a function cannot read a let of the code around it: a capture is not built"
 

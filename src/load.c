@@ -1,6 +1,7 @@
 /* The load: every check a run relies on, so that a run checks only addresses.
-   No jump goes backward, so every program ends and its longest path is its
-   worst case. */
+   No jump goes backward, and a loop is a LOOP and its NEXT, which the VM
+   runs at most the LOOP's imm times, so every program ends and its longest
+   path, each loop's pass taken as often as it may be, is its worst case. */
 #include "moth.h"
 #include "isa.h"
 
@@ -108,13 +109,9 @@ static moth_load_err load_jmp(moth_insn *in, uint32_t pc, uint32_t n, const moth
         }
         return MOTH_OK;
     case ISA_CALL:
-        if (ISA_SRCREG(in) == ISA_MOTH_REPEAT) {
-            if (!jmp64 || x || ISA_DST(in) != 0 || in->off <= 0)
-                LOAD_FAIL(MOTH_E_FIELD, "a repeated CALL has dst 0 and offset 1 to 32767");
-        } else if (!jmp64 || x || in->off != 0 || ISA_DST(in) != 0) {
+        if (!jmp64 || x || in->off != 0 || ISA_DST(in) != 0)
             LOAD_FAIL(MOTH_E_FIELD, "CALL is {CALL, K, JMP} with dst and offset 0");
-        }
-        if (ISA_SRCREG(in) == ISA_PSEUDO_CALL || ISA_SRCREG(in) == ISA_MOTH_REPEAT) {
+        if (ISA_SRCREG(in) == ISA_PSEUDO_CALL) {
             int64_t t = (int64_t)pc + 1 + in->imm;
 
             if (t <= (int64_t)pc)
@@ -134,6 +131,20 @@ static moth_load_err load_jmp(moth_insn *in, uint32_t pc, uint32_t n, const moth
     case ISA_EXIT:
         if (!jmp64 || x || in->regs != 0 || in->off != 0 || in->imm != 0)
             LOAD_FAIL(MOTH_E_FIELD, "EXIT is {EXIT, K, JMP} with every field 0");
+        return MOTH_OK;
+    case ISA_MOTH_LOOP:
+        if (!jmp64)
+            LOAD_FAIL(MOTH_E_OPCODE, "no such jump code");
+        if (x || ISA_SRCREG(in) != 0 || ISA_DST(in) > 9 || in->off < 0 || in->imm < 1 || in->imm > 32767)
+            LOAD_FAIL(MOTH_E_FIELD, "LOOP is {LOOP, K, JMP} with dst r0 to r9, offset 0 or more "
+                                    "and imm 1 to 32767");
+        *target = (int64_t)pc + 2 + in->off;   /* no pass: past its NEXT */
+        return MOTH_OK;
+    case ISA_MOTH_NEXT:
+        if (!jmp64)
+            LOAD_FAIL(MOTH_E_OPCODE, "no such jump code");
+        if (x || ISA_SRCREG(in) != 0 || ISA_DST(in) > 9 || in->off != 0 || in->imm != 0)
+            LOAD_FAIL(MOTH_E_FIELD, "NEXT is {NEXT, K, JMP} with dst r0 to r9 and every other field 0");
         return MOTH_OK;
     case ISA_JEQ: case ISA_JGT: case ISA_JGE: case ISA_JSET: case ISA_JNE:
     case ISA_JSGT: case ISA_JSGE: case ISA_JLT: case ISA_JLE: case ISA_JSLT:
@@ -247,9 +258,11 @@ static moth_load_err load_wide(const moth_insn *in, uint32_t pc, uint32_t n,
    bounds needs no look at run time.
 
    No jump goes backward, so every way into an instruction comes from one
-   before it: one walk from the first instruction to the last sees each
-   instruction after everything that reaches it. A state is kept only where
-   jumps land, and paths that meet there keep what they agree on. */
+   before it, but for a NEXT's into its loop's first, where the walk claims
+   only what no pass can change (below): one walk from the first instruction
+   to the last sees each instruction after everything that reaches it. A
+   state is kept only where jumps land, and paths that meet there keep what
+   they agree on. */
 
 #define LOAD_ANY        0
 #define LOAD_STACK      1
@@ -358,13 +371,44 @@ static int load_is_call(const moth_insn *in)
     return in->op == (ISA_JMP | ISA_K | ISA_CALL) && ISA_SRCREG(in) == ISA_PSEUDO_CALL;
 }
 
-static int load_is_repeat(const moth_insn *in)
+static int load_is_loop(const moth_insn *in)
 {
-    return in->op == (ISA_JMP | ISA_K | ISA_CALL) && ISA_SRCREG(in) == ISA_MOTH_REPEAT;
+    return in->op == (ISA_JMP | ISA_K | ISA_MOTH_LOOP);
+}
+
+static int load_is_next(const moth_insn *in)
+{
+    return in->op == (ISA_JMP | ISA_K | ISA_MOTH_NEXT);
+}
+
+/* The registers `in` may leave other than it found them, a bit for each. */
+static uint32_t load_writes(const moth_insn *in)
+{
+    uint32_t mode = ISA_MODE(in->op), code = ISA_CODE(in->op);
+
+    switch (ISA_CLASS(in->op)) {
+    case ISA_ALU: case ISA_ALU64: case ISA_LDX: case ISA_LD:
+        return 1u << ISA_DST(in);
+    case ISA_STX:
+        if (mode != ISA_ATOMIC && mode != ISA_PROVEN_X)
+            return 0;
+        if (in->imm == ISA_CMPXCHG)
+            return 1u;
+        return (in->imm & ISA_FETCH) ? 1u << ISA_SRCREG(in) : 0;
+    case ISA_JMP:
+        if (code == ISA_CALL)
+            return 0x3fu;
+        if (code == ISA_MOTH_LOOP || code == ISA_MOTH_NEXT)
+            return 1u << ISA_DST(in);
+        return 0;
+    default:
+        return 0;
+    }
 }
 
 /* What `in` leaves in the registers. A call, to a helper or to a function
-   of the program's own, takes r0 to r5 and leaves r6 to r9. */
+   of the program's own, takes r0 to r5 and leaves r6 to r9. A LOOP and a
+   NEXT leave a count in their register. */
 static void load_step(load_state *s, const moth_insn *in)
 {
     uint32_t cls = ISA_CLASS(in->op), code = ISA_CODE(in->op);
@@ -406,10 +450,95 @@ static void load_step(load_state *s, const moth_insn *in)
         if (code == ISA_CALL)
             for (i = 0; i <= 5; i++)
                 s->r[i] = load_any.r[0];
+        else if (code == ISA_MOTH_LOOP || code == ISA_MOTH_NEXT)
+            s->r[dst] = load_any.r[0];
         break;
     default:
         break;
     }
+}
+
+/* ---- loops ------------------------------------------------------------------
+
+   A LOOP's NEXT is at pc + 1 + off, in its function, and loops nest: one
+   inside another ends before it does. Control enters a loop only at its
+   LOOP, so a jump lands inside the loop it is in or inside one around it,
+   and leaves only forward: past the NEXT, or by EXIT. That keeps the walks
+   below to one each. Walked from the end back, a pass of a loop costs the
+   longest way from its first instruction to its NEXT or out of it, and the
+   LOOP costs its imm passes and then the longest of the ways out. Walked
+   forward, a register the loop's instructions may write claims nothing at
+   its first, so what holds there holds when its NEXT goes back. */
+
+/* The loop `pc` is in, its level, the loops open there, from 0. */
+static uint32_t load_level(const int32_t *rgn, uint32_t pc)
+{
+    uint32_t l = 0;
+    int32_t r;
+
+    for (r = rgn[pc]; r >= 0; r = rgn[r])
+        l++;
+    return l;
+}
+
+/* Whether `t` lies in the loop `pc` lies in, or in one around it. */
+static int load_within(const int32_t *rgn, uint32_t pc, uint32_t t)
+{
+    int32_t r;
+
+    for (r = rgn[pc];; r = rgn[r]) {
+        if (r == rgn[t])
+            return 1;
+        if (r < 0)
+            return 0;
+    }
+}
+
+/* Finds the loops: rgn[pc] is the LOOP of the innermost loop pc is in, or -1
+   (a LOOP is in the loops around it, not its own). Each LOOP and NEXT is
+   told its level in src, a NEXT where its loop starts in imm, and a call of
+   the program's own the loops open at it in dst. */
+static moth_load_err load_loops(moth_insn *code, uint32_t n, const uint8_t *wide, const uint8_t *starts,
+                                int32_t *rgn, moth_error *e)
+{
+    uint32_t open[MOTH_MAX_CALLS], sp = 0, pc, end = 0;
+
+    for (pc = 0; pc < n; pc++) {
+        moth_insn *in = &code[pc];
+
+        if (sp != 0 && starts[pc])
+            return load_fail(e, MOTH_E_JUMP, open[sp - 1], "a loop ends inside its function");
+        rgn[pc] = sp != 0 ? (int32_t)open[sp - 1] : -1;
+        if (sp != 0 && pc == end && (wide[pc] || !load_is_next(in)))
+            return load_fail(e, MOTH_E_JUMP, open[sp - 1], "a LOOP's offset lands on a NEXT");
+        if (wide[pc])
+            continue;
+        if (load_is_loop(in)) {
+            uint32_t nx = pc + 1 + (uint32_t)in->off;
+
+            if (nx >= n)
+                return load_fail(e, MOTH_E_JUMP, pc, "a LOOP's offset lands on a NEXT");
+            if (sp != 0 && nx >= end)
+                return load_fail(e, MOTH_E_JUMP, pc, "a loop inside another ends before it does");
+            if (sp == MOTH_MAX_CALLS)
+                return load_fail(e, MOTH_E_CALLS, pc, "calls and loops open at once are MOTH_MAX_CALLS at most");
+            open[sp++] = pc;
+            end = nx;
+            in->regs = (uint8_t)(ISA_DST(in) | (sp << 4));
+        } else if (load_is_next(in)) {
+            if (sp == 0 || pc != end)
+                return load_fail(e, MOTH_E_JUMP, pc, "a NEXT ends the loop whose LOOP's offset lands on it");
+            if (ISA_DST(in) != ISA_DST(&code[open[sp - 1]]))
+                return load_fail(e, MOTH_E_FIELD, pc, "a NEXT has its LOOP's dst");
+            in->regs = (uint8_t)(ISA_DST(in) | (sp << 4));
+            in->imm = (int32_t)open[sp - 1] + 1;
+            if (--sp != 0)
+                end = open[sp - 1] + 1 + (uint32_t)code[open[sp - 1]].off;
+        } else if (load_is_call(in)) {
+            in->regs = (uint8_t)((in->regs & 0xf0) | sp);
+        }
+    }
+    return MOTH_OK;
 }
 
 /* ---- the program's own functions -------------------------------------------
@@ -427,22 +556,17 @@ static void load_step(load_state *s, const moth_insn *in)
    stack's bottom on the deepest way into it. An address not made from r10 by
    constants is checked at run time against the whole stack, not a frame.
 
-   A repeated call enters its function in the caller's frame: its r10 is the
-   caller's, so the caller's slots are its own by the same offsets, and its
-   frame is at least the caller's. Each call of it starts with r6 to r9 as
-   the caller had them at the call, so the walk enters it with what they
-   held at every call into it, and walks it once. A function is entered by
-   calls of one kind. */
+   A call and a loop each hold one of MOTH_MAX_CALLS entries while they are
+   open: a function's depth is the entries held on the deepest way into it,
+   a loop of level l in it holds one more than l - 1 loops around it, and a
+   call inside l loops gives the callee its depth plus l plus 1. */
 
 typedef struct load_fn {
     uint32_t start, end;        /* its instructions */
     int32_t low;                /* the deepest offset below its r10 it makes */
     uint32_t frame;             /* bytes below its r10 it takes */
     uint32_t base;              /* bytes its callers' frames take, on the deepest way in */
-    uint32_t depth;             /* calls open while it runs, on the deepest way in */
-    uint8_t repeat;             /* entered by repeated calls, in the caller's frame */
-    uint8_t entered;            /* the walk has met a call into it: */
-    load_state entry;           /* r6 to r9 at every one */
+    uint32_t depth;             /* calls and loops open while it runs, on the deepest way in */
 } load_fn;
 
 /* The function `pc` is in. */
@@ -501,8 +625,6 @@ static moth_load_err load_walk(moth_insn *code, uint32_t n, const uint8_t *wide,
         __builtin_memset(seen, 0, nslot);
     cur.r[1].kind = LOAD_CTX;   /* the first function is entered with the context */
     *ctx = 0;
-    for (i = 0; i < nfn; i++)
-        fn[i].entered = 0;
 
     for (pc = 0; pc < n; pc++) {
         moth_insn *in = &code[pc];
@@ -512,9 +634,6 @@ static moth_load_err load_walk(moth_insn *code, uint32_t n, const uint8_t *wide,
         if (fi + 1 < nfn && pc == fn[fi + 1].start) {
             fi++;
             cur = load_any;     /* entered by a call: r1 to r5 are its arguments */
-            if (fn[fi].repeat && fn[fi].entered)
-                for (i = 6; i <= 9; i++)
-                    cur.r[i] = fn[fi].entry.r[i];
             live = 1;
         }
         if (wide[pc])
@@ -541,16 +660,6 @@ static moth_load_err load_walk(moth_insn *code, uint32_t n, const uint8_t *wide,
                     fn[fi].low = low < -(int64_t)MOTH_STACK ? -(int32_t)MOTH_STACK : (int32_t)low;
             }
         }
-        if (load_is_repeat(in)) {
-            load_fn *f = &fn[load_fn_of(fn, nfn, (uint32_t)in->imm)];
-
-            if (f->entered) {
-                load_meet(&f->entry, &cur);
-            } else {
-                f->entry = cur;
-                f->entered = 1;
-            }
-        }
         load_step(&cur, in);
         if (!mark)
             for (i = 0; i < LOAD_NREGS; i++)
@@ -568,6 +677,18 @@ static moth_load_err load_walk(moth_insn *code, uint32_t n, const uint8_t *wide,
                 seen[t] = 1;
             }
         }
+        /* into a loop's first pass, claiming nothing of what a pass may write,
+           which then holds at every pass */
+        if (load_is_loop(in)) {
+            uint32_t q, nx = pc + 1 + (uint32_t)in->off, w = 0;
+
+            for (q = pc + 1; q <= nx; q++)
+                if (!wide[q])
+                    w |= load_writes(&code[q]);
+            for (i = 0; i < LOAD_NREGS; i++)
+                if (w & (1u << i))
+                    cur.r[i] = load_any.r[0];
+        }
         if ((cls == ISA_JMP || cls == ISA_JMP32) && (op == ISA_JA || op == ISA_EXIT))
             live = 0;
     }
@@ -581,7 +702,8 @@ out:
 }
 
 /* Each function's frame, and on the deepest way into it, its callers'
-   frames and the calls open; each call's own copy told its caller's frame. */
+   frames and the calls and loops open; each call's own copy told its
+   caller's frame. */
 static moth_load_err load_frames(moth_insn *code, const uint8_t *wide, load_fn *fn, uint32_t nfn,
                                  moth_error *e)
 {
@@ -595,21 +717,20 @@ static moth_load_err load_frames(moth_insn *code, const uint8_t *wide, load_fn *
             return load_fail(e, MOTH_E_STACK, fn[i].start,
                              "a called function's frame fits the stack below its callers'");
         for (pc = fn[i].start; pc < fn[i].end; pc++) {
-            if (wide[pc] || (!load_is_call(&code[pc]) && !load_is_repeat(&code[pc])))
+            uint32_t d;
+
+            if (wide[pc])
+                continue;
+            if (load_is_loop(&code[pc]) && fn[i].depth + ISA_SRCREG(&code[pc]) > MOTH_MAX_CALLS)
+                return load_fail(e, MOTH_E_CALLS, pc, "calls and loops open at once are MOTH_MAX_CALLS at most");
+            if (!load_is_call(&code[pc]))
                 continue;
             j = load_fn_of(fn, nfn, (uint32_t)code[pc].imm);
-            if (fn[i].depth + 1 > MOTH_MAX_CALLS)
-                return load_fail(e, MOTH_E_CALLS, pc, "calls open at once are MOTH_MAX_CALLS at most");
-            if (fn[i].depth + 1 > fn[j].depth)
-                fn[j].depth = fn[i].depth + 1;
-            if (load_is_repeat(&code[pc])) {
-                /* the caller's frame, and below it what the callee takes of its own */
-                if (fn[i].base > fn[j].base)
-                    fn[j].base = fn[i].base;
-                if (fn[i].frame > fn[j].frame)
-                    fn[j].frame = fn[i].frame;
-                continue;
-            }
+            d = fn[i].depth + ISA_DST(&code[pc]) + 1;
+            if (d > MOTH_MAX_CALLS)
+                return load_fail(e, MOTH_E_CALLS, pc, "calls and loops open at once are MOTH_MAX_CALLS at most");
+            if (d > fn[j].depth)
+                fn[j].depth = d;
             code[pc].off = (int16_t)fn[i].frame;
             if (fn[i].base + fn[i].frame > fn[j].base)
                 fn[j].base = fn[i].base + fn[i].frame;
@@ -624,12 +745,15 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
     moth_insn *code = 0;
     uint64_t *cost = 0;
     int64_t *taken = 0, call;
+    int32_t *rgn = 0;
     uint8_t *wide = 0, *starts = 0;
     load_fn *fn = 0;
     moth_load_err r = MOTH_OK;
+    uint64_t ex[MOTH_MAX_CALLS + 1];
     uint32_t pc, nfn = 0, fi;
 
     __builtin_memset(p, 0, sizeof(*p));
+    __builtin_memset(ex, 0, sizeof(ex));
     if (env->max_insns > MOTH_INSNS_LIMIT)
         return load_fail(e, MOTH_E_SIZE, 0, "an env allows at most MOTH_INSNS_LIMIT instructions");
     if (n == 0 || n > (env->max_insns ? env->max_insns : MOTH_MAX_INSNS))
@@ -642,7 +766,8 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
     taken = a->alloc(a->ud, sizeof(*taken) * n);
     wide = a->alloc(a->ud, n);
     starts = a->alloc(a->ud, n);
-    if (code == 0 || cost == 0 || taken == 0 || wide == 0 || starts == 0) {
+    rgn = a->alloc(a->ud, sizeof(*rgn) * n);
+    if (code == 0 || cost == 0 || taken == 0 || wide == 0 || starts == 0 || rgn == 0) {
         r = load_fail(e, MOTH_E_NOMEM, 0, "the allocator refused");
         goto out;
     }
@@ -667,13 +792,8 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
             break;
         case ISA_JMP: case ISA_JMP32:
             r = load_jmp(in, pc, n, env, &taken[pc], &call, e);
-            if (r == MOTH_OK && call != LOAD_NONE) {
-                uint8_t kind = load_is_repeat(in) ? 2 : 1;
-
-                if (starts[call] != 0 && starts[call] != kind)
-                    r = load_fail(e, MOTH_E_JUMP, pc, "a function is entered by calls of one kind");
-                starts[call] = kind;
-            }
+            if (r == MOTH_OK && call != LOAD_NONE)
+                starts[call] = 1;
             break;
         case ISA_LD:
             r = load_wide(in, pc, n, env, e);
@@ -707,14 +827,18 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
         if (starts[pc]) {
             if (fi != 0)
                 fn[fi - 1].end = pc;
-            fn[fi].repeat = starts[pc] == 2;
             fn[fi++].start = pc;
         }
     fn[nfn - 1].end = n;
+    if ((r = load_loops(code, n, wide, starts, rgn, e)) != MOTH_OK)
+        goto out;
 
     /* Where control goes, from the end back, so each successor is costed
        before what reaches it; a function a call enters, too, since it comes
-       after the call. */
+       after the call. Inside a loop, what an instruction costs is the
+       longest way from it to the end of its loop's pass: to the NEXT, or out
+       of the loop, where what comes after is counted by the loop it lands
+       in, in ex[] by the level of the outermost loop it leaves. */
     fi = nfn - 1;
     for (pc = n; pc-- > 0;) {
         const moth_insn *in = &code[pc];
@@ -729,10 +853,18 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
             continue;
         if (load_is_call(in))
             w = load_add(w, cost[in->imm]);
-        else if (load_is_repeat(in))
-            w = load_add(w, load_mul((uint64_t)in->off, cost[in->imm]));
         else if (jmp && cls == ISA_JMP && op == ISA_CALL)
             w += env->helpers[in->imm].cost;
+
+        if (load_is_next(in)) {     /* the pass ends here; the LOOP counts what follows */
+            if (pc + 1 >= fn[fi].end) {
+                r = load_fail(e, MOTH_E_END, pc, "control does not run off the end of its function");
+                goto out;
+            }
+            ex[ISA_SRCREG(in)] = 0;
+            cost[pc] = 1;
+            continue;
+        }
 
         if (taken[pc] != LOAD_NONE) {
             int64_t t = taken[pc];
@@ -748,7 +880,27 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
                 r = load_fail(e, MOTH_E_JUMP, pc, "a jump stays inside its function");
                 goto out;
             }
-            best = cost[t];
+            if (!load_within(rgn, pc, (uint32_t)t)) {
+                r = load_fail(e, MOTH_E_JUMP, pc, "a jump enters a loop only at its LOOP");
+                goto out;
+            }
+            if (rgn[t] == rgn[pc] || load_is_loop(in)) {
+                best = cost[t];
+            } else {                /* out of its loop: the end of this pass */
+                uint32_t l = load_level(rgn, (uint32_t)t) + 1;
+
+                if (cost[t] > ex[l])
+                    ex[l] = cost[t];
+            }
+        }
+
+        if (load_is_loop(in)) {     /* imm passes, then the longest way on */
+            uint64_t on = ex[ISA_SRCREG(in)];
+
+            if (best > on)
+                on = best;
+            cost[pc] = load_add(load_add(w, load_mul((uint64_t)in->imm, cost[pc + 1])), on);
+            continue;
         }
 
         if (jmp && cls == ISA_JMP && op == ISA_EXIT) {
@@ -800,6 +952,8 @@ out:
         a->free(a->ud, wide);
     if (starts != 0)
         a->free(a->ud, starts);
+    if (rgn != 0)
+        a->free(a->ud, rgn);
     if (fn != 0)
         a->free(a->ud, fn);
     if (r != MOTH_OK)

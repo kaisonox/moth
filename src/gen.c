@@ -1,7 +1,7 @@
 /* The syntax tree into instructions, checking types and places on the way.
    One program for the top level, and one for each function literal a host
    function takes. Jumps only go forward: a loop is copies of its body, or
-   its body repeated by the VM (gen_loop.c). */
+   its body once between a LOOP and a NEXT the VM repeats (gen_loop.c). */
 #include "gen_int.h"
 
 int gen_fail(gen_comp *g, const lang_node *n, const char *what)
@@ -348,6 +348,7 @@ int gen_call_site(gen_comp *g, gen_code *c, gen_ool *to, const lang_node *at, mo
         return -1;
     site->from = c->self;
     site->pc = c->n;
+    site->loops = c->loops;
     site->to = to;
     site->next = c->prog->sites;
     c->prog->sites = site;
@@ -422,21 +423,26 @@ static uint32_t gen_frame_of(const gen_code *c)
     return (c->frame_max + 7u) & ~7u;
 }
 
-/* A loop's body runs in the frame of the code it is in, all of it. */
-static uint32_t gen_ool_frame(const gen_ool *o)
-{
-    return gen_frame_of(o->share != 0 ? o->share : &o->code);
-}
-
-/* What a call from code at `base` with `frame` gives the code it enters. */
+/* What a call from code at `base` with `frame`, inside `depth` calls and
+   loops, gives the code it enters. */
 static void gen_enter(gen_ool *to, uint32_t base, uint32_t frame, uint32_t depth)
 {
-    uint32_t b = to->share != 0 ? base : base + frame;
-
-    if (to->base < b)
-        to->base = b;
+    if (to->base < base + frame)
+        to->base = base + frame;
     if (to->depth < depth + 1)
         to->depth = depth + 1;
+}
+
+/* Whether function `o`, entered as deep as it is, holds with its loops more
+   calls and loops open at once than the VM does: refused at the function,
+   or at the first loop of the level past it. */
+static int gen_too_deep(gen_comp *g, const gen_ool *o)
+{
+    if (o->depth > MOTH_MAX_CALLS)
+        return gen_fail(g, o->at, GEN_TOO_DEEP);
+    if (o->depth + o->code.loops_max > MOTH_MAX_CALLS)
+        return gen_fail(g, o->deep[MOTH_MAX_CALLS - o->depth], GEN_TOO_DEEP);
+    return 0;
 }
 
 static int gen_lay(gen_comp *g, gen_code *prog)
@@ -456,16 +462,16 @@ static int gen_lay(gen_comp *g, gen_code *prog)
 
     for (s = prog->sites; s != 0; s = s->next)
         if (s->from == 0)
-            gen_enter(s->to, 0, gen_frame_of(prog), 0);
+            gen_enter(s->to, 0, gen_frame_of(prog), s->loops);
     for (i = at; i < n; i++) {
         o = order[i];
-        if (o->depth > MOTH_MAX_CALLS)
-            return gen_fail(g, o->at, "functions and loops the VM runs, inside one another, past 8 deep");
-        if (o->base + gen_ool_frame(o) > MOTH_STACK)
+        if (gen_too_deep(g, o) != 0)
+            return -1;
+        if (o->base + gen_frame_of(&o->code) > MOTH_STACK)
             return gen_fail(g, o->at, "functions called inside one another past the 512-byte stack");
         for (s = prog->sites; s != 0; s = s->next)
             if (s->from == o)
-                gen_enter(s->to, o->base, gen_ool_frame(o), o->depth);
+                gen_enter(s->to, o->base, gen_frame_of(&o->code), o->depth + s->loops);
         o->start = prog->n;
         for (j = 0; j < o->code.n; j++)
             if (gen_emit(g, prog, o->code.insns[j]) != 0)

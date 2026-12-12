@@ -223,8 +223,9 @@ The VM:
 | | |
 |---|---|
 | runs | RFC 9669 base32, base64, divmul32, divmul64, atomic32, atomic64 |
-| calls | a helper by id, and a function of the program's own, forward, nested at most 8 deep, each with a frame of the 512-byte stack; and, moth's own, a function called up to N times in its caller's frame, which is how a loop runs without a jump back |
-| refuses | backward jumps and calls, the legacy packet loads, every 64-bit immediate but an integer and a map value |
+| calls | a helper by id, and a function of the program's own, forward, with the loops open at most 8 deep, each with a frame of the 512-byte stack |
+| loops | moth's own: a `LOOP` and its `NEXT`, which the VM runs up to the `LOOP`'s bound, so a loop runs with no jump back in the program as written |
+| refuses | backward jumps and calls, a jump into a loop, the legacy packet loads, every 64-bit immediate but an integer and a map value |
 | maps | array, per-CPU array |
 
 The language:
@@ -249,7 +250,7 @@ Both:
 
 | | |
 |---|---|
-| a loop with no bound | no jump goes backward: a long loop is repeated by the VM up to its `max`, at about twice the steps of an unrolled copy, and its count is a value, so an index by it is checked when it runs. A loop a chunk cannot bound cannot be written, and one whose bound times its body passes what a run may take is refused |
+| a loop with no bound | no jump goes backward: a long loop is repeated by the VM up to its `max`, at about one and a half times the time of an unrolled copy, and its count is a value, so an index by it is checked when it runs. A loop a chunk cannot bound cannot be written, and one whose bound times its body passes what a run may take is refused |
 | the cost of a memory check | the load proves an access through `r10`, a map's value or the context at a constant offset, and a run makes it unchecked. One at an index that is not a constant still scans the stack, the context and each map, at 1.5 to 2 times a proved one |
 | a long chain | `a + b + c …` is compiled by recursing once per operator, so it is a nesting like any other: past 32 operators it is refused, and the stack an embedder gives may refuse it sooner |
 

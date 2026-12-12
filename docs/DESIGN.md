@@ -12,7 +12,7 @@
 | **map** | memory a program shares with its embedder and with other runs |
 | **helper** | a function of the embedder's, called by id |
 | **function** | a part of the program a call of its own enters, `CALL` with `src_reg` 1, and which `EXIT` returns from (§4a). The first instruction starts the first |
-| **repeated call** | moth's own `CALL`, `src_reg` 3: a function called up to a bound the instruction holds, in the caller's frame (§4b). How a loop runs without a jump back |
+| **loop** | moth's own `LOOP` and `NEXT`: the instructions between them, which the VM runs up to a bound the `LOOP` holds (§4b). How a loop runs with no jump back in the program as written |
 | **cost** | the steps on the longest path, a helper counted at its declared cost |
 | **fault** | how a run ends when it does not reach `EXIT` |
 
@@ -105,7 +105,7 @@ call; in the first it ends the run.
 | kept | `r6` to `r9`, and `r10`, are the caller's again after the call: a run keeps them, with where to return, in a fixed array of `MOTH_MAX_CALLS` entries, and allocates nothing |
 | a frame | the deepest constant offset from `r10` a function makes, rounded up to 8. The callee's `r10` is the caller's less the caller's frame, so frames on a way in do not overlap. A pointer into a caller's frame, passed in a register, reaches it |
 | the stack | still 512 bytes, zeroed once at the run's start and not at each call: a function reads its frame as the last call left it, so it writes before it reads |
-| refused | a call backward or past the end, one onto the second slot of a 64-bit immediate, a jump out of its function, control running off a function's end, calls nested past `MOTH_MAX_CALLS`, and a called function whose frame passes the stack's bottom on the deepest way into it |
+| refused | a call backward or past the end, one onto the second slot of a 64-bit immediate, a jump out of its function, control running off a function's end, calls and loops (§4b) open at once past `MOTH_MAX_CALLS`, and a called function whose frame passes the stack's bottom on the deepest way into it |
 
 An address not made from `r10` by constants is checked at run time against
 the whole stack, not a frame: it cannot leave the stack, but a program can
@@ -113,29 +113,32 @@ write a caller's frame through one, as it can through a pointer it was given.
 The first function's own frame is not refused, as before: an access past the
 stack there faults when it runs.
 
-## 4b. Repeated calls
+## 4b. Loops
 
-A loop is a jump back, and the load takes none: the walk from the end back
-that costs a program, and the one forward that proves its accesses, each
-see an instruction once. A language can unroll a loop, but a loop of a
-thousand is then a thousand copies. A repeated call keeps the loop's body
-once, as a function, and lets the VM do the counting:
+A loop is a jump back, and the load takes none as written: the walk from
+the end back that costs a program, and the one forward that proves its
+accesses, each see an instruction once. A language can unroll a loop, but
+a loop of a thousand is then a thousand copies. Two jump codes RFC 9669
+leaves unused keep the loop's body once, where it stands, and let the VM do
+the counting:
 
 ```
-CALL src_reg 3, off = max (1 to 32767), imm = the function, forward
+LOOP dst, off, imm = max (1 to 32767)     {LOOP, K, JMP}, 0xe5
+  … the loop's instructions …
+NEXT dst                                  {NEXT, K, JMP}, 0xf5, at pc + 1 + off of its LOOP
 ```
 
 | | |
 |---|---|
-| how many | `r1` at the call, and `max` at most. None: `r0` is 0 and the function does not run |
-| each call | `r1` is its count, from 0; `r6` to `r9` are as the caller had them at the repeated call, whatever the last call left; `r2` to `r5` are what the last call left |
-| it stops | after the last, or at a call that answers other than 0 in `r0`, which is then the repeated call's answer. So a body says `continue` with 0, and anything else with what it chooses |
-| the frame | the caller's: the function's `r10` is the caller's, so a slot of the caller's is its own by the same offset, and the load proves it as one. Its frame is at least the caller's, so a function it calls is below both |
-| the count | the VM's, in the entry of the fixed call array this call holds: the program cannot reach it. A repeated call counts as one call open toward `MOTH_MAX_CALLS` |
-| its function | entered by repeated calls only, not also by plain ones: the frame it is in must be one |
-| the walk | enters the function with `r6` to `r9` as every repeated call into it left them, met; the calls come before it, so it is walked once, as any function |
-| cost | 1, plus `max` times the function's cost, plus what comes after |
-| not RFC 9669 | `src_reg` 3 is moth's. A program that uses it does not load into Linux; one that does not is RFC 9669 as before |
+| how many | `dst` at the `LOOP`, and `max` at most. None: on past the `NEXT`. The `LOOP` leaves `dst` 0 either way |
+| each pass | from the instruction after the `LOOP`, with `dst` its number from 0, and the registers and the stack as the last pass left them otherwise. The frame is the function's own |
+| the `NEXT` | goes back to the loop's first instruction with the next pass in `dst` while passes remain, and on past itself after the last. It names its `LOOP`'s `dst`, and every other field is 0 |
+| out | a jump forward: past the `NEXT`, which leaves the loop, onto it, which ends the pass, or to `EXIT`. A jump lands inside the loop it is in or inside one around it, so a loop is entered at its `LOOP` alone |
+| nesting | one inside another ends before it does, all inside one function. A loop's level is the loops open at its `LOOP`, its own included |
+| the count | the VM's, in an entry of the fixed call array: a function's loop of level l takes the entry above the l − 1 around it, and a call made inside l loops the one above those, below the callee's own. So calls and loops open at once are `MOTH_MAX_CALLS` at most together, and a loop left by a jump holds nothing anyone gives back |
+| the walk | enters a loop's first instruction claiming nothing of a register any of its instructions writes, a call's `r0` to `r5` among them, so what it claims there holds at every pass, and walks the loop once |
+| cost | 1, plus `max` times a pass's, the longest way from the loop's first instruction to its `NEXT` or out of it, plus the longest way on: from past the `NEXT`, or from where a jump out lands |
+| not RFC 9669 | `0xe5` and `0xf5` are moth's. A program that uses them does not load into Linux; one that does not is RFC 9669 as before |
 
 So `max` does in the VM what it does in the language: a loop's bound is
 written where the loop is, and the cost of a run is known before it runs.
@@ -174,14 +177,16 @@ A language that wants a division by zero to fault emits the test itself.
 
 The load walks the program from the end back. Each instruction's cost is 1,
 plus a helper's declared cost for a `CALL`, or the function's own cost for a
-call of the program's own, plus the larger of its successors'. A function
-comes after every call into it, so its cost is known when the walk reaches
-them. `prog->cost` is that of the first instruction. With no backward jump or
-call it is a bound on the steps of any run, and a run executes no more. Sums
-and products saturate at `UINT64_MAX`: repeated calls inside repeated calls
-can cost more than a run could ever take, and the bound stays a bound.
+call of the program's own, plus the larger of its successors'; a `LOOP`'s is
+its passes' and what follows, as §4b says. A function comes after every call
+into it, and a loop's instructions after its `LOOP`, so what each costs is
+known when the walk reaches them. `prog->cost` is that of the first
+instruction. With no backward jump it is a bound on the steps of any run,
+and a run executes no more. Sums and products saturate at `UINT64_MAX`:
+loops inside loops can cost more than a run could ever take, and the bound
+stays a bound.
 
-With repeated calls, cost is no longer bounded by length: five nested, each
+With loops, cost is no longer bounded by length: five nested, each
 of the most, are a program of a dozen instructions that would run for
 longer than a host can wait. So the load refuses a program whose cost
 passes the env's `max_cost`, `MOTH_MAX_COST` (2²⁰ steps) unless the env
@@ -198,8 +203,9 @@ one laptop an instruction on registers is about 1.5 to 2 ns, and so is a load
 or store the load proved, to the stack, the context or any map; one it did
 not prove about 3, an atomic about 3 to 4, and a call of the program's own
 about 2 to 2.5, with as much again for the `EXIT` back. A loop the VM repeats
-takes about twice the time of an unrolled one (`make bench`, `unroll` and
-`rolled`: 60 additions, about 7 ns each unrolled and 15 repeated), in a
+takes about one and a half times the time of an unrolled one, a `NEXT` and
+the name's store and load each pass (`make bench`, `unroll` and `rolled`: 60
+additions, about 9 ns each unrolled and 13.5 repeated on one machine), in a
 tenth of the instructions.
 
 ## 8. Invariants
@@ -214,5 +220,5 @@ tenth of the instructions.
 | 6 | No FPSIMD register and no `x18` in the aarch64 object | the build flags; and `llvm-objdump` of `make cross`, by hand |
 | 7 | A run takes no more steps than `prog->cost` | `x->steps`, on every run of `make test`, `make fuzz` and `make fuzz-lang` |
 | 8 | An access the load proved lands inside its region | `make test`; `make fuzz` under ASan, which sees the unchecked access, and which fails a proved access that faults |
-| 9 | A call returns to the instruction after it, with `r6` to `r10` as they were; each call of a repeated one starts with `r6` to `r10` as the caller had them | `make test`; `make fuzz`, seeded with calls and repeated calls (`fuzz/seed-vm`) |
+| 9 | A call returns to the instruction after it, with `r6` to `r10` as they were; a `NEXT` goes back to its loop's first instruction only while passes remain, of as many as its `LOOP` allowed | `make test`; `make fuzz`, seeded with calls and loops (`fuzz/seed-vm`) |
 | 10 | A program the load accepts costs no more than the env's `max_cost` | the load; `make test` at its edge |

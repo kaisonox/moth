@@ -1639,19 +1639,19 @@ static void test_own_calls(void)
            "return f(1)", 1, 1, "past the 512-byte stack");
 }
 
-/* The repeated calls in program `idx`: CALL with src_reg 3. */
+/* The loops the VM runs in program `idx`: its LOOPs. */
 static uint32_t repeats(const moth_chunk *c, uint32_t idx)
 {
     const moth_prog *p = moth_chunk_prog(c, idx);
     uint32_t i, k = 0;
 
     for (i = 0; i < p->n; i++)
-        if (p->insns[i].op == 0x85 && (p->insns[i].regs >> 4) == 3)
+        if (p->insns[i].op == 0xe5)
             k++;
     return k;
 }
 
-/* Compiles `src`: the repeated calls in program 0, and its answer. */
+/* Compiles `src`: the loops the VM runs in program 0, and its answer. */
 static uint32_t repeats_of(const char *src, uint64_t *r, int line)
 {
     moth_lang_error e;
@@ -1673,8 +1673,8 @@ static uint32_t repeats_of(const char *src, uint64_t *r, int line)
     return k;
 }
 
-/* A loop past a few copies: its body once, which the VM repeats. Each
-   answer is what the unrolled loop gives. */
+/* A loop past a few copies: its body once, between a LOOP and a NEXT, which
+   the VM repeats. Each answer is what the unrolled loop gives. */
 static void test_rolled(void)
 {
     const char *in_host =
@@ -1814,6 +1814,13 @@ static void test_rolled(void)
            "for d in 0..n max 300 { for e in 0..n max 300 { for f in 0..n max 300 {\n"
            "for h in 0..n max 300 { for k in 0..n max 300 { for m in 0..n max 300 { s += 1 } } } } } } } } }\n"
            "return s", 0, 0, "past 8 deep");
+    /* a loop in a function called inside loops holds an entry above theirs
+       and its call's: refused at that loop, once the call makes it the ninth */
+#define DEEP_F "fn f(x: u64) -> u64 { let s = 0\nfor i in 0..x max 300 { s += i }\nreturn s }\nlet n = 2\nlet s = 0\n"
+    REFUSE(DEEP_F "for a in 0..n max 300 { for b in 0..n max 300 { for c in 0..n max 300 { "
+           "for d in 0..n max 300 { for e in 0..n max 300 { for g in 0..n max 300 { "
+           "for h in 0..n max 300 { s += f(n) } } } } } } }\nreturn s", 2, 1, "past 8 deep");
+#undef DEEP_F
 }
 
 static void test_refusals(void)

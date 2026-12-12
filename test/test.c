@@ -332,9 +332,10 @@ static void test_refusals(void)
     CHECK_EQ(LOADS(I(ISA_ALU64 | ISA_K | ISA_MOV, 0, 0, 8, 0), EXIT()), MOTH_E_FIELD);
     CHECK_EQ(LOADS(I(ISA_ALU64 | ISA_K | ISA_END, 0, 0, 0, 8), EXIT()), MOTH_E_FIELD);
     CHECK_EQ(LOADS(I(0xf7, 0, 0, 0, 0), EXIT()), MOTH_E_OPCODE);
-    CHECK_EQ(LOADS(I(0xe5, 0, 0, 0, 0), EXIT()), MOTH_E_OPCODE);
+    CHECK_EQ(LOADS(I(0xe6, 0, 0, 0, 0), EXIT()), MOTH_E_OPCODE);              /* LOOP is JMP's alone */
     CHECK_EQ(LOADS(I(ISA_JMP32 | ISA_EXIT, 0, 0, 0, 0), EXIT()), MOTH_E_FIELD);
     CHECK_EQ(LOADS(I(ISA_JMP | ISA_CALL, 0, 2, 0, 0), EXIT()), MOTH_E_OPCODE);    /* by BTF id */
+    CHECK_EQ(LOADS(I(ISA_JMP | ISA_CALL, 0, 3, 0, 1), EXIT(), EXIT()), MOTH_E_OPCODE);
     CHECK_EQ(LOADS(I(ISA_JMP | ISA_CALL, 0, 1, 0, 0), EXIT()), MOTH_E_END);       /* runs into it */
     CHECK_EQ(LOADS(I(ISA_LD_IMM64, 0, 0, 0, 1)), MOTH_E_WIDE);
     CHECK_EQ(LOADS(I(ISA_LD_IMM64, 0, 0, 0, 1), I(0, 1, 0, 0, 0), EXIT()), MOTH_E_WIDE);
@@ -657,142 +658,174 @@ static void test_local_calls(void)
                     MOV64_K(0, 0)), 0);
 }
 
-#define REP(max, k)  I(ISA_JMP | ISA_CALL, 0, ISA_MOTH_REPEAT, max, k)
-
-/* A repeated call: r1 calls at most `max`, in the caller's frame, each with
-   r1 its count and r6 to r9 as the caller left them, until one answers
-   other than 0. */
-static void test_repeat(void)
+/* `n` loops one inside another, a pass each, their counts r0 to r(n-1) and
+   the innermost holding `body`; then r9 into r0 and EXIT. Its length. */
+static uint32_t nest(moth_insn *code, uint32_t n, moth_insn body)
 {
-    static moth_insn chain[3 * (MOTH_MAX_CALLS + 2)];
+    uint32_t i, k = 0;
+
+    for (i = 0; i < n; i++)
+        code[k++] = MOV64_K(i, 1);
+    for (i = 0; i < n; i++)
+        code[k++] = LOOP(i, 1, 2 * (n - i) - 1);
+    code[k++] = body;
+    for (i = n; i-- > 0;)
+        code[k++] = NEXT(i);
+    code[k++] = MOV64_X(0, 9);
+    code[k++] = EXIT();
+    return k;
+}
+
+/* A loop the VM runs: a LOOP of dst passes, imm at most, and its NEXT, which
+   goes back to the loop's first instruction with the pass in dst while
+   passes remain. */
+static void test_loops(void)
+{
+    static moth_insn code[3 * MOTH_MAX_CALLS + 16];
     moth_prog p;
     moth_error e;
     moth_exec x;
     uint64_t r0;
-    uint32_t i, n;
+    uint32_t n, k;
 
-    /* 0 + 1 + 2 + 3 + 4 into the caller's slot, by the same offset */
-#define SUM_BODY LDX(ISA_DW, 2, 10, -8), ALU64_X(ISA_ADD, 2, 1), STX(ISA_DW, 10, 2, -8), MOV64_K(0, 0)
-    CHECK_EQ(run_(PROG(ST(ISA_DW, 10, -8, 0), MOV64_K(1, 5), REP(10, 2), LDX(ISA_DW, 0, 10, -8), EXIT(),
-                       SUM_BODY, EXIT()), 0, &r0, &x, __LINE__), 0);
+    /* 0 + 1 + 2 + 3 + 4: the pass in its register at the top of each */
+    CHECK_EQ(run_(PROG(MOV64_K(0, 0), MOV64_K(1, 5), LOOP(1, 10, 1), ALU64_X(ISA_ADD, 0, 1), NEXT(1), EXIT()),
+                  0, &r0, &x, __LINE__), 0);
     CHECK_EQ(r0, 10);
-    CHECK_EQ(x.steps, 3 + 5 * 5 + 2);
-    CHECK_EQ(moth_load(&p, PROG(ST(ISA_DW, 10, -8, 0), MOV64_K(1, 5), REP(10, 2), LDX(ISA_DW, 0, 10, -8),
-                                EXIT(), SUM_BODY, EXIT()), &env, &A, &e), MOTH_OK);
-    CHECK_EQ(p.cost, 2 + (1 + 10 * 5) + 2);
+    CHECK_EQ(x.steps, 2 + 1 + 5 * 2 + 1);
+    CHECK_EQ(moth_load(&p, PROG(MOV64_K(0, 0), MOV64_K(1, 5), LOOP(1, 10, 1), ALU64_X(ISA_ADD, 0, 1), NEXT(1),
+                                EXIT()), &env, &A, &e), MOTH_OK);
+    CHECK_EQ(p.cost, 2 + (1 + 10 * 2) + 1);
     moth_unload(&p, &A);
-    /* r1 past the most: the most */
-    CHECK_EQ(EV(ST(ISA_DW, 10, -8, 0), MOV64_K(1, 100), REP(3, 2), LDX(ISA_DW, 0, 10, -8), EXIT(),
-                SUM_BODY), 0 + 1 + 2);
-    CHECK_EQ(EV(ST(ISA_DW, 10, -8, 0), MOV64_K(1, -1), REP(4, 2), LDX(ISA_DW, 0, 10, -8), EXIT(),
-                SUM_BODY), 0 + 1 + 2 + 3);
-    /* none: r0 is 0, and the function does not run */
-    CHECK_EQ(EV(MOV64_K(0, 9), MOV64_K(1, 0), REP(4, 1), EXIT(), MOV64_K(0, 5)), 0);
-    CHECK_EQ(run_(PROG(MOV64_K(0, 9), MOV64_K(1, 0), REP(4, 1), EXIT(), MOV64_K(0, 5), EXIT()),
+    /* past the most: the most */
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(1, 100), LOOP(1, 3, 1), ALU64_X(ISA_ADD, 0, 1), NEXT(1)), 0 + 1 + 2);
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(1, -1), LOOP(1, 4, 1), ALU64_X(ISA_ADD, 0, 1), NEXT(1)), 0 + 1 + 2 + 3);
+    /* none: on past the NEXT, its register 0 */
+    CHECK_EQ(EV(MOV64_K(0, 9), MOV64_K(1, 0), LOOP(1, 4, 1), MOV64_K(0, 5), NEXT(1), ALU64_X(ISA_ADD, 0, 1)), 9);
+    CHECK_EQ(run_(PROG(MOV64_K(0, 9), MOV64_K(1, 0), LOOP(1, 4, 1), MOV64_K(0, 5), NEXT(1), EXIT()),
                   0, &r0, &x, __LINE__), 0);
     CHECK_EQ(x.steps, 4);
-    /* an answer other than 0 ends it, and is the call's */
-    CHECK_EQ(EV(MOV64_K(1, 2), REP(4, 1), EXIT(), MOV64_K(0, 5)), 5);
-    CHECK_EQ(EV(ST(ISA_DW, 10, -8, 0), MOV64_K(1, 9), REP(9, 4), LDX(ISA_DW, 2, 10, -8),
-                ALU64_K(ISA_MUL, 0, 100), ALU64_X(ISA_ADD, 0, 2), EXIT(),
-                LDX(ISA_DW, 2, 10, -8), ALU64_K(ISA_ADD, 2, 1), STX(ISA_DW, 10, 2, -8),
-                MOV64_K(0, 0), JMP_K(ISA_JNE, 1, 2, 1), MOV64_K(0, 7)), 7 * 100 + 3);
-    /* r6 to r9 as the caller left them, at each call and after */
-    CHECK_EQ(EV(ST(ISA_DW, 10, -8, 0), MOV64_K(6, 5), MOV64_K(1, 4), REP(8, 4), LDX(ISA_DW, 0, 10, -8),
-                ALU64_K(ISA_MUL, 0, 100), ALU64_X(ISA_ADD, 0, 6), EXIT(),
-                ALU64_K(ISA_ADD, 6, 1), LDX(ISA_DW, 2, 10, -8), ALU64_X(ISA_ADD, 2, 6),
-                STX(ISA_DW, 10, 2, -8), MOV64_K(0, 0)), 4 * 6 * 100 + 5);
-    /* its frame is at least the caller's: a function it calls is below both */
-    CHECK_EQ(EV(ST(ISA_DW, 10, -16, 1), MOV64_K(1, 2), REP(2, 2), LDX(ISA_DW, 0, 10, -16), EXIT(),
-                LCALL(2), MOV64_K(0, 0), EXIT(),
-                ST(ISA_DW, 10, -16, 99), MOV64_K(0, 0)), 1);
-    /* a fault inside it: its pc, and the steps */
-    CHECK_EQ(FAULT(x, MOV64_K(1, 3), REP(5, 1), EXIT(), MOV64_K(0, 0), CALL(2)), -MOTH_FAULT_HELPER);
-    CHECK_EQ(x.fault_pc, 4);
-    CHECK_EQ(x.steps, 5);
+    /* the count is the VM's: what a pass leaves in the register changes nothing */
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(1, 3), LOOP(1, 3, 2), ALU64_X(ISA_ADD, 0, 1), MOV64_K(1, 1000), NEXT(1)),
+             0 + 1 + 2);
+    /* out of it, forward: past the NEXT, to it, and by EXIT */
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(1, 100), LOOP(1, 100, 2), JMP_K(ISA_JEQ, 1, 7, 2),
+                ALU64_X(ISA_ADD, 0, 1), NEXT(1)), 21);
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(1, 10), LOOP(1, 10, 2), JMP_K(ISA_JGT, 1, 3, 1),
+                ALU64_X(ISA_ADD, 0, 1), NEXT(1)), 6);
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(1, 10), LOOP(1, 10, 3), ALU64_X(ISA_ADD, 0, 1), JMP_K(ISA_JNE, 1, 4, 1),
+                EXIT(), NEXT(1), MOV64_K(0, 99)), 10);
+    /* its cost: imm passes, each the longest way to the NEXT or out, and then
+       the longest way on, past the NEXT or from where a pass left */
+    CHECK_EQ(run_(PROG(MOV64_K(1, 5), LOOP(1, 5, 2), JMP_K(ISA_JEQ, 1, 2, 2), ALU64_K(ISA_ADD, 0, 1), NEXT(1),
+                       ALU64_K(ISA_ADD, 0, 100), ALU64_K(ISA_ADD, 0, 100), EXIT()), 0, &r0, &x, __LINE__), 0);
+    CHECK_EQ(r0, 202);
+    CHECK_EQ(x.steps, 1 + 1 + 3 + 3 + 1 + 3);
+    CHECK_EQ(moth_load(&p, PROG(MOV64_K(1, 5), LOOP(1, 5, 2), JMP_K(ISA_JEQ, 1, 2, 2), ALU64_K(ISA_ADD, 0, 1),
+                                NEXT(1), ALU64_K(ISA_ADD, 0, 100), ALU64_K(ISA_ADD, 0, 100), EXIT()),
+                       &env, &A, &e), MOTH_OK);
+    CHECK_EQ(p.cost, 1 + (1 + 5 * 3 + 3));
+    moth_unload(&p, &A);
+    /* one inside another, each with a count of its own */
+    CHECK_EQ(run_(PROG(MOV64_K(0, 0), MOV64_K(2, 3), LOOP(2, 3, 4), MOV64_K(3, 4), LOOP(3, 4, 1),
+                       ALU64_X(ISA_ADD, 0, 2), NEXT(3), NEXT(2), EXIT()), 0, &r0, &x, __LINE__), 0);
+    CHECK_EQ(r0, 4 * (0 + 1 + 2));
+    CHECK_EQ(x.steps, 2 + 1 + 3 * (1 + 1 + 4 * 2 + 1) + 1);
+    CHECK_EQ(moth_load(&p, PROG(MOV64_K(0, 0), MOV64_K(2, 3), LOOP(2, 3, 4), MOV64_K(3, 4), LOOP(3, 4, 1),
+                                ALU64_X(ISA_ADD, 0, 2), NEXT(3), NEXT(2), EXIT()), &env, &A, &e), MOTH_OK);
+    CHECK_EQ(p.cost, x.steps);
+    moth_unload(&p, &A);
+    /* a call inside a loop, and a loop inside what it calls: each holds an entry of its own */
+    CHECK_EQ(EV(MOV64_K(6, 0), MOV64_K(7, 3), LOOP(7, 3, 2), LCALL(4), ALU64_X(ISA_ADD, 6, 0), NEXT(7),
+                MOV64_X(0, 6), EXIT(),
+                MOV64_K(0, 0), MOV64_K(1, 2), LOOP(1, 2, 1), ALU64_K(ISA_ADD, 0, 10), NEXT(1)), 3 * 20);
+    /* a jump from a loop to the LOOP of another after it */
+    CHECK_EQ(EV(MOV64_K(0, 0), MOV64_K(1, 2), LOOP(1, 2, 1), JA(1), NEXT(1), MOV64_K(1, 2), LOOP(1, 2, 1),
+                ALU64_K(ISA_ADD, 0, 1), NEXT(1)), 2);
+    /* a fault inside one: its pc, and the steps */
+    CHECK_EQ(FAULT(x, MOV64_K(1, 3), LOOP(1, 5, 1), CALL(2), NEXT(1)), -MOTH_FAULT_HELPER);
+    CHECK_EQ(x.fault_pc, 2);
+    CHECK_EQ(x.steps, 4);
 
-    /* proofs inside it: the caller's frame by r10, and r6 to r9 as every
-       call into it left them */
-    CHECK_EQ(PROVEN(5, ST(ISA_DW, 10, -8, 0), MOV64_K(1, 5), REP(10, 2), LDX(ISA_DW, 0, 10, -8), EXIT(),
-                    SUM_BODY), 1);
-    CHECK_EQ(PROVEN(4, MOV64_X(6, 1), MOV64_K(1, 1), REP(1, 1), EXIT(), LDX(ISA_DW, 0, 6, 8)), 1);
-    CHECK_EQ(PROVEN(8, MOV64_X(6, 1), MOV64_X(7, 1), MOV64_K(1, 1), REP(1, 4), MOV64_X(6, 7), MOV64_K(1, 1),
-                    REP(1, 1), EXIT(), LDX(ISA_DW, 0, 6, 8)), 1);
-    CHECK_EQ(PROVEN(7, MOV64_X(6, 1), MOV64_K(1, 1), REP(1, 4), MOV64_X(6, 10), MOV64_K(1, 1), REP(1, 1),
-                    EXIT(), LDX(ISA_DW, 0, 6, 8)), 0);
-    CHECK_EQ(PROVEN(4, MOV64_X(6, 1), MOV64_K(1, 1), LCALL(1), EXIT(), LDX(ISA_DW, 0, 6, 8)), 0);
-    CHECK_EQ(PROVEN(4, MOV64_X(6, 1), MOV64_K(1, 1), REP(1, 1), EXIT(), LDX(ISA_DW, 0, 1, 8)), 0);
-#undef SUM_BODY
+    /* proofs inside: a register no pass writes keeps its claim, and after */
+    CHECK_EQ(PROVEN(3, MOV64_X(6, 1), MOV64_K(2, 3), LOOP(2, 3, 2), LDX(ISA_DW, 0, 6, 8),
+                    ALU64_K(ISA_ADD, 3, 1), NEXT(2)), 1);
+    CHECK_EQ(PROVEN(5, MOV64_X(6, 1), MOV64_K(2, 3), LOOP(2, 3, 1), ALU64_K(ISA_ADD, 3, 1), NEXT(2),
+                    LDX(ISA_DW, 0, 6, 8)), 1);
+    /* one a pass writes claims nothing at the top, though the first pass has it:
+       the second reads through what the first left, and faults */
+    CHECK_EQ(PROVEN(3, MOV64_X(6, 1), MOV64_K(2, 3), LOOP(2, 3, 2), LDX(ISA_DW, 0, 6, 8), MOV64_X(6, 10),
+                    NEXT(2)), 0);
+    CHECK_EQ(FAULT(x, MOV64_X(6, 1), MOV64_K(2, 3), LOOP(2, 3, 2), LDX(ISA_DW, 0, 6, 8), MOV64_X(6, 10),
+                   NEXT(2)), -MOTH_FAULT_ADDR);
+    CHECK_EQ(x.fault_pc, 3);
+    /* and a call writes r0 to r5; r6 to r9 it keeps */
+    CHECK_EQ(PROVEN(3, MOV64_X(2, 10), MOV64_K(6, 3), LOOP(6, 3, 2), ST(ISA_DW, 2, -8, 1), CALL(1), NEXT(6)), 0);
+    CHECK_EQ(PROVEN(3, MOV64_X(7, 10), MOV64_K(6, 3), LOOP(6, 3, 2), ST(ISA_DW, 7, -8, 1), CALL(1), NEXT(6)), 1);
+    /* one a pass sets before it reads is proved where it reads */
+    CHECK_EQ(PROVEN(3, MOV64_K(2, 3), LOOP(2, 3, 3), MOV64_X(3, 10), ST(ISA_DW, 3, -8, 1), MOV64_K(3, 0),
+                    NEXT(2)), 1);
 
     /* what one may not be */
-    CHECK_EQ(LOADS(MOV64_K(1, 1), REP(0, 1), EXIT(), MOV64_K(0, 0), EXIT()), MOTH_E_FIELD);
-    CHECK_EQ(LOADS(MOV64_K(1, 1), REP(-1, 1), EXIT(), MOV64_K(0, 0), EXIT()), MOTH_E_FIELD);
-    CHECK_EQ(LOADS(MOV64_K(1, 1), I(ISA_JMP | ISA_CALL, 1, ISA_MOTH_REPEAT, 1, 1), EXIT(),
-                   MOV64_K(0, 0), EXIT()), MOTH_E_FIELD);
-    CHECK_EQ(LOADS(MOV64_K(1, 1), I(ISA_JMP | ISA_CALL, 0, ISA_PSEUDO_CALL, 1, 1), EXIT(),
-                   MOV64_K(0, 0), EXIT()), MOTH_E_FIELD);
-    CHECK_EQ(LOADS(MOV64_K(0, 0), REP(1, -2), EXIT()), MOTH_E_BACKWARD);
-    CHECK_EQ(LOADS(MOV64_K(0, 0), REP(1, 5), EXIT()), MOTH_E_JUMP);
-    CHECK_EQ(LOADS(REP(1, 2), EXIT(), LD64(0, 1), EXIT()), MOTH_E_JUMP);
-    CHECK_EQ(LOADS(REP(1, 3), LCALL(2), EXIT(), EXIT(), MOV64_K(0, 0), EXIT()), MOTH_E_JUMP);
-    CHECK_EQ(LOADS(LCALL(3), REP(1, 2), EXIT(), EXIT(), MOV64_K(0, 0), EXIT()), MOTH_E_JUMP);
-    CHECK_EQ(LOADS(REP(1, 1), MOV64_K(0, 0), EXIT()), MOTH_E_END);
+    CHECK_EQ(LOADS(MOV64_K(1, 1), LOOP(1, 0, 0), NEXT(1), EXIT()), MOTH_E_FIELD);
+    CHECK_EQ(LOADS(MOV64_K(1, 1), LOOP(1, 32768, 0), NEXT(1), EXIT()), MOTH_E_FIELD);
+    CHECK_EQ(LOADS(MOV64_K(1, 1), LOOP(1, 1, -1), NEXT(1), EXIT()), MOTH_E_FIELD);
+    CHECK_EQ(LOADS(MOV64_K(1, 1), LOOP(10, 1, 0), NEXT(10), EXIT()), MOTH_E_FIELD);
+    CHECK_EQ(LOADS(MOV64_K(1, 1), I(ISA_JMP | ISA_K | ISA_MOTH_LOOP, 1, 1, 0, 1), NEXT(1), EXIT()), MOTH_E_FIELD);
+    CHECK_EQ(LOADS(MOV64_K(1, 1), I(ISA_JMP | ISA_X | ISA_MOTH_LOOP, 1, 0, 0, 1), NEXT(1), EXIT()), MOTH_E_FIELD);
+    CHECK_EQ(LOADS(MOV64_K(1, 1), I(ISA_JMP32 | ISA_K | ISA_MOTH_LOOP, 1, 0, 0, 1), NEXT(1), EXIT()),
+             MOTH_E_OPCODE);
+    CHECK_EQ(LOADS(MOV64_K(1, 1), LOOP(1, 1, 0), I(ISA_JMP | ISA_K | ISA_MOTH_NEXT, 1, 0, 1, 0), EXIT()),
+             MOTH_E_FIELD);
+    CHECK_EQ(LOADS(MOV64_K(1, 1), LOOP(1, 1, 0), I(ISA_JMP | ISA_K | ISA_MOTH_NEXT, 1, 0, 0, 1), EXIT()),
+             MOTH_E_FIELD);
+    CHECK_EQ(LOADS(MOV64_K(1, 1), LOOP(1, 1, 0), I(ISA_JMP32 | ISA_K | ISA_MOTH_NEXT, 1, 0, 0, 0), EXIT()),
+             MOTH_E_OPCODE);
+    CHECK_EQ(LOADS(MOV64_K(1, 1), LOOP(1, 1, 0), NEXT(2), EXIT()), MOTH_E_FIELD);  /* its LOOP's dst */
+    /* its offset lands on its NEXT, in its function; loops nest */
+    CHECK_EQ(LOADS(MOV64_K(1, 1), LOOP(1, 1, 1), NEXT(1), MOV64_K(0, 0), EXIT()), MOTH_E_JUMP);
+    CHECK_EQ(LOADS(MOV64_K(1, 1), LOOP(1, 1, 5), NEXT(1), EXIT()), MOTH_E_JUMP);
+    CHECK_EQ(LOADS(MOV64_K(0, 0), NEXT(1), EXIT()), MOTH_E_JUMP);
+    CHECK_EQ(LOADS(MOV64_K(1, 1), LOOP(1, 1, 1), LD64(0, 1), NEXT(1), EXIT()), MOTH_E_JUMP);
+    CHECK_EQ(LOADS(MOV64_K(1, 1), MOV64_K(2, 1), LOOP(1, 1, 2), LOOP(2, 1, 2), NEXT(1), NEXT(2), EXIT()),
+             MOTH_E_JUMP);
+    CHECK_EQ(LOADS(MOV64_K(1, 1), LOOP(1, 1, 3), LCALL(1), EXIT(), MOV64_K(0, 0), NEXT(1), EXIT()), MOTH_E_JUMP);
+    CHECK_EQ(LOADS(MOV64_K(1, 1), LOOP(1, 1, 0), NEXT(1)), MOTH_E_END);
+    /* a jump enters a loop only at its LOOP, and goes back no more inside one than outside */
+    CHECK_EQ(LOADS(MOV64_K(1, 1), JA(1), LOOP(1, 1, 1), MOV64_K(0, 0), NEXT(1), EXIT()), MOTH_E_JUMP);
+    CHECK_EQ(LOADS(MOV64_K(1, 1), LOOP(1, 1, 1), JA(2), NEXT(1), LOOP(1, 1, 1), MOV64_K(0, 0), NEXT(1), EXIT()),
+             MOTH_E_JUMP);
+    CHECK_EQ(LOADS(MOV64_K(1, 1), LOOP(1, 1, 2), MOV64_K(0, 0), JA(-2), NEXT(1), EXIT()), MOTH_E_BACKWARD);
 
-    /* a repeated call holds a call open as any does: MOTH_MAX_CALLS of them */
-    for (n = MOTH_MAX_CALLS + 1; n <= MOTH_MAX_CALLS + 2; n++) {
-        for (i = 0; i + 1 < n; i++) {
-            chain[3 * i] = MOV64_K(1, 1);
-            chain[3 * i + 1] = REP(1, 1);
-            chain[3 * i + 2] = EXIT();
-        }
-        chain[3 * i] = MOV64_K(0, 77);
-        chain[3 * i + 1] = EXIT();
-        if (n == MOTH_MAX_CALLS + 1) {
-            CHECK_EQ(moth_load(&p, chain, 3 * i + 2, &env, &A, &e), MOTH_OK);
+    /* a loop holds an entry as a call does: MOTH_MAX_CALLS open at once, and not one more */
+    for (n = MOTH_MAX_CALLS; n <= MOTH_MAX_CALLS + 1; n++) {
+        k = nest(code, n, ALU64_K(ISA_ADD, 9, 1));
+        if (n == MOTH_MAX_CALLS) {
+            CHECK_EQ(moth_load(&p, code, k, &env, &A, &e), MOTH_OK);
             memset(&x, 0, sizeof(x));
             x.prog = &p;
-            x.ctx = ctx;
             CHECK_EQ(moth_run(&x, &r0), 0);
-            CHECK_EQ(r0, 77);
+            CHECK_EQ(r0, 1);
             CHECK(x.steps <= p.cost);
             moth_unload(&p, &A);
         } else {
-            CHECK_EQ(moth_load(&p, chain, 3 * i + 2, &env, &A, &e), MOTH_E_CALLS);
+            CHECK_EQ(moth_load(&p, code, k, &env, &A, &e), MOTH_E_CALLS);
         }
     }
-    /* the most, each inside the last: a cost that does not wrap, and that
-       only an env of no bound takes */
-#define NEST5 PROG(MOV64_K(1, -1), REP(32767, 1), EXIT(), MOV64_K(1, -1), REP(32767, 1), EXIT(), \
-                   MOV64_K(1, -1), REP(32767, 1), EXIT(), MOV64_K(1, -1), REP(32767, 1), EXIT(), \
-                   MOV64_K(1, -1), REP(32767, 1), EXIT(), MOV64_K(0, 0), EXIT())
-    CHECK_EQ(moth_load(&p, NEST5, &env, &A, &e), MOTH_E_COST);
-    {
-        moth_env unbounded = env, exact = env;
-
-        unbounded.max_cost = UINT64_MAX;
-        CHECK_EQ(moth_load(&p, NEST5, &unbounded, &A, &e), MOTH_OK);
-        CHECK_EQ(p.cost, UINT64_MAX);       /* 32767 to the fifth, and more */
-        moth_unload(&p, &A);
-        /* a cost the env allows exactly, and one step past it */
-        exact.max_cost = 2 + (1 + 10 * 5) + 2;
-        CHECK_EQ(moth_load(&p, PROG(ST(ISA_DW, 10, -8, 0), MOV64_K(1, 5), REP(10, 2), LDX(ISA_DW, 0, 10, -8),
-                                    EXIT(), LDX(ISA_DW, 2, 10, -8), ALU64_X(ISA_ADD, 2, 1),
-                                    STX(ISA_DW, 10, 2, -8), MOV64_K(0, 0), EXIT()), &exact, &A, &e), MOTH_OK);
-        moth_unload(&p, &A);
-        exact.max_cost--;
-        CHECK_EQ(moth_load(&p, PROG(ST(ISA_DW, 10, -8, 0), MOV64_K(1, 5), REP(10, 2), LDX(ISA_DW, 0, 10, -8),
-                                    EXIT(), LDX(ISA_DW, 2, 10, -8), ALU64_X(ISA_ADD, 2, 1),
-                                    STX(ISA_DW, 10, 2, -8), MOV64_K(0, 0), EXIT()), &exact, &A, &e), MOTH_E_COST);
-        /* the default: MOTH_MAX_COST, which a helper's own cost counts toward */
-        CHECK_EQ(moth_load(&p, PROG(MOV64_K(1, -1), REP(16131, 1), EXIT(), MOV64_K(1, -1), REP(31, 1), EXIT(),
-                                    MOV64_K(0, 0), EXIT()), &env, &A, &e), MOTH_OK);
-        CHECK_EQ(p.cost, 3 + 16131 * 65);   /* the inner: 1 + (1 + 31 * 2 + 1) */
-        moth_unload(&p, &A);
-        CHECK_EQ(moth_load(&p, PROG(MOV64_K(1, -1), REP(16132, 1), EXIT(), MOV64_K(1, -1), REP(31, 1), EXIT(),
-                                    MOV64_K(0, 0), EXIT()), &env, &A, &e), MOTH_E_COST);
-    }
-#undef NEST5
+    /* calls inside loops, and a loop in the function they call, together */
+    k = nest(code, MOTH_MAX_CALLS - 1, LCALL(MOTH_MAX_CALLS - 1 + 2));
+    code[k] = MOV64_K(0, 0);
+    code[k + 1] = EXIT();
+    CHECK_EQ(moth_load(&p, code, k + 2, &env, &A, &e), MOTH_OK);
+    moth_unload(&p, &A);
+    code[k] = MOV64_K(1, 1);
+    code[k + 1] = LOOP(1, 1, 1);
+    code[k + 2] = ALU64_K(ISA_ADD, 0, 1);
+    code[k + 3] = NEXT(1);
+    code[k + 4] = EXIT();
+    CHECK_EQ(moth_load(&p, code, k + 5, &env, &A, &e), MOTH_E_CALLS);
 }
+
 
 /* What a run took, counted as the load counts cost. */
 static void test_steps(void)
@@ -843,7 +876,7 @@ int main(void)
     test_no_ctx();
     test_insns_limit();
     test_local_calls();
-    test_repeat();
+    test_loops();
     moth_map_fini(&arr, &A);
     moth_map_fini(&pcpu, &A);
     printf("%d checks, %d failed\n", checks, fails);

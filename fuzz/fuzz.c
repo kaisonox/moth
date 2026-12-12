@@ -52,10 +52,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         uint32_t i, calls = 0;
 
         for (i = 0; i < n; i++)
-            if (p.insns[i].op == (ISA_JMP | ISA_K | ISA_CALL) && ISA_SRCREG(&p.insns[i]) != 0)
+            if ((p.insns[i].op == (ISA_JMP | ISA_K | ISA_CALL) && ISA_SRCREG(&p.insns[i]) != 0) ||
+                p.insns[i].op == (ISA_JMP | ISA_K | ISA_MOTH_LOOP))
                 calls = 1;
-        /* with no call of its own, each instruction runs once at most: a
-           call, or a repeated one, runs a function as often as it is called */
+        /* with no call of its own and no loop, each instruction runs once at
+           most: a call runs a function as often as it is called, and a loop
+           its instructions as many times as its LOOP says */
         if (!calls && p.cost > n + 3 * n)
             abort();
         memset(&x, 0, sizeof(x));

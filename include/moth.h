@@ -68,10 +68,10 @@ typedef struct moth_env {
     uint32_t ctx_size;          /* r1 points at this many bytes, read-only */
     uint32_t max_insns;         /* the most instructions a program may have: 0 is
                                    MOTH_MAX_INSNS, and no more than MOTH_INSNS_LIMIT.
-                                   The load takes about 30 bytes for each while it runs */
+                                   The load takes about 35 bytes for each while it runs */
     uint64_t max_cost;          /* the most steps a program's longest run may take: 0 is
                                    MOTH_MAX_COST, about 2 ms; UINT64_MAX is no bound but the
-                                   cost itself. A repeated call multiplies, so a short
+                                   cost itself. A loop multiplies, so a short
                                    program can cost far more than its length */
 } moth_env;
 

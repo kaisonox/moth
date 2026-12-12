@@ -31,6 +31,8 @@
 #define JA32(k)             I(ISA_JMP32 | ISA_JA, 0, 0, 0, k)
 #define CALL(id)            I(ISA_JMP | ISA_CALL, 0, 0, 0, id)
 #define EXIT()              I(ISA_JMP | ISA_EXIT, 0, 0, 0, 0)
+#define LOOP(d, max, o)     I(ISA_JMP | ISA_K | ISA_MOTH_LOOP, d, 0, o, max)
+#define NEXT(d)             I(ISA_JMP | ISA_K | ISA_MOTH_NEXT, d, 0, 0, 0)
 
 #define LDX(sz, d, s, o)    I(ISA_LDX | ISA_MEM | (sz), d, s, o, 0)
 #define LDXSX(sz, d, s, o)  I(ISA_LDX | ISA_MEMSX | (sz), d, s, o, 0)

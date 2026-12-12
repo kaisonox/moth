@@ -90,14 +90,23 @@ int moth_run(moth_exec *x, uint64_t *ret)
     const moth_insn *in;
     uint64_t r[11];
     uint8_t stack[MOTH_STACK] __attribute__((aligned(16)));
-    /* a call to the program's own function: what it keeps for the caller */
+    /* What a call to the program's own function keeps for the caller, or a
+       loop the VM runs counts. A function's loops and calls take entries from
+       `lb` up: a loop of level l the entry lb + l - 1, and a call made inside
+       l loops the entry lb + l, which the callee's own then start above. So
+       a loop left by a jump forward holds nothing anyone must give back. */
     struct {
         uint64_t saved[4];      /* r6 to r9 */
         uint16_t ret;           /* a pc: MOTH_INSNS_LIMIT fits */
         uint16_t frame;         /* the caller's, which the callee's r10 is below */
-        uint16_t i, n;          /* a repeated call: the call running, of n; n is 0 for one call */
+        union {
+            uint16_t lb;        /* a call: the caller's lb */
+            struct {
+                uint16_t i, n;  /* a loop: the pass running, of n */
+            } loop;
+        } u;
     } calls[MOTH_MAX_CALLS];
-    uint32_t depth = 0;
+    uint32_t lb = 0;
     uint64_t steps = 0;
     uint32_t pc = 0, i;
     void *m;
@@ -294,32 +303,16 @@ int moth_run(moth_exec *x, uint64_t *ret)
             const moth_helper *h;
 
             if (ISA_SRCREG(in) == ISA_PSEUDO_CALL) {    /* the load bounded the depth */
-                if (depth == MOTH_MAX_CALLS)
-                    VM_FAULT(MOTH_FAULT_INSN, in->op);
-                __builtin_memcpy(calls[depth].saved, &r[6], sizeof(calls[depth].saved));
-                calls[depth].ret = (uint16_t)(pc + 1);
-                calls[depth].frame = (uint16_t)in->off;
-                calls[depth].n = 0;
-                depth++;
-                r[10] -= (uint16_t)in->off;
-                pc = (uint32_t)in->imm;
-                continue;
-            }
-            if (ISA_SRCREG(in) == ISA_MOTH_REPEAT) {    /* r1 calls, off at most */
-                uint64_t k = r[1] < (uint16_t)in->off ? r[1] : (uint16_t)in->off;
+                uint32_t e = lb + ISA_DST(in);
 
-                r[0] = 0;
-                if (k == 0)
-                    break;
-                if (depth == MOTH_MAX_CALLS)
+                if (e >= MOTH_MAX_CALLS)
                     VM_FAULT(MOTH_FAULT_INSN, in->op);
-                __builtin_memcpy(calls[depth].saved, &r[6], sizeof(calls[depth].saved));
-                calls[depth].ret = (uint16_t)(pc + 1);
-                calls[depth].frame = 0;
-                calls[depth].i = 0;
-                calls[depth].n = (uint16_t)k;
-                depth++;
-                r[1] = 0;
+                __builtin_memcpy(calls[e].saved, &r[6], sizeof(calls[e].saved));
+                calls[e].ret = (uint16_t)(pc + 1);
+                calls[e].frame = (uint16_t)in->off;
+                calls[e].u.lb = (uint16_t)lb;
+                lb = e + 1;
+                r[10] -= (uint16_t)in->off;
                 pc = (uint32_t)in->imm;
                 continue;
             }
@@ -335,25 +328,43 @@ int moth_run(moth_exec *x, uint64_t *ret)
             break;
         }
         case ISA_JMP | ISA_K | ISA_EXIT:
-            if (depth != 0) {           /* back to the caller, r0 its answer */
-                depth--;
-                __builtin_memcpy(&r[6], calls[depth].saved, sizeof(calls[depth].saved));
-                /* a repeated call goes on while it answers 0: r6 to r9 as
-                   the caller left them, and r1 the count */
-                if (__builtin_expect(calls[depth].n != 0, 0) && r[0] == 0 &&
-                    ++calls[depth].i < calls[depth].n) {
-                    r[1] = calls[depth].i;
-                    pc = (uint32_t)p->insns[calls[depth].ret - 1].imm;
-                    depth++;
-                    continue;
-                }
-                r[10] += calls[depth].frame;
-                pc = calls[depth].ret;
+            if (lb != 0) {              /* back to the caller, r0 its answer */
+                uint32_t e = lb - 1;
+
+                __builtin_memcpy(&r[6], calls[e].saved, sizeof(calls[e].saved));
+                r[10] += calls[e].frame;
+                pc = calls[e].ret;
+                lb = calls[e].u.lb;
                 continue;
             }
             x->steps = steps;
             *ret = r[0];
             return 0;
+        case ISA_JMP | ISA_K | ISA_MOTH_LOOP: {     /* dst passes, imm at most */
+            uint64_t k = DST < (uint64_t)in->imm ? DST : (uint64_t)in->imm;
+            uint32_t e = lb + ISA_SRCREG(in) - 1;
+
+            DST = 0;
+            if (k == 0) {               /* past its NEXT */
+                pc += (uint32_t)in->off + 1;
+                break;
+            }
+            if (e >= MOTH_MAX_CALLS)
+                VM_FAULT(MOTH_FAULT_INSN, in->op);
+            calls[e].u.loop.i = 0;
+            calls[e].u.loop.n = (uint16_t)k;
+            break;
+        }
+        case ISA_JMP | ISA_K | ISA_MOTH_NEXT: {     /* the next pass, dst its count, or on */
+            uint32_t e = lb + ISA_SRCREG(in) - 1;
+
+            if (++calls[e].u.loop.i < calls[e].u.loop.n) {
+                DST = calls[e].u.loop.i;
+                pc = (uint32_t)in->imm;
+                continue;
+            }
+            break;
+        }
 
         LOAD(ISA_W,  uint32_t, (uint64_t))
         LOAD(ISA_H,  uint16_t, (uint64_t))

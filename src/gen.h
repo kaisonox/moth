@@ -100,6 +100,9 @@ typedef struct gen_code {
     uint8_t answer;             /* what its returns answer, moth_type */
     uint8_t returns_void;
     uint8_t nwhen;              /* the tests of a literal's when, at `when` */
+    uint8_t loops;              /* loops the VM runs, open here: fewer than the blocks
+                                   one inside another the parser takes */
+    uint8_t loops_max;          /* and the most at once */
     const moth_ctx_type *ctx;
     struct gen_code *outer;
     const char *cname;          /* the name its context parameter goes by */
@@ -124,15 +127,16 @@ typedef struct gen_code {
    buffer of its own until the program is laid out, and then after the
    program's body, every function after each that calls it. */
 typedef struct gen_ool {
-    gen_fn *f;                  /* the function; 0 for a loop's body */
+    gen_fn *f;                  /* the function */
     const lang_node *at;        /* where a refusal of it points */
-    gen_code *share;            /* a loop's body: the code whose frame it runs in */
+    const lang_node **deep;     /* the first loop of each level in it, from 1 to MOTH_MAX_CALLS:
+                                   where a refusal for depth points, once it is known */
     gen_code code;
     uint8_t result;
     uint8_t seen;               /* laid out, or on the way */
     uint32_t start;             /* where it was laid */
     uint32_t base;              /* its callers' frames, on the deepest way in */
-    uint32_t depth;             /* calls open while it runs, on the deepest way in */
+    uint32_t depth;             /* calls and loops open while it runs, on the deepest way in */
     struct gen_ool *next;       /* in its program */
     struct gen_ool *all;        /* in the chunk: every buffer to free */
 } gen_ool;
@@ -141,6 +145,7 @@ typedef struct gen_ool {
 typedef struct gen_site {
     gen_ool *from;              /* the function it is in, or 0 for the program's body */
     uint32_t pc;                /* in that code */
+    uint32_t loops;             /* the loops open at it */
     gen_ool *to;
     struct gen_site *next;
 } gen_site;
