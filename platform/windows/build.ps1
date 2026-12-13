@@ -6,7 +6,7 @@
     The Windows counterpart of `make cross`: it builds the three files an
     embedder runs programs with -- vm.c, load.c and map.c -- for the MSVC ABI,
     audits the objects for any symbol beyond memset and memcpy, and runs
-    test/win.c against them.
+    platform/windows/test.c against them.
 
     It builds with clang-cl, not cl.exe. vm.c dispatches through a computed
     goto (`goto *ops[in->op]`), takes the address of a label (`&&bad`),
@@ -21,8 +21,8 @@
     injected DLL, a kernel module -- consumes the VM.
 
 .EXAMPLE
-    pwsh -File build-win.ps1
-    pwsh -File build-win.ps1 -Dll
+    pwsh -File platform/windows/build.ps1
+    pwsh -File platform/windows/build.ps1 -Dll
 #>
 [CmdletBinding()]
 param(
@@ -34,7 +34,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-Set-Location $PSScriptRoot
+Set-Location (Join-Path $PSScriptRoot "../..")
 
 # The VM and its load: what an embedder needs to run a program it is given.
 $vmSources = @("src/vm.c", "src/load.c", "src/map.c")
@@ -211,22 +211,22 @@ $total = ($objects | Where-Object { Test-Path -LiteralPath $_ } |
 Write-Host ("  {0} objects, {1:N0} bytes" -f $objects.Count, $total)
 
 # ---- the test --------------------------------------------------------------
-Write-Host "`n== test/win.c =="
+Write-Host "`n== platform/windows/test.c =="
 $testExe = Join-Path $Build "win-test.exe"
 # The test prints, so it gets the C runtime headers the VM does without.
 Invoke-Tool $compilerExe (@(
     "/O1", "/W4", "/WX", "/Iinclude", "/clang:-std=gnu99", "/clang:-Wno-unused-parameter",
-    "/Fe$testExe", "/Fo$objDir\", "test/win.c"
-) + $objects) "building test/win.c"
+    "/Fe$testExe", "/Fo$objDir\", "platform/windows/test.c"
+) + $objects) "building platform/windows/test.c"
 
 & $testExe
-if ($LASTEXITCODE -ne 0) { throw "test/win.c failed." }
+if ($LASTEXITCODE -ne 0) { throw "platform/windows/test.c failed." }
 
 # ---- the no-runtime link ----------------------------------------------------
 if ($Dll) {
     Write-Host "`n== a DLL with no C runtime =="
     $dllObj = Join-Path $objDir "embed.obj"
-    Invoke-Tool $compilerExe ($vmFlags + @("/Fo$dllObj", "test/win_embed.c")) "compiling test/win_embed.c"
+    Invoke-Tool $compilerExe ($vmFlags + @("/Fo$dllObj", "platform/windows/embed.c")) "compiling platform/windows/embed.c"
     $dllPath = Join-Path $Build "moth-embed.dll"
     Invoke-Tool $linkExe (@(
         "/DLL", "/NOLOGO", "/NODEFAULTLIB", "/NOENTRY", "/MACHINE:X64",

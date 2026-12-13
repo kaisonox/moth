@@ -276,13 +276,13 @@ make bench     # time per run and per step, -O2, no sanitizer; taskset picks the
 On Windows, where an embedder is built by MSVC:
 
 ```powershell
-./build-win.ps1        # vm, load and map for the MSVC ABI, then test/win.c
-./build-win.ps1 -Dll   # and a DLL with no C runtime, loaded and called
+./platform/windows/build.ps1        # vm, load and map for the MSVC ABI, then platform/windows/test.c
+./platform/windows/build.ps1 -Dll   # and a DLL with no C runtime, loaded and called
 ```
 
 It builds the three files a host runs programs with — `vm.c`, `load.c` and
 `map.c` — audits the objects with `dumpbin` for a symbol beyond `memset` and
-`memcpy`, and runs `test/win.c` against them. `-Dll` links `test/win_embed.c`
+`memcpy`, and runs `platform/windows/test.c` against them. `-Dll` links `platform/windows/embed.c`
 with `/NODEFAULTLIB /NOENTRY`, checks the DLL imports nothing at all, then
 loads it and calls its export: what an injected DLL or a driver does.
 

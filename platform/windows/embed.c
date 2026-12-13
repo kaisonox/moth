@@ -3,10 +3,10 @@
    rather than a heap, and loads and runs a program with nothing else linked
    in -- no libc, no CRT startup, no entry point.
 
-   build-win.ps1 -Dll compiles this freestanding, links it with /NODEFAULTLIB
+   build.ps1 -Dll compiles this freestanding, links it with /NODEFAULTLIB
    /NOENTRY, and checks the DLL imports nothing at all. */
 #include "moth.h"
-#include "../src/isa.h"
+#include "../../src/isa.h"
 
 /* ---- what the VM asks for ------------------------------------------------
    Named memset and memcpy because that is what the compiler emits a call to;

@@ -3,11 +3,11 @@
    does. It runs the paths a Windows embedder depends on and nothing else:
    test.c covers the ISA.
 
-   Built by build-win.ps1, which also audits the objects for a symbol beyond
+   Built by build.ps1, which also audits the objects for a symbol beyond
    memset and memcpy. Written in C89-compatible C so that MSVC compiles it as
    either C or C++, since an embedder may call moth from either. */
 #include "moth.h"
-#include "../src/isa.h"
+#include "../../src/isa.h"
 
 #include <stdio.h>
 #include <stdlib.h>
