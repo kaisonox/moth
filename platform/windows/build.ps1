@@ -1,12 +1,13 @@
 <#
 .SYNOPSIS
-    Builds moth's VM for Windows and checks what it needs from its embedder.
+    Builds moth for Windows and checks what it needs from its embedder.
 
 .DESCRIPTION
-    The Windows counterpart of `make cross`: it builds the three files an
-    embedder runs programs with -- vm.c, load.c and map.c -- for the MSVC ABI,
-    audits the objects for any symbol beyond memset and memcpy, and runs
-    platform/windows/test.c against them.
+    The Windows counterpart of `make cross`: it builds every file of the
+    library -- the VM and its load, and the language that compiles text to
+    programs -- for the MSVC ABI with the flags in platform/windows/flags,
+    which make win builds with too, audits the objects for any symbol beyond
+    memset and memcpy, and runs platform/windows/test.c against them.
 
     It builds with clang-cl, not cl.exe. vm.c dispatches through a computed
     goto (`goto *ops[in->op]`), takes the address of a label (`&&bad`),
@@ -18,7 +19,8 @@
 
     -Dll additionally links a DLL with /NODEFAULTLIB against the embedder's
     own memset and memcpy, which is how a host with no C runtime -- an
-    injected DLL, a kernel module -- consumes the VM.
+    injected DLL, a kernel module -- consumes moth, and has test.c load it
+    and call its export, which compiles a chunk and runs it.
 
 .EXAMPLE
     pwsh -File platform/windows/build.ps1
@@ -36,8 +38,9 @@ param(
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "../..")
 
-# The VM and its load: what an embedder needs to run a program it is given.
-$vmSources = @("src/vm.c", "src/load.c", "src/map.c")
+# The library: the VM and its load, and the language.
+$sources = Get-ChildItem -Path src -Filter *.c | Sort-Object Name |
+    ForEach-Object { "src/" + $_.Name }
 
 function Import-VsEnvironment {
     if ($env:VSCMD_ARG_TGT_ARCH -eq "x64") { return }
@@ -153,29 +156,23 @@ $objDir = Join-Path $Build "obj"
 New-Item -ItemType Directory -Path $objDir -Force | Out-Null
 
 # Freestanding, as a kernel module or an injected DLL builds: no C runtime
-# headers, no stack protector, no FPU, and a frame a small stack holds. The
-# object must come out needing memset and memcpy and nothing else.
-$vmFlags = @(
-    "/c", "/O2", "/W4", "/WX", "/Iinclude", "/GS-", "/Zl",
-    "/clang:-std=gnu99",
-    "/clang:-ffreestanding",
-    "/clang:-nostdlibinc",
-    "/clang:-mno-implicit-float",
-    "/clang:-Wno-unused-parameter"
-)
+# headers, no stack protector, no FPU. The object must come out needing
+# memset and memcpy and nothing else. The flags are make win's too.
+$libFlags = @("/c", "/Iinclude") + (Get-Content platform/windows/flags |
+    Where-Object { $_ -and $_ -notmatch '^#' })
 if ($Compiler -eq "cl") {
     # cl has none of the clang flags and, as the help above says, compiles
     # none of what vm.c is written with. Kept so the refusal is reproducible.
-    $vmFlags = @("/c", "/O2", "/W4", "/Iinclude", "/GS-", "/Zl")
+    $libFlags = @("/c", "/O2", "/W4", "/Iinclude", "/GS-", "/Zl")
 }
 
-Write-Host "`n== building the VM ($Compiler, freestanding) =="
+Write-Host "`n== building the library ($Compiler, freestanding) =="
 $objects = @()
-foreach ($src in $vmSources) {
+foreach ($src in $sources) {
     $obj = Join-Path $objDir ([IO.Path]::GetFileNameWithoutExtension($src) + ".obj")
     $objects += $obj
     try {
-        Invoke-Tool $compilerExe ($vmFlags + @("/Fo$obj", $src)) "compiling $src"
+        Invoke-Tool $compilerExe ($libFlags + @("/Fo$obj", $src)) "compiling $src"
         Write-Host "  $src -> $obj"
     } catch {
         if (-not $KeepGoing) { throw }
@@ -186,23 +183,30 @@ foreach ($src in $vmSources) {
 # ---- the audit: what the objects ask their embedder for --------------------
 Write-Host "`n== what the embedder must supply =="
 $allowed = @("memset", "memcpy")
-$undefined = @()
+# dumpbin names an external UNDEF where an object asks for it and by its
+# section where one defines it; the symbol is the last field. One object's
+# ask that another answers is the library's own.
+$defined = @{}
+$asked = @()
 foreach ($obj in $objects) {
     if (-not (Test-Path -LiteralPath $obj)) { continue }
-    # dumpbin names an unresolved external UNDEF; its symbol is the last field.
-    $symbols = & $dumpbinExe /SYMBOLS $obj 2>$null |
-        Select-String -Pattern 'UNDEF' |
-        Where-Object { $_ -match 'External' } |
-        ForEach-Object { ($_ -split '\s+')[-1] }
-    foreach ($symbol in $symbols) {
+    & $dumpbinExe /SYMBOLS $obj 2>$null | Where-Object { $_ -match 'External' } | ForEach-Object {
         # The MSVC ABI prefixes nothing on x64, but strip a leading _ anyway.
-        $name = $symbol -replace '^_', ''
-        if ($allowed -notcontains $name) { $undefined += "$name (in $(Split-Path $obj -Leaf))" }
+        $name = (($_ -split '\s+')[-1]) -replace '^_', ''
+        if ($_ -match 'UNDEF') { $asked += "$name|$(Split-Path $obj -Leaf)" }
+        else { $defined[$name] = $true }
+    }
+}
+$undefined = @()
+foreach ($entry in $asked) {
+    $name, $from = $entry -split '\|'
+    if (-not $defined.ContainsKey($name) -and $allowed -notcontains $name) {
+        $undefined += "$name (in $from)"
     }
 }
 if ($undefined.Count -gt 0) {
     $undefined | Sort-Object -Unique | ForEach-Object { Write-Host "  beyond memset/memcpy: $_" }
-    throw "The VM objects need more than memset and memcpy."
+    throw "The library's objects need more than memset and memcpy."
 }
 Write-Host "  memset and memcpy, and nothing else"
 
@@ -210,23 +214,12 @@ $total = ($objects | Where-Object { Test-Path -LiteralPath $_ } |
     ForEach-Object { (Get-Item -LiteralPath $_).Length } | Measure-Object -Sum).Sum
 Write-Host ("  {0} objects, {1:N0} bytes" -f $objects.Count, $total)
 
-# ---- the test --------------------------------------------------------------
-Write-Host "`n== platform/windows/test.c =="
-$testExe = Join-Path $Build "win-test.exe"
-# The test prints, so it gets the C runtime headers the VM does without.
-Invoke-Tool $compilerExe (@(
-    "/O1", "/W4", "/WX", "/Iinclude", "/clang:-std=gnu99", "/clang:-Wno-unused-parameter",
-    "/Fe$testExe", "/Fo$objDir\", "platform/windows/test.c"
-) + $objects) "building platform/windows/test.c"
-
-& $testExe
-if ($LASTEXITCODE -ne 0) { throw "platform/windows/test.c failed." }
-
 # ---- the no-runtime link ----------------------------------------------------
+$dllPath = $null
 if ($Dll) {
     Write-Host "`n== a DLL with no C runtime =="
     $dllObj = Join-Path $objDir "embed.obj"
-    Invoke-Tool $compilerExe ($vmFlags + @("/Fo$dllObj", "platform/windows/embed.c")) "compiling platform/windows/embed.c"
+    Invoke-Tool $compilerExe ($libFlags + @("/Fo$dllObj", "platform/windows/embed.c")) "compiling platform/windows/embed.c"
     $dllPath = Join-Path $Build "moth-embed.dll"
     Invoke-Tool $linkExe (@(
         "/DLL", "/NOLOGO", "/NODEFAULTLIB", "/NOENTRY", "/MACHINE:X64",
@@ -239,42 +232,22 @@ if ($Dll) {
         throw "The DLL imports something; it should import nothing."
     }
     Write-Host "  imports nothing"
-
-    # Linking proves the symbols resolve; only a call proves the VM runs with
-    # no runtime under it. LoadLibrary is enough: the DLL has no entry point.
-    $full = (Resolve-Path -LiteralPath $dllPath).Path
-    if (-not ("MothWin.Native" -as [type])) {
-        Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-
-namespace MothWin {
-    public static class Native {
-        [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)]
-        static extern IntPtr LoadLibraryW(string path);
-        [DllImport("kernel32", SetLastError = true)]
-        static extern IntPtr GetProcAddress(IntPtr module, string name);
-
-        delegate int Selftest();
-
-        /* Loads the DLL and calls the export, or throws saying which step failed. */
-        public static int Run(string path, string export) {
-            IntPtr module = LoadLibraryW(path);
-            if (module == IntPtr.Zero)
-                throw new Exception("LoadLibrary failed (" + Marshal.GetLastWin32Error() + ")");
-            IntPtr proc = GetProcAddress(module, export);
-            if (proc == IntPtr.Zero)
-                throw new Exception(export + " was not exported");
-            var fn = (Selftest)Marshal.GetDelegateForFunctionPointer(proc, typeof(Selftest));
-            return fn();
-        }
-    }
 }
-'@
-    }
-    $rc = [MothWin.Native]::Run($full, "moth_embed_selftest")
-    if ($rc -ne 0) { throw "moth_embed_selftest returned $rc." }
-    Write-Host "  moth_embed_selftest: loads and runs a program from an arena, no heap"
-}
+
+# ---- the test --------------------------------------------------------------
+Write-Host "`n== platform/windows/test.c =="
+$testExe = Join-Path $Build "win-test.exe"
+# The test prints, so it gets the C runtime headers the library does without.
+Invoke-Tool $compilerExe (@(
+    "/O1", "/W4", "/WX", "/Iinclude", "/clang:-std=gnu99", "/clang:-Wno-unused-parameter",
+    "/Fe$testExe", "/Fo$objDir\", "platform/windows/test.c"
+) + $objects) "building platform/windows/test.c"
+
+# Given the DLL, the test loads it and calls its export too: linking proves
+# the symbols resolve, and only a call proves moth runs with no runtime
+# under it. LoadLibrary is enough: the DLL has no entry point.
+if ($dllPath) { & $testExe (Resolve-Path -LiteralPath $dllPath).Path }
+else { & $testExe }
+if ($LASTEXITCODE -ne 0) { throw "platform/windows/test.c failed." }
 
 Write-Host "`nall ok"

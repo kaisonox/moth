@@ -1,6 +1,6 @@
 # The invariants of DESIGN.md §8 and LANGUAGE.md §13, on every push: the host
-# tests under ASan and UBSan, the freestanding aarch64 object, and a minute of
-# each fuzzer.
+# tests under ASan and UBSan, the freestanding aarch64 object, the library for
+# Windows, and a minute of each fuzzer.
 name: ci
 
 on:
@@ -38,16 +38,31 @@ jobs:
           echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
       - run: make cross
 
-  # What a Windows embedder links: the same three files built for the MSVC ABI,
-  # audited for a symbol beyond memset and memcpy, run by platform/windows/test.c, and
-  # linked into a DLL with no C runtime that is then loaded and called.
-  # clang-cl, because vm.c dispatches through a computed goto, takes a label's
-  # address and initialises a range of an array, none of which cl.exe compiles.
+  # The library for Windows, built here as build.ps1 builds it there: for x64
+  # and arm64, as a DLL links it and with /kernel as a driver does, audited for
+  # a symbol beyond memset and memcpy, the DLL for an import.
+  windows-cross:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: llvm
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq clang-$LLVM lld-$LLVM llvm-$LLVM
+          echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
+      - run: make win WIN_ARCH=x64 && make win WIN_ARCH=arm64
+      - run: make win-kernel WIN_ARCH=x64 && make win-kernel WIN_ARCH=arm64
+
+  # What a Windows embedder links, on Windows: the library built for the MSVC
+  # ABI, audited, run by platform/windows/test.c, and linked into a DLL with no
+  # C runtime that the test loads and calls. clang-cl, because vm.c dispatches
+  # through a computed goto, takes a label's address and initialises a range
+  # of an array, none of which cl.exe compiles.
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - name: vm, load and map for Windows
+      - name: the library for Windows
         shell: pwsh
         run: ./platform/windows/build.ps1 -Dll
 

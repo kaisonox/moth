@@ -8,6 +8,7 @@
 #   make bench      time per run and per step, -O2, no sanitizer
 #   make same-code  whether the compiler makes the same code as at BASE (HEAD) for every
 #                   chunk of the fuzz corpus: what a refactor must keep
+#   make win        the library and a DLL for Windows, built here (platform/windows/windows.mk)
 
 CC        ?= clang
 ifeq ($(origin CC),default)
@@ -82,6 +83,8 @@ $(BUILD)/bench: $(SRCS) $(HDRS) bench/bench.c test/asm.h
 
 bench: $(BUILD)/bench
 	$(BUILD)/bench
+
+include platform/windows/windows.mk
 
 BASE ?= HEAD
 same-code:

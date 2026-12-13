@@ -1,11 +1,14 @@
 /* The embedder a host with no C runtime is: an injected DLL, or a kernel
    module. It supplies memset and memcpy, allocates from an arena it owns
-   rather than a heap, and loads and runs a program with nothing else linked
-   in -- no libc, no CRT startup, no entry point.
+   rather than a heap, and loads and runs a program, and compiles and runs a
+   chunk of text, with nothing else linked in -- no libc, no CRT startup, no
+   entry point.
 
-   build.ps1 -Dll compiles this freestanding, links it with /NODEFAULTLIB
-   /NOENTRY, and checks the DLL imports nothing at all. */
+   build.ps1 -Dll and make win compile this freestanding, link it with
+   /NODEFAULTLIB /NOENTRY, and check the DLL imports nothing at all; test.c,
+   given the DLL's path, loads it and calls its export. */
 #include "moth.h"
+#include "moth_lang.h"
 #include "../../src/isa.h"
 
 /* ---- what the VM asks for ------------------------------------------------
@@ -31,7 +34,7 @@ void *memcpy(void *dest, const void *src, size_t count)
 
 /* ---- an arena, because there is no heap ---------------------------------- */
 
-static unsigned char arena[16384];
+static unsigned char arena[262144];
 static size_t arena_used;
 
 static void *arena_alloc(void *ud, size_t n)
@@ -53,7 +56,8 @@ static void arena_free(void *ud, void *p)
 
 /* ---- the run -------------------------------------------------------------
    Exported so the linker keeps it and a caller can see the VM work with no
-   runtime under it. Returns 0 when the program it loads answers 42. */
+   runtime under it. Returns 0 when the program it loads and the chunk it
+   compiles both answer 42. */
 
 __declspec(dllexport) int moth_embed_selftest(void)
 {
@@ -64,6 +68,11 @@ __declspec(dllexport) int moth_embed_selftest(void)
     moth_exec x;
     moth_error e;
     uint64_t r = 0;
+    static const char text[] = "let s = 0\nfor i in 0..10 max 10 { s += i }\nreturn s - 3\n";
+    moth_provider provider;
+    moth_state *s;
+    moth_chunk *c;
+    moth_lang_error le;
 
     alloc.alloc = arena_alloc;
     alloc.free = arena_free;
@@ -88,5 +97,18 @@ __declspec(dllexport) int moth_embed_selftest(void)
     if (x.steps == 0 || x.steps > prog.cost)
         return 4;
     moth_unload(&prog, &alloc);
+
+    /* the same answer from text, compiled here */
+    memset(&provider, 0, sizeof(provider));
+    if (moth_state_new(&s, &provider, 1, 0, 1, 0, &alloc) != 0)
+        return 5;
+    if (moth_compile(&c, s, 0, text, sizeof(text) - 1, 0, &alloc, &le) != 0)
+        return 6;
+    memset(&x, 0, sizeof(x));
+    r = 0;
+    if (moth_chunk_run(c, &x, 0, &r) != 0 || r != 42)
+        return 7;
+    moth_chunk_free(c, &alloc);
+    moth_state_free(s, &alloc);
     return 0;
 }

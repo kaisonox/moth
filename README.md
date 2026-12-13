@@ -273,18 +273,31 @@ make bench     # time per run and per step, -O2, no sanitizer; taskset picks the
 
 `make cross` fails if the object needs anything but `memset` and `memcpy`.
 
-On Windows, where an embedder is built by MSVC:
+### Windows
 
-```powershell
-./platform/windows/build.ps1        # vm, load and map for the MSVC ABI, then platform/windows/test.c
-./platform/windows/build.ps1 -Dll   # and a DLL with no C runtime, loaded and called
+`platform/windows` holds the Windows build. The library builds with the flags
+in `platform/windows/flags`, the same on Linux and on Windows:
+
+```sh
+make win                 # moth.lib, and a DLL of embed.c with no C runtime; WIN_ARCH=x64|arm64
+make win-kernel          # moth.lib built with /kernel, the objects a driver links
+make win-test            # test.c for MinGW, run by wine: the library, and the DLL loaded
 ```
 
-It builds the three files a host runs programs with — `vm.c`, `load.c` and
-`map.c` — audits the objects with `dumpbin` for a symbol beyond `memset` and
-`memcpy`, and runs `platform/windows/test.c` against them. `-Dll` links `platform/windows/embed.c`
-with `/NODEFAULTLIB /NOENTRY`, checks the DLL imports nothing at all, then
-loads it and calls its export: what an injected DLL or a driver does.
+```powershell
+./platform/windows/build.ps1        # on Windows: the library, then test.c
+./platform/windows/build.ps1 -Dll   # and the DLL with no C runtime, which test.c loads and calls
+```
+
+`make win` needs only clang and lld: the library and the DLL need no Windows
+SDK. It checks that the objects ask for nothing but `memset` and `memcpy`,
+links `platform/windows/embed.c` with `/NODEFAULTLIB /NOENTRY`, and checks
+that the DLL imports nothing at all. `make win-test` needs MinGW (on Fedora,
+`mingw64-gcc`) and wine; it runs `platform/windows/test.c`, which runs a
+program, compiles a chunk and runs its function on an event, then loads the
+DLL and calls its export, which compiles and runs a chunk with no C runtime
+under it: what an injected DLL or a driver does. `build.ps1` does the same on
+Windows with MSVC's linker and `dumpbin`.
 
 It builds with **clang-cl, not cl.exe**, and that is not a preference. `vm.c`
 dispatches through a computed goto (`goto *ops[in->op]`), takes the address of
@@ -292,6 +305,6 @@ a label (`&&bad`), initialises a range of an array (`[0 ... 255]`) and holds an
 empty `__asm__` that keeps the handlers' jumps apart; MSVC compiles none of the
 four. clang-cl compiles all of them and emits objects that link with MSVC's, so
 a host built by `cl.exe` links these in unchanged. `-Compiler cl` is there to
-see the refusal rather than take it on trust. Which compiler builds these three
-files is the whole of what Windows asks for: no `#ifdef _MSC_VER`, and no
-second dispatch loop to keep in step with the first.
+see the refusal rather than take it on trust. Which compiler builds the library
+is the whole of what Windows asks for: no `#ifdef _MSC_VER`, and no second
+dispatch loop to keep in step with the first.

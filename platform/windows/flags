@@ -1,0 +1,16 @@
+# The flags every object of the library builds with for Windows, by clang-cl:
+# freestanding, as a driver or an injected DLL builds it, so that the object
+# asks its embedder for memset and memcpy and nothing else. build.ps1 and
+# make win both read this file: one flag a line, and a line that starts with #
+# is a comment. The 1024-byte bound on a frame is make cross's: moth_run takes
+# 1064 here, the Windows x64 ABI keeping xmm6-15 and a home for four registers.
+/O2
+/W4
+/WX
+/GS-
+/Zl
+/clang:-std=gnu99
+/clang:-ffreestanding
+/clang:-nostdlibinc
+/clang:-mno-implicit-float
+/clang:-Wno-unused-parameter

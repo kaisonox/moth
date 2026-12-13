@@ -1,17 +1,23 @@
-/* Windows host test: the VM and its load, built for the MSVC ABI and linked
-   against an embedder's own memset and memcpy, as a freestanding embedder
-   does. It runs the paths a Windows embedder depends on and nothing else:
-   test.c covers the ISA.
+/* Windows host test: the library, built freestanding for the MSVC ABI, and
+   run as a Windows embedder runs it. It runs the paths such an embedder
+   depends on and nothing else: test/test.c covers the ISA and test/lang.c
+   the language. Given the path of the DLL embed.c makes, it loads that DLL
+   and calls its export, which runs with no C runtime under it.
 
-   Built by build.ps1, which also audits the objects for a symbol beyond
-   memset and memcpy. Written in C89-compatible C so that MSVC compiles it as
-   either C or C++, since an embedder may call moth from either. */
+   Built by build.ps1 on Windows and by make win-test on Linux, after both
+   audit the objects for a symbol beyond memset and memcpy. Written in
+   C89-compatible C so that MSVC compiles it as either C or C++, since an
+   embedder may call moth from either. */
 #include "moth.h"
+#include "moth_lang.h"
 #include "../../src/isa.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 /* ---- the instructions, written without a compound literal so that MSVC
    accepts this file as C++ too -------------------------------------------- */
@@ -121,7 +127,156 @@ static moth_load_err load(moth_prog *p, const moth_insn *insns, uint32_t n,
     return moth_load(p, insns, n, env, &alloc, &e);
 }
 
-int main(void)
+
+/* ---- the language: a chunk of text compiled where the host runs ---------- */
+
+/* What the chunk's function reads: the trace event above, as fields. */
+static const moth_field event_fields[] = {
+    { "api", 0, 0, MOTH_T_U32 },
+    { "length", 4, 0, MOTH_T_U32 },
+    { "buffer", 8, 0, MOTH_T_U64 }
+};
+static const moth_ctx_type event_type = { event_fields, 3, (uint32_t)sizeof(struct event) };
+
+/* host.on(fn(e) { ... }): keeps the function to run on each event. */
+static uint64_t kept;
+
+static uint64_t h_on(moth_exec *x, uint64_t prog, uint64_t a2, uint64_t a3,
+                     uint64_t a4, uint64_t a5)
+{
+    (void)x; (void)a2; (void)a3; (void)a4; (void)a5;
+    kept = prog;
+    return 1;
+}
+
+static const moth_libfn lang_fns[] = {
+    { "host.on", 10, 1, 0, { MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, &event_type, 0 }
+};
+static const moth_helper lang_helpers[] = { { 10, 1, h_on, "host.on" } };
+static const moth_provider provider = { lang_fns, 1, lang_helpers, 1, 0, 0 };
+
+/* The value of element `elem` of the state's name `name`, summed over the
+   lanes for a percpu one; 0xbad when it has no such name. */
+static uint64_t state_value(const moth_state *s, const char *name, uint32_t elem)
+{
+    moth_name n;
+    uint64_t v;
+    uint32_t i;
+
+    for (i = 0; moth_state_name(s, i, &n) == 0; i++)
+        if (n.len == strlen(name) && memcmp(n.name, name, n.len) == 0)
+            return moth_state_elem(s, i, elem, &v) == 0 ? v : 0xbad;
+    return 0xbad;
+}
+
+static const char chunk_text[] =
+    "global calls: u64\n"
+    "global big: u64\n"
+    "percpu bytes: u64[4]\n"
+    "host.on(fn(e) {\n"
+    "    calls += 1\n"
+    "    bytes[e.api & 3] += e.length\n"
+    "    if e.length > 64 { big += 10 / (e.api - 2) }\n"
+    "})\n"
+    "let s = 0\n"
+    "for i in 0..10 max 10 { s += i }\n"
+    "return s\n";
+
+static const char refused_text[] = "host.on(fn(e) { calls = e.nope })";
+
+static void test_lang(void)
+{
+    moth_state *s;
+    moth_chunk *c;
+    moth_lang_error e;
+    moth_exec x;
+    struct event ev;
+    uint64_t r = 0;
+    uint32_t line = 0, col = 0;
+    int rc;
+
+    if (moth_state_new(&s, &provider, 8, 8, 2, 0, &alloc) != 0) {
+        check(0, "lang: a state");
+        return;
+    }
+    rc = moth_compile(&c, s, 0, chunk_text, sizeof(chunk_text) - 1, 0, &alloc, &e);
+    check(rc == 0, "lang: compiles a chunk");
+    if (rc != 0) {
+        printf("  %u:%u %s\n", e.line, e.col, e.what);
+        moth_state_free(s, &alloc);
+        return;
+    }
+    memset(&x, 0, sizeof(x));
+    check(moth_chunk_run(c, &x, 0, &r) == 0 && r == 45, "lang: its top level answers 45");
+    check(kept == 1 && moth_chunk_nprogs(c) == 2, "lang: host.on took its function");
+
+    /* The function, run as a hook runs it: on an event, on a lane. */
+    ev.api = 7;
+    ev.length = 100;
+    ev.buffer = 0;
+    memset(&x, 0, sizeof(x));
+    x.prog = moth_chunk_prog(c, 1);
+    x.ctx = &ev;
+    x.cpu = 0;
+    check(moth_run(&x, &r) == 0, "lang: runs its function on an event");
+    ev.api = 6;
+    ev.length = 10;
+    memset(&x, 0, sizeof(x));
+    x.prog = moth_chunk_prog(c, 1);
+    x.ctx = &ev;
+    x.cpu = 1;
+    check(moth_run(&x, &r) == 0 && x.steps <= x.prog->cost,
+          "lang: and again on another lane, within its cost");
+    check(state_value(s, "calls", 0) == 2, "lang: a global counts both runs");
+    check(state_value(s, "big", 0) == 2, "lang: a global adds what one run computed");
+    check(state_value(s, "bytes", 3) == 100 && state_value(s, "bytes", 2) == 10,
+          "lang: a percpu array adds on each lane");
+
+    /* A fault the language names, and where in the text it was. */
+    ev.api = 2;
+    ev.length = 100;
+    memset(&x, 0, sizeof(x));
+    x.prog = moth_chunk_prog(c, 1);
+    x.ctx = &ev;
+    check(moth_run(&x, &r) != 0 && moth_lang_fault_of(&x) == MOTH_LANG_DIV0,
+          "lang: a division by 0 ends the run");
+    check(moth_chunk_where(c, &x, &line, &col) == 1 && line == 7,
+          "lang: at the line of the division");
+    moth_chunk_free(c, &alloc);
+
+    /* A chunk refused, at the place of what is wrong. */
+    rc = moth_compile(&c, s, 0, refused_text, sizeof(refused_text) - 1, 0, &alloc, &e);
+    check(rc != 0 && e.line == 1 && e.col == 26 && strstr(e.what, "no such field") != 0,
+          "lang: refuses a field the event has not, at its dot");
+    moth_state_free(s, &alloc);
+}
+
+/* Loads the DLL at `path` and calls its moth_embed_selftest: 0 when it ran. */
+static int run_embed(const char *path)
+{
+#ifdef _WIN32
+    HMODULE m = LoadLibraryA(path);
+    FARPROC f;
+    int (*selftest)(void);
+
+    if (m == 0) {
+        printf("LoadLibrary %s failed (%lu)\n", path, (unsigned long)GetLastError());
+        return -1;
+    }
+    f = GetProcAddress(m, "moth_embed_selftest");
+    if (f == 0) {
+        printf("%s exports no moth_embed_selftest\n", path);
+        return -1;
+    }
+    memcpy(&selftest, &f, sizeof(selftest));
+    return selftest();
+#else
+    printf("%s: a DLL is loaded only on Windows\n", path);
+    return -1;
+#endif
+}
+
+int main(int argc, char **argv)
 {
     moth_map counters;
     moth_map *maps[1];
@@ -132,7 +287,7 @@ int main(void)
     uint64_t r;
     int rc;
 
-    printf("moth on Windows: vm, load and map against the embedder's memset and memcpy\n\n");
+    printf("moth on Windows: the library against the embedder's memset and memcpy\n\n");
 
     if (moth_map_init(&counters, MOTH_MAP_ARRAY, 8, 4, 1, &alloc) != 0) {
         printf("map_init FAILED\n");
@@ -295,6 +450,15 @@ int main(void)
     }
 
     moth_map_fini(&counters, &alloc);
+
+    test_lang();
+
+    if (argc > 1) {
+        rc = run_embed(argv[1]);
+        check(rc == 0, "a DLL with no C runtime: compiles and runs a chunk");
+        if (rc != 0)
+            printf("  moth_embed_selftest answered %d\n", rc);
+    }
 
     /* What the loads asked the embedder for, which a host with an arena and
        no heap sizes that arena from. */
