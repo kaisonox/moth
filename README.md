@@ -15,7 +15,7 @@ takes no lock and cannot hang.
 
 ```
 global seen: u64                          // one copy, shared: each write is one atomic
-percpu bytes: u64                         // one copy per lane: written with no atomic
+percpu bytes: u64                         // one copy per lane, on a line no other lane writes
 global dropped: u64
 
 fn jumbo(n: u64) -> bool { return n > 1500 }

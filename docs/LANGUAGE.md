@@ -37,7 +37,7 @@ none of them — §10.
 
 ```
 global seen: u64                                    // shared: written with one atomic
-percpu big: u64                                     // one copy per CPU: written with none
+percpu big: u64                                     // one copy per lane, on a line no other lane writes
 
 fn large(n: u64) -> bool { return n > 4096 }
 
@@ -229,8 +229,8 @@ concurrency model.
 |---|---|---|---|---|
 | `let x` | its block: one run's stack | the code it is in | nothing | outlive its block; be written by a function that captured it |
 | `percpu x: u64` | one copy per lane, in the state | a function, by `+=` and `-=` on the copy of the lane it runs on | one atomic on a line no other lane writes; a load and a store in a state whose lanes the host owns | be read in a function; be assigned |
-| `percpu h: u64[N]` | N slots per CPU, one after another | the same, `h[i] += e` | the index's test, a load and a store, no atomic | the same; be named but by an element |
-| `percpu m: map[k] u64 max N` | one table per CPU | the same, `m[k] += e` | a lookup, no atomic | the same |
+| `percpu h: u64[N]` | N slots per CPU, one after another | the same, `h[i] += e` | the index's test and what `percpu x` costs | the same; be named but by an element |
+| `percpu m: map[k] u64 max N` | one table per CPU | the same, `m[k] += e` | a lookup and what `percpu x` costs | the same |
 | `global x: u64` | one copy, in the state | top level; a function **only** by `+= -= \|= &= ^=`, `swap`, `cas`, and by `=` where it does not also read `x` | one atomic | read `x` and set it with `=` in one function: refused, with `+=`, `swap` and `cas` as the hint |
 | `global a: u64[N]` | N slots, one after another | each element as a global is: `a[i] += e`, and `a[i] = e` where the function does not read `a` | the index's test and one atomic | be named but by an element; be given to `swap` or `cas` |
 | `global m: map[k] v max N` | one table, in the state | any CPU, the value as a global is | a lookup that may insert | delete in a function |
@@ -577,7 +577,7 @@ functions with it.
 
 | | For | Kind |
 |---|---|---|
-| a hash table, per CPU, written without an atomic | `percpu m: map[…]` | a map type, and helpers moth provides: find, find or insert |
+| a hash table, per lane | `percpu m: map[…]` | a map type, and helpers moth provides: find, find or insert |
 | a hash table, shared, insert-only from a function, slots claimed by compare-and-swap | `global m: map[…]` | a map type, and the same helpers |
 | a capture block per call, read-only, after the context | captures | the host copies it in when it takes the function; the program reads it as context |
 | freeing a program or a table once no run is inside it | a replaced function, `drop` of a table | the host's: a count of runs inside each, or a grace period. moth frees; it cannot know when |

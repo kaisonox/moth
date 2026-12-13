@@ -145,7 +145,8 @@ void moth_state_free(moth_state *s, const moth_alloc *a);
    value is part of what an embedder compiles against. */
 typedef enum moth_kind {
     MOTH_K_GLOBAL = 0,          /* one copy, written with one atomic */
-    MOTH_K_PERCPU = 1,          /* one copy per CPU, written with none */
+    MOTH_K_PERCPU = 1,          /* one copy per lane, written with one atomic, or plainly
+                                   in a state made with MOTH_LANES_OWNED */
 } moth_kind;
 
 /* A name in the state, and its value: a percpu value summed over every CPU's
