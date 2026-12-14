@@ -31,8 +31,9 @@ static int hook_reads_same(const moth_test *a, const moth_test *b)
 }
 
 /* The `which`-th clause of t[0..n) that is ==, or several joined by ||, all
-   reading as `as` does, or as the clause's first does when `as` is 0: its
-   first test into *start, and how many it has; 0 when there is none. */
+   reading as `as` does, or as the clause's first does when `as` is 0, and
+   none of MOTH_CAP, whose `k` is no value: its first test into *start, and
+   how many it has; 0 when there is none. */
 static uint32_t hook_clause(const moth_test *t, uint32_t n, const moth_test *as, uint32_t which,
                             uint32_t *start)
 {
@@ -43,7 +44,7 @@ static uint32_t hook_clause(const moth_test *t, uint32_t n, const moth_test *as,
         for (j = i; j + 1 < n && (t[j].cmp & MOTH_OR); j++)
             ;
         for (ok = 1, k = i; ok && k <= j; k++)
-            ok = (t[k].cmp & 0x0f) == MOTH_EQ && hook_reads_same(&t[k], as != 0 ? as : &t[i]);
+            ok = (t[k].cmp & (0x0f | MOTH_CAP)) == MOTH_EQ && hook_reads_same(&t[k], as != 0 ? as : &t[i]);
         if (ok && which-- == 0) {
             *start = i;
             return j + 1 - i;

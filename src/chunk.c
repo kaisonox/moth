@@ -125,18 +125,33 @@ uint64_t chunk_when_value(const moth_test *t, const uint8_t *ctx)
     return v & t->mask;
 }
 
+/* A test of MOTH_CAP not bound has no value to compare with: it holds. */
 static int chunk_when_holds(const moth_test *t, const uint8_t *ctx)
 {
     uint64_t v = chunk_when_value(t, ctx), k = t->k;
     int sg = (t->cmp & MOTH_SIGNED) != 0;
 
-    switch (t->cmp & 0x0f) {
+    switch (t->cmp & (0x0f | MOTH_CAP)) {
     case MOTH_EQ: return v == k;
     case MOTH_NE: return v != k;
     case MOTH_LT: return sg ? (int64_t)v < (int64_t)k : v < k;
     case MOTH_LE: return sg ? (int64_t)v <= (int64_t)k : v <= k;
     case MOTH_GT: return sg ? (int64_t)v > (int64_t)k : v > k;
-    default: return sg ? (int64_t)v >= (int64_t)k : v >= k;
+    case MOTH_GE: return sg ? (int64_t)v >= (int64_t)k : v >= k;
+    default: return 1;
+    }
+}
+
+void moth_when_bind(const moth_test *t, uint32_t n, const void *cap, moth_test *out)
+{
+    uint32_t i;
+
+    for (i = 0; i < n; i++) {
+        out[i] = t[i];
+        if (cap != 0 && (out[i].cmp & MOTH_CAP)) {
+            __builtin_memcpy(&out[i].k, (const uint8_t *)cap + t[i].k, sizeof(out[i].k));
+            out[i].cmp &= (uint8_t)~MOTH_CAP;
+        }
     }
 }
 

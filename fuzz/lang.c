@@ -68,19 +68,27 @@ static void fz_where(const moth_chunk *c, const moth_exec *x, int rc, const char
         abort();
 }
 
-/* The chunk's functions on one event, by their `when`: moth_hook finds on
-   each context just the ones moth_when_pass passes, in order (L16). */
-static void fz_hook(const moth_chunk *c)
+/* The chunk's functions on one event, by their `when`, as the chunk gives
+   them or bound to each one's block in `k`: moth_hook finds on each context
+   just the ones moth_when_pass passes, in order (L16). */
+static void fz_hook(const moth_chunk *c, const fz_keeps *keep)
 {
-    moth_hook_entry ent[64];
-    void *got[64], *want[64];
+    moth_hook_entry ent[GEN_MAX_PROGS];
+    moth_test bt[GEN_MAX_PROGS][GEN_WHEN_TESTS];
+    void *got[GEN_MAX_PROGS], *want[GEN_MAX_PROGS];
     uint64_t ctx[8];
     moth_hook *h;
     uint32_t i, n = 0, nw, k, r;
 
-    for (i = 1; i < moth_chunk_nprogs(c) && n < 64; i++, n++) {
+    for (i = 1; i < moth_chunk_nprogs(c); i++, n++) {
         ent[n].t = moth_chunk_when(c, i, &ent[n].nt);
         ent[n].user = &ent[n];
+        if (keep != 0) {
+            if (ent[n].nt > GEN_WHEN_TESTS)
+                abort();
+            moth_when_bind(ent[n].t, ent[n].nt, keep->cap[i], bt[n]);
+            ent[n].t = bt[n];
+        }
     }
     if (moth_hook_build(&h, ent, n, &A) != 0)
         abort();
@@ -90,7 +98,7 @@ static void fz_hook(const moth_chunk *c)
         for (i = nw = 0; i < n; i++)
             if (moth_when_pass(ent[i].t, ent[i].nt, ctx))
                 want[nw++] = ent[i].user;
-        if (moth_hook_match(h, ctx, got, 64) != nw || memcmp(got, want, nw * sizeof(got[0])) != 0)
+        if (moth_hook_match(h, ctx, got, GEN_MAX_PROGS) != nw || memcmp(got, want, nw * sizeof(got[0])) != 0)
             abort();
     }
     moth_hook_free(h, &A);
@@ -107,14 +115,15 @@ typedef struct fz_seen {
 
 /* Compiles and runs `src` against `s`: 0 if it compiled. Each function runs
    on two contexts that differ by CPU and on one of zeros, and where its
-   `when` would have the host skip the run, the run answers 0 and changes
-   nothing (L14). What it left goes in `seen`, if not 0. */
+   `when`, bound to its block, would have the host skip the run, the run
+   answers 0 and changes nothing (L14). What it left goes in `seen`, if not 0. */
 static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size, fz_seen *seen)
 {
     static const moth_lang_limits lim = { 16 << 10, 0, 0, 0 };
     uint64_t ctx[8], r, before[32], after[32];
     moth_lang_error e;
     const moth_test *t;
+    moth_test bt[GEN_WHEN_TESTS];
     moth_chunk *c;
     moth_exec x;
     fz_keeps keep;
@@ -126,10 +135,11 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size, f
             abort();
         return -1;
     }
-    fz_hook(c);
+    fz_hook(c, 0);
     memset(&keep, 0, sizeof(keep));
     keep.c = c;
     rc = moth_chunk_run(c, &x, &keep, &r);
+    fz_hook(c, &keep);
     if (x.steps > moth_chunk_prog(c, 0)->cost)
         abort();
     fz_where(c, &x, rc, src, size, &line, &col);
@@ -144,7 +154,10 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size, f
             for (r = 0; r < 8; r++)
                 ctx[r] = k == 2 ? 0 : r * 0x9e3779b97f4a7c15ull ^ (cpu + i);
             t = moth_chunk_when(c, i, &n);
-            if ((skip = n != 0 && !moth_when_pass(t, n, ctx)))
+            if (n > GEN_WHEN_TESTS)
+                abort();
+            moth_when_bind(t, n, keep.cap[i], bt);
+            if ((skip = n != 0 && !moth_when_pass(bt, n, ctx)))
                 nb = fz_values(s, before, 32);
             x.prog = moth_chunk_prog(c, i);
             x.ctx = ctx;

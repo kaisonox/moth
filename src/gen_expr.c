@@ -52,32 +52,41 @@ int gen_touch_global(gen_comp *g, gen_code *c, const gen_sym *sym, int set, cons
     return 0;
 }
 
+/* `l`, a let of the code around the literal `c` is, as a name it captures,
+   of which it may have GEN_MAX_CAPS however its loops compile: its place in
+   `caps` into *i, and, if not a constant, its value's in the block into *b. */
+static int gen_cap_name(gen_comp *g, gen_code *c, const lang_node *n, const gen_local *l,
+                        uint32_t *i, uint32_t *b)
+{
+    if (gen_array_width(l->type) != 0)
+        return gen_fail(g, n, GEN_CAP_ARRAY);
+    for (*i = *b = 0; *i < c->ncap && c->caps[*i].l != l; ++*i)
+        *b += !c->caps[*i].l->konst;
+    if (*i == c->ncap) {
+        if (*i == GEN_MAX_CAPS)
+            return gen_fail(g, n, "a function captures at most 8 names: a global holds more");
+        if (c->caps == 0 && (c->caps = gen_new(g, n, GEN_MAX_CAPS * sizeof(*c->caps))) == 0)
+            return -1;
+        c->caps[*i].l = l;
+        c->caps[*i].reads = 0;
+        c->ncap++;
+        c->nblock += !l->konst;
+    }
+    return 0;
+}
+
 /* `l`, a let of the code around the literal `c` is, read in it: a constant
    where that code knows one, the name of a loop in a copy of it that is
    unrolled; else a value of the literal's block, from the slot it is copied
-   to as the literal starts, which gen_cap_entry gives the read. Either way a
-   name it captures, of which it may have GEN_MAX_CAPS however its loops
-   compile. */
+   to as the literal starts, which gen_cap_entry gives the read. */
 __attribute__((noinline)) static int gen_capture(gen_comp *g, gen_code *c, const lang_node *n,
                                                  const gen_local *l, gen_val *v)
 {
     gen_capread *rd;
-    uint32_t i, b = 0;
+    uint32_t i, b;
 
-    if (gen_array_width(l->type) != 0)
-        return gen_fail(g, n, GEN_CAP_ARRAY);
-    for (i = 0; i < c->ncap && c->caps[i].l != l; i++)
-        b += !c->caps[i].l->konst;
-    if (i == c->ncap) {
-        if (i == GEN_MAX_CAPS)
-            return gen_fail(g, n, "a function captures at most 8 names: a global holds more");
-        if (c->caps == 0 && (c->caps = gen_new(g, n, GEN_MAX_CAPS * sizeof(*c->caps))) == 0)
-            return -1;
-        c->caps[i].l = l;
-        c->caps[i].reads = 0;
-        c->ncap++;
-        c->nblock += !l->konst;
-    }
+    if (gen_cap_name(g, c, n, l, &i, &b) != 0)
+        return -1;
     v->type = l->type;
     if (l->konst) {
         v->known = GEN_AT_COPY;
@@ -685,16 +694,49 @@ typedef struct gen_wside {
     uint64_t mask;
 } gen_wside;
 
-#define GEN_WHEN_TEST "a test of a when compares a field of the context with a constant: c.f == K"
+#define GEN_WHEN_TEST "a test of a when compares a field of the context with a constant or a captured name: c.f == K"
+
+/* 1 when `n` is a name the literal `c` captures. */
+static int gen_when_captured(gen_comp *g, gen_code *c, const lang_node *n, gen_meaning *m)
+{
+    return n != 0 && n->kind == N_NAME && gen_name_of(g, c, n, m) == GEN_NAME_OUTER;
+}
 
 /* A constant of a when: an integer the compiler knows. */
 static int gen_when_const(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 {
+    gen_meaning m;
+
     if (gen_expr(g, c, n, v) != 0)
         return -1;
-    if (!gen_konst(v) || !gen_is_int(v->type))
-        return gen_fail_start(g, n, "a when compares a field with a constant: "
-                                    "not a call, a global or another field, which the body reads");
+    if (gen_konst(v) && gen_is_int(v->type))
+        return 0;
+    if ((n->kind == N_BINARY || n->kind == N_UNARY) &&
+        (gen_when_captured(g, c, n->a, &m) || (n->kind == N_BINARY && gen_when_captured(g, c, n->b, &m))))
+        return gen_fail_start(g, n, "a when compares a field with a captured name as it is, "
+                                    "not an expression of one: a let around the function can hold it");
+    return gen_fail_start(g, n, "a when compares a field with a constant or a captured name: "
+                                "not a call, a global or another field, which the body reads");
+}
+
+/* What a test of a when compares a field with: a constant, or a name the
+   literal captured that its block holds, whose place there is *v's k, and
+   GEN_AT_TAKE, read by the host as the host function takes the function. */
+__attribute__((noinline)) static int gen_when_k(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+{
+    gen_meaning m;
+    uint32_t i, b;
+
+    if (!gen_when_captured(g, c, n, &m) || m.l->konst)
+        return gen_when_const(g, c, n, v);
+    if (gen_cap_name(g, c, n, m.l, &i, &b) != 0)
+        return -1;
+    if (!gen_is_int(m.l->type))
+        return gen_fail_start(g, n, "a when compares a field with an integer: not a bool or a handle");
+    v->known = GEN_AT_TAKE;
+    v->k = 8 * (int64_t)b;
+    v->type = m.l->type;
+    v->reg = GEN_NOREG;
     return 0;
 }
 
@@ -776,8 +818,8 @@ static int gen_when_side(gen_comp *g, gen_code *c, const lang_node *n, gen_wside
     return 1;
 }
 
-/* One test, `n`, into *t: a side that reads a field compared with a constant,
-   signed as the same comparison in a body is. */
+/* One test, `n`, into *t: a side that reads a field compared with a constant
+   or a captured name, signed as the same comparison in a body is. */
 __attribute__((noinline)) static int gen_when_test(gen_comp *g, gen_code *c, const lang_node *n, moth_test *t)
 {
     static const struct { int op; uint8_t cmp, flip; } ops[] = {
@@ -801,7 +843,7 @@ __attribute__((noinline)) static int gen_when_test(gen_comp *g, gen_code *c, con
     if (r < 0)
         return -1;
     kn = flip ? n->a : n->b;
-    if (gen_when_const(g, c, kn, &k) != 0)
+    if (gen_when_k(g, c, kn, &k) != 0)
         return -1;
     t->off = (uint16_t)w.off;
     t->type = w.f->type;
@@ -809,6 +851,8 @@ __attribute__((noinline)) static int gen_when_test(gen_comp *g, gen_code *c, con
     t->cmp = flip ? ops[i].flip : ops[i].cmp;
     if (gen_arith_type(w.type, k.type) == MOTH_T_S64)
         t->cmp |= MOTH_SIGNED;
+    if (k.known == GEN_AT_TAKE)
+        t->cmp |= MOTH_CAP;
     t->mask = w.mask;
     t->k = (uint64_t)k.k;
     return 0;

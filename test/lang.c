@@ -1181,16 +1181,18 @@ static void test_ctx_widths(void)
     REFUSE("host.net(1, fn(p) { let y = p.bad })", 1, 30, "a type no field has");
 }
 
-/* Compiles `src`, runs its top level and then program 1 on `ctx`: its answer
-   into *answer, and into *pass whether `ctx` passes the program's `when`, as
-   moth_when_pass tests it. A run the tests would skip answers 0, faults
-   nowhere and leaves the global `name` as it was (L14). */
+/* Compiles `src`, runs its top level and then program 1 on `ctx`, with the
+   block the host kept for it: its answer into *answer, and into *pass whether
+   `ctx` passes the program's `when`, as moth_when_pass tests it bound to that
+   block. A run the tests would skip answers 0, faults nowhere and leaves the
+   global `name` as it was (L14); the tests not bound pass whatever they do. */
 static int when_run(const char *src, const void *ctx, const char *name, uint64_t *answer, int *pass,
                     int line)
 {
     moth_lang_error e;
     moth_chunk *c = compile(src, &e);
     const moth_test *t;
+    moth_test bt[16];
     tuser u = { 0 };
     moth_exec x;
     uint64_t before = 0;
@@ -1205,14 +1207,22 @@ static int when_run(const char *src, const void *ctx, const char *name, uint64_t
         printf("%s:%d: compile: %u:%u %s\n", __FILE__, line, e.line, e.col, e.what);
         return -1000;
     }
+    u.c = c;
     CHECK_EQ(moth_chunk_run(c, &x, &u, answer), 0);
     t = moth_chunk_when(c, 1, &n);
-    *pass = moth_when_pass(t, n, ctx);
+    CHECK(n <= 16);
+    moth_when_bind(t, n, u.cap[0], bt);
+    *pass = moth_when_pass(bt, n, ctx);
+    if (*pass && !moth_when_pass(t, n, ctx)) {
+        fails++;
+        printf("%s:%d: the tests not bound fail where bound they pass\n", __FILE__, line);
+    }
     if (name != 0)
         before = value_of(c, name);
     memset(&x, 0, sizeof(x));
     x.prog = moth_chunk_prog(c, 1);
     x.ctx = ctx;
+    x.cap = u.cap[0];
     rc = moth_run(&x, answer);
     CHECK(x.steps <= x.prog->cost);
     if (!*pass && (rc != 0 || *answer != 0 || (name != 0 && value_of(c, name) != before))) {
@@ -1456,7 +1466,12 @@ static void test_when(void)
     REFUSE("global wg1: u64\n" L("e.x == wg1"), 2, 33, "a constant");
     REFUSE(L("e.x == host.add3(1, 2, 3)"), 1, 33, "a constant");
     REFUSE(L("e.x == e.s"), 1, 33, "a constant");
-    REFUSE("let wl1 = 3\n" L("e.x == wl1"), 2, 33, "a when compares a field with a constant");
+    REFUSE("let wl1 = 3\n" L("e.x == wl1 + 1"), 2, 33, "not an expression of one: a let around");
+    REFUSE("let wl1 = 3\n" L("e.x == -wl1"), 2, 33, "not an expression of one");
+    REFUSE("let wl1 = 3\n" L("e.x & wl1 == 1"), 2, 32, "a constant");
+    REFUSE("let wl1 = 3\n" L("e.v(wl1) == 1"), 2, 30, "by a constant index");
+    REFUSE("let wl1 = true\n" L("e.x == wl1"), 2, 33, "not a bool or a handle");
+    REFUSE("let wl1: u64[2]\n" L("e.x == wl1"), 2, 33, "not an array");
     REFUSE(L("e.v(9) == 1"), 1, 27, "outside the field's count");
     REFUSE(L("s32(e.v(0) & 0xff) == 1"), 1, 26, "compares a field of the context with a constant");
     REFUSE(L("e.x + 1 == 2"), 1, 26, "compares a field of the context with a constant");
@@ -1592,6 +1607,122 @@ static moth_test hook_t(uint16_t off, uint8_t cmp, uint64_t k)
 
 /* The functions on one event, indexed by a clause of == on one field: an
    event finds just the entries moth_when_pass passes, in their order. */
+/* A when that compares a field with a name the literal captured: a constant
+   in an unrolled copy that knows it, else a test of MOTH_CAP that passes
+   every context until moth_when_bind gives it the value the host function
+   took; a host index tests it on every event until then. */
+static void test_when_capture(void)
+{
+    static const char two[] = "let a = -1\nlet p = 3\n"
+                              "host.later(1, fn(e) when e.s < a && e.x == p { return 1 })";
+    trec t, t9;
+    moth_test b[2], ht[2];
+    moth_hook_entry ent[2];
+    void *got[2];
+    moth_hook *h;
+    moth_lang_error e;
+    moth_chunk *c;
+    const moth_test *w;
+    uint64_t blk[2] = { (uint64_t)-6, 9 };
+    uint32_t n, np, cap, i;
+
+    memset(&t, 0, sizeof(t));
+    t.x = 3;
+    t.s = -5;
+    t9 = t;
+    t9.x = 9;
+    t9.s = -7;
+
+#define L(cond) "host.later(1, fn(e) when " cond " { return 1 })"
+    WHEN("let wp1 = 3\n" L("e.x == wp1"), &t, 1);
+    WHEN("let wp1 = 3\n" L("e.x == wp1"), &t9, 0);
+    WHEN("let wp1 = 3\n" L("wp1 == e.x"), &t, 1);
+    WHEN("let wp1 = -1\n" L("e.s < wp1"), &t, 1);         /* signed as the let is */
+    WHEN("let wp1 = -6\n" L("e.s < wp1"), &t, 0);
+    WHEN("let wp1 = 9\n" L("e.x == wp1 || e.x == 3"), &t, 1);
+    WHEN("let wp1 = 9\n" L("!(e.x == wp1) && e.x != 9"), &t, 1);
+    WHEN("let wp1 = 9\n" L("!(e.x == wp1)"), &t9, 0);
+    /* the value the host function took, not one written after */
+    WHEN("let wp1 = 3\n" L("e.x == wp1") "\nwp1 = 9", &t, 1);
+    WHEN("let wp1 = 3\n" L("e.x == wp1") "\nwp1 = 9", &t9, 0);
+
+    /* the tests as the host reads them: each where its value lies */
+    c = compile(two, &e);
+    CHECK(c != 0);
+    if (c != 0) {
+        w = moth_chunk_when(c, 1, &n);
+        CHECK_EQ(n, 2);
+        CHECK_EQ(moth_chunk_cap_size(c, 1), 16);
+        if (w != 0 && n == 2) {
+            CHECK_EQ(w[0].cmp, MOTH_LT | MOTH_SIGNED | MOTH_CAP);
+            CHECK_EQ(w[0].k, 0);
+            CHECK_EQ(w[1].cmp, MOTH_EQ | MOTH_CAP);
+            CHECK_EQ(w[1].k, 8);
+            /* not bound, they pass every context */
+            CHECK_EQ(moth_when_pass(w, n, &t), 1);
+            CHECK_EQ(moth_when_pass(w, n, &t9), 1);
+            moth_when_bind(w, n, blk, b);
+            CHECK_EQ(b[0].cmp, MOTH_LT | MOTH_SIGNED);
+            CHECK_EQ(b[0].k, (uint64_t)-6);
+            CHECK_EQ(b[1].cmp, MOTH_EQ);
+            CHECK_EQ(b[1].k, 9);
+            CHECK_EQ(moth_when_pass(b, n, &t9), 1);
+            CHECK_EQ(moth_when_pass(b, n, &t), 0);
+            moth_when_bind(w, n, 0, b);        /* no block: as they are */
+            CHECK_EQ(b[1].cmp, MOTH_EQ | MOTH_CAP);
+            memcpy(b, w, sizeof(b));            /* in place */
+            moth_when_bind(b, n, blk, b);
+            CHECK_EQ(b[1].k, 9);
+            CHECK_EQ(b[1].cmp, MOTH_EQ);
+        }
+        release(c);
+    }
+
+    /* a loop's name: a constant in each unrolled copy, a captured value where
+       the VM repeats it; each function runs once on e.x == 1 either way */
+    t.x = 1;
+    CHECK_EQ(takes_run("global wc1: u64\nfor i in 0..3 max 3 { host.later(i, fn(e) when e.x == i { wc1 += 1 }) }",
+                       &t, "wc1", &np, &cap, __LINE__), 1);
+    CHECK_EQ(np, 4);
+    CHECK_EQ(takes_run("global wc2: u64\nlet n = 3\n"
+                       "for i in 0..n max 100 { host.later(i, fn(e) when e.x == i { wc2 += 1 }) }",
+                       &t, "wc2", &np, &cap, __LINE__), 1);
+    CHECK_EQ(np, 2);
+    CHECK_EQ(cap, 8);
+    c = compile("for i in 0..3 max 3 { host.later(i, fn(e) when e.x == i { }) }", &e);
+    CHECK(c != 0);
+    for (i = 1; c != 0 && i < 4; i++) {
+        w = moth_chunk_when(c, i, &n);
+        CHECK(n == 1 && w[0].cmp == MOTH_EQ && w[0].k == i - 1);
+    }
+    release(c);
+
+    /* an index: a test not bound is no key, and is tested on every event */
+    ht[0] = hook_t(0, MOTH_EQ | MOTH_CAP, 0);
+    ht[1] = hook_t(0, MOTH_EQ, 0);
+    for (i = 0; i < 2; i++) {
+        ent[i].t = &ht[i];
+        ent[i].nt = 1;
+        ent[i].user = &ht[i];
+    }
+    CHECK_EQ(moth_hook_build(&h, ent, 2, &A), 0);
+    t.x = 5;
+    CHECK_EQ(moth_hook_match(h, &t, got, 2), 1);
+    CHECK(got[0] == &ht[0]);
+    t.x = 0;
+    CHECK_EQ(moth_hook_match(h, &t, got, 2), 2);
+    moth_hook_free(h, &A);
+    moth_when_bind(&ht[0], 1, &blk[1], &ht[0]);        /* bound to 9: a key */
+    CHECK_EQ(moth_hook_build(&h, ent, 2, &A), 0);
+    t.x = 5;
+    CHECK_EQ(moth_hook_match(h, &t, got, 2), 0);
+    t.x = 9;
+    CHECK_EQ(moth_hook_match(h, &t, got, 2), 1);
+    CHECK(got[0] == &ht[0]);
+    moth_hook_free(h, &A);
+#undef L
+}
+
 static void test_hook(void)
 {
     enum { NE = 48 };
@@ -3296,6 +3427,7 @@ int main(void)
     test_ctx_index();
     test_ctx_widths();
     test_when();
+    test_when_capture();
     test_ctx_bytes();
     test_hook();
     test_named_scope();

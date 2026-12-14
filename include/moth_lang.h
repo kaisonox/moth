@@ -205,7 +205,10 @@ uint32_t moth_chunk_insns(const moth_chunk *c);         /* over every program */
    passes; all of its clauses when they fit, so that a context passes them
    exactly when it passes the `when`, in the order they are made. A test reads
    the field as the body would, keeps the low bits of its conversion and
-   extends them as it says, ands `mask`, and compares with `k`. A run whose
+   extends them as it says, ands `mask`, and compares with `k`. A test that
+   compares with a name the literal captured holds MOTH_CAP and, in `k`, where
+   the value lies in its block, until moth_when_bind gives it the value; until
+   then it passes every context. A run whose
    context fails them answers 0 and changes nothing, so a host may skip it
    without starting it and take it as one that answered 0; or test only a
    clause it can index; or none. It may not skip a run whose context passes,
@@ -218,12 +221,13 @@ uint32_t moth_chunk_insns(const moth_chunk *c);         /* over every program */
 #define MOTH_GE         5
 #define MOTH_SIGNED     0x10    /* or'd into cmp: the comparison is signed */
 #define MOTH_OR         0x20    /* or'd into cmp: this test or the next one, in one clause */
+#define MOTH_CAP        0x40    /* or'd into cmp: k is where the value lies in the block, not the value */
 
 typedef struct moth_test {
     uint16_t off;               /* where the field, or its element, lies in the context */
     uint8_t type;               /* the field's: MOTH_T_U8 … MOTH_T_S64, | MOTH_BE */
     uint8_t conv;               /* 0, or the conversion it is read through: MOTH_T_U8 … MOTH_T_S64 */
-    uint8_t cmp;                /* MOTH_EQ … MOTH_GE, | MOTH_SIGNED, | MOTH_OR */
+    uint8_t cmp;                /* MOTH_EQ … MOTH_GE, | MOTH_SIGNED, | MOTH_OR, | MOTH_CAP */
     uint64_t mask;              /* and'd with the value before it is compared; ~0 for none */
     uint64_t k;                 /* what it is compared with */
 } moth_test;
@@ -231,14 +235,21 @@ typedef struct moth_test {
 /* The tests of program idx's `when`, *n of them: 0, and *n 0, for a program without one. */
 const moth_test *moth_chunk_when(const moth_chunk *c, uint32_t idx, uint32_t *n);
 
-/* 1 when the context passes the tests: every clause, and in a clause one test. */
+/* 1 when the context passes the tests: every clause, and in a clause one
+   test. A test of MOTH_CAP passes every context. */
 int moth_when_pass(const moth_test *t, uint32_t n, const void *ctx);
+
+/* The n tests `t` into `out`, each of MOTH_CAP given its value from `cap`,
+   the block the host keeps for the function, and so a test as any other.
+   With `cap` 0, they are copied as they are. `out` may be `t`. */
+void moth_when_bind(const moth_test *t, uint32_t n, const void *cap, moth_test *out);
 
 /* The functions on one event, each with its `when`, indexed: an event finds
    the ones its context passes without testing every one. One field, read
    through a conversion and a mask, is the key: the one the most entries
    have a clause of `==` on, a set of values each. An entry is found by its
-   values, and one with no such clause is tested on every event. Built once
+   values, and one with no such clause is tested on every event, as is one
+   whose clause holds a test of MOTH_CAP the host did not bind. Built once
    and never changed, so a host that swaps in a new one for an event with
    one atomic store of a pointer, and frees the old once no event is inside
    it, takes no lock: building and freeing are the host's to serialize, and

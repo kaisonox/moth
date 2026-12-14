@@ -514,7 +514,8 @@ const moth_test *moth_chunk_when(const moth_chunk *c, uint32_t idx, uint32_t *n)
 int moth_when_pass(const moth_test *t, uint32_t n, const void *ctx);
 
 /* The tests, each one of MOTH_CAP given its value from `cap`, the block the
-   host keeps for the function, into `out`, n of them. */
+   host keeps for the function, into `out`, n of them: with `cap` 0, as they
+   are. `out` may be `t`. */
 void moth_when_bind(const moth_test *t, uint32_t n, const void *cap, moth_test *out);
 ```
 
