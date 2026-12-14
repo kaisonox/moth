@@ -52,7 +52,7 @@ Running the first chunk again replaces the callback and keeps `seen`,
 |---|---|---|
 | **Bounded** | the steps of the longest path, known when the program is loaded and refused past what the host allows; a run executes no more, and `x->steps` says what it took | no jump goes backward: a loop is written `for … max N` or `while … max N`, and is unrolled or run by the VM up to N times |
 | **Wait-free** | a run finishes in those steps, whatever other threads are doing | no lock, no retry loop: a shared write is one atomic, and `cas` answers whether it won instead of trying again. A host function is as wait-free as the host wrote it |
-| **No heap** | a run allocates nothing and needs nothing from its embedder but `memset` and `memcpy` | a run touches its 512-byte stack, its read-only context and the state, and nothing else; every other address ends it with a fault |
+| **No heap** | a run allocates nothing and needs nothing from its embedder but `memset` and `memcpy` | a run touches its 512-byte stack, its read-only context and block, and the state, and nothing else; every other address ends it with a fault |
 | **Race-free by declaration** | a callback that writes no `global` writes no memory another thread writes | where a name lives says how it may be written: `let` on the stack, `percpu` one copy per lane, `global` shared and written only by an atomic. Reading a `global` and setting it with `=` in one callback is refused |
 | **Checked before anything runs** | a call to the wrong place, a fallible call with no `else` or a field the context does not have is a compile error at its line and column | the host declares every name the language may reach, its types and where it may be called |
 
@@ -258,7 +258,7 @@ Both:
 | | |
 |---|---|
 | a loop with no bound | no jump goes backward: a long loop is repeated by the VM up to its `max`, at about one and a half times the time of an unrolled copy, and its count is a value, so an index by it is checked when it runs. A loop a chunk cannot bound cannot be written, and one whose bound times its body passes what a run may take is refused |
-| the cost of a memory check | the load proves an access through `r10`, a map's value or the context at a constant offset, and a run makes it unchecked. One at an index that is not a constant still scans the stack, the context and each map, at 1.5 to 2 times a proved one |
+| the cost of a memory check | the load proves an access through `r10`, a map's value, the context or the block at a constant offset, and a run makes it unchecked. One at an index that is not a constant still scans the stack, the context and each map, at 1.5 to 2 times a proved one |
 | a long chain | `a + b + c …` is compiled by recursing once per operator, so it is a nesting like any other: past 32 operators it is refused, and the stack an embedder gives may refuse it sooner |
 
 ## Build

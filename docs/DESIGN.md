@@ -5,10 +5,11 @@
 | Noun | Is |
 |---|---|
 | **program** | RFC 9669 instructions, as `moth_insn` |
-| **env** | what a program may reach: helpers, maps, and the size of the context; how many instructions it may have, `MOTH_MAX_INSNS` (4096) unless the env allows up to `MOTH_INSNS_LIMIT` (32768), where a 16-bit jump offset still reaches the last; and the most steps its longest run may take, `MOTH_MAX_COST` (2²⁰, about 2 ms) unless the env says |
+| **env** | what a program may reach: helpers, maps, and the sizes of the context and the block; how many instructions it may have, `MOTH_MAX_INSNS` (4096) unless the env allows up to `MOTH_INSNS_LIMIT` (32768), where a 16-bit jump offset still reaches the last; and the most steps its longest run may take, `MOTH_MAX_COST` (2²⁰, about 2 ms) unless the env says |
 | **load** | `moth_load`: every check a run relies on, and the program's own copy |
 | **run** | `moth_run`: one execution, from the first instruction to `EXIT` or a fault |
 | **context** | what `r1` points at on entry. Read-only |
+| **block** | what `r2` points at on entry: the values a function of the language captured, which the host keeps for it. Read-only |
 | **map** | memory a program shares with its embedder and with other runs |
 | **helper** | a function of the embedder's, called by id |
 | **function** | a part of the program a call of its own enters, `CALL` with `src_reg` 1, and which `EXIT` returns from (§4a). The first instruction starts the first |
@@ -35,12 +36,13 @@ load could not prove it (§3).
 
 ## 3. Memory
 
-A run reaches three kinds of memory, and nothing else:
+A run reaches four kinds of memory, and nothing else:
 
 | Region | Size | Writes |
 |---|---|---|
 | stack | `MOTH_STACK`, 512 bytes below `r10` | yes |
 | context | `env->ctx_size` bytes at `r1` | no |
+| block | `env->cap_size` bytes at `r2` | no |
 | a map | its whole array, or this CPU's copy | yes |
 
 An access is checked against each, in that order. One that fits none ends the
@@ -59,8 +61,8 @@ Most accesses are proved at load instead, and a run does not look for their
 region. No jump goes backward, so one walk from the first instruction to the
 last sees each after every path into it, and knows which registers hold the
 stack's top, a map's value or the context, plus a constant: `r10`, `LD_IMM64`
-of a map value, `r1` on entry, a copy of any of them, moved by `ADD` or `SUB`
-of a constant.
+of a map value, `r1` and `r2` on entry, a copy of any of them, moved by `ADD`
+or `SUB` of a constant.
 Paths that meet keep what they agree on; anything else claims nothing. An
 access through such a register at its constant offset is inside its region
 on every run or on none, and one inside is marked in the load's own copy of
@@ -70,19 +72,20 @@ above, so a proof changes how fast a run is and never what it does.
 
 | Proved | Left to the run |
 |---|---|
-| the stack through `r10` and its copies, a map through its value, a read of the context through `r1` as it was on entry, at a constant offset | a write to the context, which faults; an address an index or a load made; one that paths into it disagree on |
+| the stack through `r10` and its copies, a map through its value, a read of the context or the block through `r1` or `r2` as it was on entry, at a constant offset | a write to the context or the block, which faults; an address an index or a load made; one that paths into it disagree on |
 
 A proved read of the context reads `x->ctx` as it is. So a program with one,
 run with no context, ends with `MOTH_FAULT_ADDR` at address 0 before its first
 instruction, with no step taken, and not at the read, which its path might
-never have reached. `prog->needs_ctx` says which programs these are.
+never have reached. `prog->needs_ctx` says which programs these are. A proved
+read of the block is the same, with `x->cap` and `prog->needs_cap`.
 
 The proof reads each map's size at load: a map keeps the size it had when a
 program was loaded against it, for as long as that program lives. An atomic's
 alignment is still checked at run time.
 
 The stack is zeroed when the program names `r10` at all. Registers start at 0,
-but for `r1` and `r10`.
+but for `r1`, `r2` and `r10`.
 
 ## 4. Maps
 
@@ -231,12 +234,21 @@ from them all: against a `switch`, a run of `make bench` takes a tenth to
 two fifths less time, about a quarter on registers and three tenths in
 loops, unrolled or repeated.
 
+The handlers lie one after another in one function, so a change to any of
+them moves where the rest fall, and that alone moves a case of `make bench`
+by as much as a tenth, one the change does not touch included. Giving a run
+the block (§3) made `alu` and `lcall` about 6% slower: removing either half
+of it, the check in the handlers that are not proved or the two steps at
+entry, undid that, though neither is on `alu`'s path. So a change is timed
+against the build before it, the two run in turn on one CPU several times,
+and one case moving alone is read as where the code fell, not what it does.
+
 ## 8. Invariants
 
 | # | Invariant | Exercised by |
 |---|---|---|
 | 1 | A program the load accepts runs to `EXIT` or to a fault | `make fuzz` |
-| 2 | No access outside the stack, the context or a map | `make fuzz`, under ASan |
+| 2 | No access outside the stack, the context, the block or a map | `make fuzz`, under ASan |
 | 3 | A run allocates nothing | the code: `moth_run` calls only helpers |
 | 4 | A run on one CPU does not reach another's copy of a per-CPU map | `make test` |
 | 5 | The object needs nothing from its embedder but `memset` and `memcpy` | `make cross` |

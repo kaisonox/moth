@@ -250,8 +250,9 @@ static moth_load_err load_wide(const moth_insn *in, uint32_t pc, uint32_t n,
 /* ---- proving where an access lands ----------------------------------------
 
    What a register holds, where the load can tell: the stack's top plus a
-   constant, a map's value plus a constant, or the context plus a constant,
-   which is r1 on entry and is read only. Anything else is ANY, which claims
+   constant, a map's value plus a constant, the context plus a constant,
+   which is r1 on entry and is read only, or the block plus a constant, which
+   is r2 on entry and is read only too. Anything else is ANY, which claims
    nothing. A claim is exact: a register said to be STACK(o) holds
    r10 + o on every path that reaches that point, so an access through it at
    a constant offset is in bounds or out of them for every run, and one in
@@ -268,6 +269,7 @@ static moth_load_err load_wide(const moth_insn *in, uint32_t pc, uint32_t n,
 #define LOAD_STACK      1
 #define LOAD_MAP        2
 #define LOAD_CTX        3
+#define LOAD_CAP        4
 #define LOAD_NREGS      10      /* r0 to r9; r10 is the stack's top, always */
 #define LOAD_NOSLOT     UINT32_MAX
 
@@ -329,6 +331,8 @@ static int load_inside(const moth_env *env, load_reg base, int16_t off, uint32_t
         return at >= 0 && (uint64_t)at + size <= env->maps[base.map]->len;
     case LOAD_CTX:
         return !write && at >= 0 && (uint64_t)at + size <= env->ctx_size;
+    case LOAD_CAP:
+        return !write && at >= 0 && (uint64_t)at + size <= env->cap_size;
     default:
         return 0;
     }
@@ -350,20 +354,20 @@ static uint32_t load_base_reg(const moth_insn *in)
     return ISA_CLASS(in->op) == ISA_LDX ? ISA_SRCREG(in) : ISA_DST(in);
 }
 
-/* Marks in `in` an access that lands inside its region, given `s` before it;
-   1 when it is a read of the context. */
+/* Marks in `in` an access that lands inside its region, given `s` before it:
+   the region's kind, or LOAD_ANY for one it does not mark. */
 static int load_mark(moth_insn *in, const load_state *s, const moth_env *env, uint32_t room)
 {
     uint32_t cls = ISA_CLASS(in->op), mode = ISA_MODE(in->op);
     load_reg b = load_reg_of(s, load_base_reg(in));
 
     if (!load_inside(env, b, in->off, load_size(in->op), cls != ISA_LDX, room))
-        return 0;
+        return LOAD_ANY;
     if (mode == ISA_MEM)
         in->op = (uint8_t)((in->op & ~0xe0) | ISA_PROVEN);
     else
         in->op = (uint8_t)((in->op & ~0xe0) | ISA_PROVEN_X);
-    return b.kind == LOAD_CTX;
+    return b.kind;
 }
 
 static int load_is_call(const moth_insn *in)
@@ -597,11 +601,11 @@ static uint64_t load_mul(uint64_t a, uint64_t b)
 
 /* One walk over every function. With `mark` 0 it finds each function's low;
    with 1 it marks every access it can prove lands inside its region, and
-   says in *ctx whether one reads the context. `taken` is where each jump
-   lands, or LOAD_NONE; `wide`, the second halves. */
+   says in *ctx and *cap whether one reads the context, and the block.
+   `taken` is where each jump lands, or LOAD_NONE; `wide`, the second halves. */
 static moth_load_err load_walk(moth_insn *code, uint32_t n, const uint8_t *wide,
                                const int64_t *taken, const moth_env *env, const moth_alloc *a,
-                               load_fn *fn, uint32_t nfn, int mark, int *ctx)
+                               load_fn *fn, uint32_t nfn, int mark, int *ctx, int *cap)
 {
     uint32_t *slot, nslot = 0, pc, fi = 0, i;
     load_state *at = 0, cur = load_any;
@@ -624,7 +628,9 @@ static moth_load_err load_walk(moth_insn *code, uint32_t n, const uint8_t *wide,
     if (seen != 0)
         __builtin_memset(seen, 0, nslot);
     cur.r[1].kind = LOAD_CTX;   /* the first function is entered with the context */
+    cur.r[2].kind = LOAD_CAP;   /* and the block */
     *ctx = 0;
+    *cap = 0;
 
     for (pc = 0; pc < n; pc++) {
         moth_insn *in = &code[pc];
@@ -650,8 +656,12 @@ static moth_load_err load_walk(moth_insn *code, uint32_t n, const uint8_t *wide,
 
         if (cls == ISA_LDX || cls == ISA_ST || cls == ISA_STX) {
             if (mark) {
-                if (load_mark(in, &cur, env, MOTH_STACK - fn[fi].base))
+                int k = load_mark(in, &cur, env, MOTH_STACK - fn[fi].base);
+
+                if (k == LOAD_CTX)
                     *ctx = 1;
+                else if (k == LOAD_CAP)
+                    *cap = 1;
             } else {
                 load_reg b = load_reg_of(&cur, load_base_reg(in));
                 int64_t low = (int64_t)b.off + in->off;
@@ -925,13 +935,13 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
     }
     for (fi = 0; fi < nfn; fi++)
         fn[fi].low = 0;
-    if (load_walk(code, n, wide, taken, env, a, fn, nfn, 0, &p->needs_ctx) != MOTH_OK) {
+    if (load_walk(code, n, wide, taken, env, a, fn, nfn, 0, &p->needs_ctx, &p->needs_cap) != MOTH_OK) {
         r = load_fail(e, MOTH_E_NOMEM, 0, "the allocator refused");
         goto out;
     }
     if ((r = load_frames(code, wide, fn, nfn, e)) != MOTH_OK)
         goto out;
-    if (load_walk(code, n, wide, taken, env, a, fn, nfn, 1, &p->needs_ctx) != MOTH_OK) {
+    if (load_walk(code, n, wide, taken, env, a, fn, nfn, 1, &p->needs_ctx, &p->needs_cap) != MOTH_OK) {
         r = load_fail(e, MOTH_E_NOMEM, 0, "the allocator refused");
         goto out;
     }

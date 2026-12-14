@@ -606,7 +606,6 @@ functions with it.
 |---|---|---|
 | a hash table, per lane | `percpu m: map[…]` | a map type, and helpers moth provides: find, find or insert |
 | a hash table, shared, insert-only from a function, slots claimed by compare-and-swap | `global m: map[…]` | a map type, and the same helpers |
-| a capture block per call, read-only, a region of its own at `r2` | captures | the host copies it when it takes the function and gives it to each run in `x->cap`; the program copies it onto its stack as it starts |
 | freeing a program or a table once no run is inside it | a replaced function, `drop` of a table | the host's: a count of runs inside each, or a grace period. moth frees; it cannot know when |
 | the compiler and the state | everything above | new |
 

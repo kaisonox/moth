@@ -20,8 +20,8 @@ static inline uint8_t *vm_map_base(const moth_map *m, uint32_t cpu)
     return m->type == MOTH_MAP_PERCPU_ARRAY ? m->data + (uint64_t)cpu * m->stride : m->data;
 }
 
-/* `sz` bytes at `a`, inside the stack, the context (read only) or this CPU's
-   view of a map; or 0. */
+/* `sz` bytes at `a`, inside the stack, the context or the block (each read
+   only) or this CPU's view of a map; or 0. */
 static inline void *vm_at(const moth_exec *x, const uint8_t *stack, uint64_t a,
                           uint32_t sz, int write)
 {
@@ -35,6 +35,11 @@ static inline void *vm_at(const moth_exec *x, const uint8_t *stack, uint64_t a,
     if (!write && x->ctx != 0) {
         o = a - (uint64_t)(uintptr_t)x->ctx;
         if (o < env->ctx_size && sz <= env->ctx_size - o)
+            return (void *)(uintptr_t)a;
+    }
+    if (!write && x->cap != 0) {
+        o = a - (uint64_t)(uintptr_t)x->cap;
+        if (o < env->cap_size && sz <= env->cap_size - o)
             return (void *)(uintptr_t)a;
     }
     for (i = 0; i < env->nmaps; i++) {
@@ -119,10 +124,13 @@ int moth_run(moth_exec *x, uint64_t *ret)
             VM_FAULT(MOTH_FAULT_CPU, x->cpu);
     if (p->needs_ctx && x->ctx == 0)    /* a proved read would find nothing there */
         VM_FAULT(MOTH_FAULT_ADDR, 0);
+    if (p->needs_cap && x->cap == 0)
+        VM_FAULT(MOTH_FAULT_ADDR, 0);
     if (p->uses_stack)
         __builtin_memset(stack, 0, sizeof(stack));
     __builtin_memset(r, 0, sizeof(r));
     r[1] = (uint64_t)(uintptr_t)x->ctx;
+    r[2] = (uint64_t)(uintptr_t)x->cap;
     r[10] = (uint64_t)(uintptr_t)stack + MOTH_STACK;
 
 #define DST     r[in->regs & 0x0f]

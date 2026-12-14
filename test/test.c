@@ -51,8 +51,10 @@ static const moth_helper helpers[] = {
 
 static moth_map arr, pcpu;
 static moth_map *maps[] = { &arr, &pcpu };
-static const moth_env env = { helpers, 2, maps, 2, 16, 0, 0 };
+static const moth_env env = { helpers, 2, maps, 2, 16, 0, 0, 16 };
 static uint8_t ctx[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+static uint8_t cap[16] = { 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28,
+                           0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x30 };
 
 #define PROG(...) ((const moth_insn[]){ __VA_ARGS__ }), \
     (uint32_t)(sizeof((const moth_insn[]){ __VA_ARGS__ }) / sizeof(moth_insn))
@@ -73,6 +75,7 @@ static int run_(const moth_insn *c, uint32_t n, uint32_t cpu, uint64_t *r0, moth
     memset(&x, 0, sizeof(x));
     x.prog = &p;
     x.ctx = ctx;
+    x.cap = cap;
     x.cpu = cpu;
     *r0 = 0;
     rc = moth_run(&x, r0);
@@ -544,6 +547,18 @@ static void test_prove(void)
     CHECK_EQ(PROVEN(2, MOV64_X(6, 1), CALL(1), LDX(ISA_B, 0, 6, 0)), 1);
     CHECK_EQ(EV(LDX(ISA_B, 0, 1, 3), LDX(ISA_H, 2, 1, 14), ALU64_X(ISA_ADD, 0, 2)), 4 + 0x100f);
 
+    /* the block: r2 on entry and its copies, read only, within cap_size */
+    CHECK_EQ(PROVEN(0, LDX(ISA_DW, 0, 2, 8)), 1);
+    CHECK_EQ(PROVEN(2, MOV64_X(3, 2), ALU64_K(ISA_ADD, 3, 8), LDX(ISA_DW, 0, 3, 0)), 1);
+    CHECK_EQ(PROVEN(0, LDX(ISA_DW, 0, 2, 9)), 0);
+    CHECK_EQ(PROVEN(0, LDX(ISA_B, 0, 2, -1)), 0);
+    CHECK_EQ(FAULT(x, LDX(ISA_DW, 0, 2, 9)), -MOTH_FAULT_ADDR);
+    CHECK_EQ(PROVEN(1, MOV64_K(3, 1), STX(ISA_B, 2, 3, 0)), 0);
+    CHECK_EQ(FAULT(x, MOV64_K(3, 1), STX(ISA_B, 2, 3, 0)), -MOTH_FAULT_ADDR);
+    CHECK_EQ(PROVEN(1, CALL(1), LDX(ISA_B, 0, 2, 0)), 0);
+    CHECK_EQ(PROVEN(2, MOV64_X(7, 2), CALL(1), LDX(ISA_B, 0, 7, 0)), 1);
+    CHECK_EQ(EV(LDX(ISA_B, 0, 2, 3), LDX(ISA_H, 3, 2, 14), ALU64_X(ISA_ADD, 0, 3)), 0x24 + 0x302f);
+
     /* the modes are the load's own: a program that names one is refused */
     CHECK_EQ(LOADS(I(ISA_LDX | ISA_PROVEN | ISA_DW, 0, 10, -8, 0), EXIT()), MOTH_E_OPCODE);
     CHECK_EQ(LOADS(I(ISA_LDX | ISA_PROVEN_X | ISA_W, 0, 10, -8, 0), EXIT()), MOTH_E_OPCODE);
@@ -579,10 +594,37 @@ static void test_no_ctx(void)
 
     CHECK_EQ(moth_load(&p, none, 2, &env, &A, &e), MOTH_OK);
     CHECK_EQ(p.needs_ctx, 0);
+    CHECK_EQ(p.needs_cap, 0);
     memset(&x, 0, sizeof(x));
     x.prog = &p;
     CHECK_EQ(moth_run(&x, &r0), 0);
     CHECK_EQ(r0, 7);
+    moth_unload(&p, &A);
+}
+
+/* The same for the block: a program the load proved reads it, run with none,
+   ends before its first instruction. */
+static void test_no_cap(void)
+{
+    const moth_insn reads[] = { MOV64_K(0, 0), JMP_K(ISA_JEQ, 0, 0, 1), LDX(ISA_B, 0, 2, 0), EXIT() };
+    moth_prog p;
+    moth_error e;
+    moth_exec x;
+    uint64_t r0 = 0;
+
+    CHECK_EQ(moth_load(&p, reads, 4, &env, &A, &e), MOTH_OK);
+    CHECK_EQ(p.needs_cap, 1);
+    CHECK_EQ(p.needs_ctx, 0);
+    memset(&x, 0, sizeof(x));
+    x.prog = &p;
+    x.ctx = ctx;
+    CHECK_EQ(moth_run(&x, &r0), -MOTH_FAULT_ADDR);
+    CHECK_EQ(x.fault_pc, 0);
+    CHECK_EQ(x.fault_addr, 0);
+    CHECK_EQ(x.steps, 0);
+    x.cap = cap;
+    CHECK_EQ(moth_run(&x, &r0), 0);     /* the read stepped over: 0 */
+    CHECK_EQ(r0, 0);
     moth_unload(&p, &A);
 }
 
@@ -672,6 +714,7 @@ static void test_local_calls(void)
     /* proofs inside a function: its own r10, and no context */
     CHECK_EQ(PROVEN(2, LCALL(1), EXIT(), ST(ISA_DW, 10, -8, 1), MOV64_K(0, 0)), 1);
     CHECK_EQ(PROVEN(2, LCALL(1), EXIT(), LDX(ISA_B, 0, 1, 0)), 0);
+    CHECK_EQ(PROVEN(2, LCALL(1), EXIT(), LDX(ISA_B, 0, 2, 0)), 0);
     CHECK_EQ(PROVEN(2, MOV64_X(6, 10), LCALL(3), ST(ISA_DW, 6, -8, 1), MOV64_K(0, 0), EXIT(),
                     MOV64_K(0, 0)), 1);
     CHECK_EQ(PROVEN(2, MOV64_X(5, 10), LCALL(3), ST(ISA_DW, 5, -8, 1), MOV64_K(0, 0), EXIT(),
@@ -894,6 +937,7 @@ int main(void)
     test_steps();
     test_prove();
     test_no_ctx();
+    test_no_cap();
     test_insns_limit();
     test_local_calls();
     test_loops();

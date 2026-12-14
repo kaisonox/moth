@@ -73,6 +73,8 @@ typedef struct moth_env {
                                    MOTH_MAX_COST, about 2 ms; UINT64_MAX is no bound but the
                                    cost itself. A loop multiplies, so a short
                                    program can cost far more than its length */
+    uint32_t cap_size;          /* r2 points at this many bytes, read-only: the block of what
+                                   the program captured, 0 for none */
 } moth_env;
 
 /* ---- maps ---------------------------------------------------------------- */
@@ -119,6 +121,7 @@ typedef struct moth_prog {
     int uses_stack;
     int needs_ctx;              /* the load proved a read of the context: a run given none
                                    ends before its first instruction */
+    int needs_cap;              /* the same, of the block */
 } moth_prog;
 
 moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
@@ -139,6 +142,7 @@ typedef enum moth_fault {
 typedef struct moth_exec {
     const moth_prog *prog;
     const void *ctx;
+    const void *cap;            /* the block, the env's cap_size bytes, read-only; or 0 */
     uint32_t cpu;               /* which lane's copy of a per-CPU map: one run's at a time
                                    where the program writes it other than by an atomic */
     void *user;                 /* the embedder's, for helpers */

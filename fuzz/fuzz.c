@@ -24,9 +24,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     static moth_map arr, pcpu;
     static moth_map *maps[] = { &arr, &pcpu };
-    static const moth_env env = { helpers, 1, maps, 2, 24, 0, 1u << 16 };
+    static const moth_env env = { helpers, 1, maps, 2, 24, 0, 1u << 16, 16 };
     static int ready;
-    uint8_t ctx[24] = { 0 };
+    uint8_t ctx[24] = { 0 }, cap[16] = { 0 };
     moth_insn *code;
     moth_prog p;
     moth_error e;
@@ -63,11 +63,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         memset(&x, 0, sizeof(x));
         x.prog = &p;
         x.ctx = ctx;
+        x.cap = data[0] & 0x80 ? 0 : cap;     /* a program that reads it ends at once without */
         x.cpu = data[0] % 5;    /* 4 is past the per-CPU map's copies */
         (void)moth_run(&x, &r0);
         if (x.steps > p.cost)   /* the cost is a bound on every run */
             abort();
-        if (x.fault == MOTH_FAULT_ADDR) {   /* and an access the load proved never misses */
+        if (x.fault == MOTH_FAULT_ADDR && x.steps != 0) {   /* and an access the load proved never misses */
             uint32_t mode = ISA_MODE(p.insns[x.fault_pc].op);
 
             if (mode == ISA_PROVEN || mode == ISA_PROVEN_X)
