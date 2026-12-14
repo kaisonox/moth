@@ -285,7 +285,7 @@ __attribute__((noinline)) static int gen_assign_target(gen_comp *g, gen_code *c,
             return gen_fail(g, lv, "a loop's own name is read, not assigned");
         break;
     case GEN_NAME_OUTER:
-        return gen_fail(g, lv, "a function cannot write a let of the code around it");
+        return gen_fail(g, lv, GEN_CAP_WRITE);
     case GEN_NAME_SYM:
         break;
     case GEN_NAME_CONST:

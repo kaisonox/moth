@@ -52,6 +52,49 @@ int gen_touch_global(gen_comp *g, gen_code *c, const gen_sym *sym, int set, cons
     return 0;
 }
 
+/* `l`, a let of the code around the literal `c` is, read in it: a constant
+   where that code knows one, the name of a loop in a copy of it that is
+   unrolled; else a value of the literal's block, from the slot it is copied
+   to as the literal starts, which gen_cap_entry gives the read. Either way a
+   name it captures, of which it may have GEN_MAX_CAPS however its loops
+   compile. */
+__attribute__((noinline)) static int gen_capture(gen_comp *g, gen_code *c, const lang_node *n,
+                                                 const gen_local *l, gen_val *v)
+{
+    gen_capread *rd;
+    uint32_t i, b = 0;
+
+    if (gen_array_width(l->type) != 0)
+        return gen_fail(g, n, GEN_CAP_ARRAY);
+    for (i = 0; i < c->ncap && c->caps[i].l != l; i++)
+        b += !c->caps[i].l->konst;
+    if (i == c->ncap) {
+        if (i == GEN_MAX_CAPS)
+            return gen_fail(g, n, "a function captures at most 8 names: a global holds more");
+        if (c->caps == 0 && (c->caps = gen_new(g, n, GEN_MAX_CAPS * sizeof(*c->caps))) == 0)
+            return -1;
+        c->caps[i].l = l;
+        c->caps[i].reads = 0;
+        c->ncap++;
+        c->nblock += !l->konst;
+    }
+    v->type = l->type;
+    if (l->konst) {
+        v->known = GEN_AT_COPY;
+        v->k = l->k;
+        v->reg = GEN_NOREG;
+        return 0;
+    }
+    if ((rd = gen_new(g, n, sizeof(*rd))) == 0 || (v->reg = gen_reg(g, c, n)) < 0)
+        return -1;
+    rd->pc = c->n;
+    rd->next = c->caps[i].reads;
+    c->caps[i].reads = rd;
+    v->known = GEN_AT_TAKE;
+    v->k = 8 * (int64_t)b;
+    return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, GEN_FP, 0, 0));
+}
+
 __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 {
     gen_meaning m;
@@ -76,7 +119,7 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
         v->type = m.l->type;
         return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, GEN_FP, m.l->slot, 0));
     case GEN_NAME_OUTER:
-        return gen_fail(g, n, GEN_NO_CAPTURE);
+        return gen_capture(g, c, n, m.l, v);
     case GEN_NAME_SYM:
         sym = m.sym;
         if (sym->count != 0)
@@ -176,6 +219,17 @@ uint8_t gen_elem_load(const gen_local *l)
     return (uint8_t)(ISA_LDX | (l->esign && l->elem < 8 ? ISA_MEMSX : ISA_MEM) | gen_size_of(l->elem));
 }
 
+/* Why `n`, a[i], indexes no array of a let: one a literal would capture is
+   not one it may. */
+__attribute__((noinline)) static int gen_index_refused(gen_comp *g, gen_code *c, const lang_node *n)
+{
+    gen_meaning m;
+
+    if (gen_name_of(g, c, n->a, &m) == GEN_NAME_OUTER && gen_array_width(m.l->type) != 0)
+        return gen_fail(g, n->a, GEN_CAP_ARRAY);
+    return gen_fail_plain(g, n, "an array of a let is indexed, by name: a let a: w[N]");
+}
+
 /* Where `a[i]` is: `*reg` a register holding its address, or -1 and `*off`
    an offset off the frame when the index is a constant. An index that is not
    ends the run with MOTH_LANG_RANGE when it is past the last element; it is
@@ -193,7 +247,7 @@ __attribute__((noinline)) int gen_index_at(gen_comp *g, gen_code *c, const lang_
 
     if (an->kind != N_NAME || (l = gen_local_find(c, an->name, an->nlen)) == 0 ||
         gen_array_width(l->type) == 0)
-        return gen_fail_plain(g, n, "an array of a let is indexed, by name: a let a: w[N]");
+        return gen_index_refused(g, c, n);
     *out = l;
     if (gen_expr(g, c, n->b, &iv) != 0)
         return -1;
@@ -376,6 +430,7 @@ static int gen_arith(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
         code = ISA_ARSH;
     if (gen_inreg(g, c, v, n) != 0)
         return -1;
+    v->known = GEN_AT_RUN;
     if (gen_konst(&b) && gen_fits32(b.k) &&
         !((n->op == T_SHL || n->op == T_SHR) && (b.k < 0 || b.k > 63))) {
         return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | code, v->reg, 0,
@@ -1070,6 +1125,7 @@ int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
             v->k = n->op == T_MINUS ? (int64_t)(0 - (uint64_t)v->k) : ~v->k;
             return 0;
         }
+        v->known = GEN_AT_RUN;
         if (n->op == T_MINUS)
             return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_NEG, v->reg, 0, 0, 0));
         return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_XOR, v->reg, 0, 0, -1));
@@ -1095,7 +1151,7 @@ const gen_local *gen_array_arg(gen_comp *g, gen_code *c, const lang_node *n, con
             break;
         return m.l;
     case GEN_NAME_OUTER:
-        return gen_fail(g, n, GEN_NO_CAPTURE), (const gen_local *)0;
+        return gen_fail(g, n, GEN_CAP_ARRAY), (const gen_local *)0;
     case GEN_NAME_HIDDEN:
         return gen_fail(g, n, GEN_NO_CTX), (const gen_local *)0;
     default:

@@ -11,7 +11,27 @@
 #include "moth_lang.h"
 #include "../src/gen.h"
 
+#define FZ_KEEP 1
 #include "host.h"
+
+/* The block of the first function each program was taken as, which the host
+   keeps: each run of the program is given it, and one never taken a block of
+   zeros. */
+typedef struct fz_keeps {
+    const moth_chunk *c;
+    uint8_t got[GEN_MAX_PROGS];
+    uint8_t cap[GEN_MAX_PROGS][8 * GEN_MAX_CAPS];
+} fz_keeps;
+
+static void fz_keep(moth_exec *x, uint64_t prog, uint64_t cap)
+{
+    fz_keeps *k = x->user;
+
+    if (k == 0 || cap == 0 || prog >= GEN_MAX_PROGS || k->got[prog])
+        return;
+    memcpy(k->cap[prog], (const void *)(uintptr_t)cap, moth_chunk_cap_size(k->c, (uint32_t)prog));
+    k->got[prog] = 1;
+}
 
 /* Every name's value in `s`, each element of an array's, as many as fit;
    how many. */
@@ -97,6 +117,7 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size, f
     const moth_test *t;
     moth_chunk *c;
     moth_exec x;
+    fz_keeps keep;
     uint32_t i, k, cpu, n, nb = 0, line, col;
     int rc, skip;
 
@@ -106,7 +127,9 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size, f
         return -1;
     }
     fz_hook(c);
-    rc = moth_chunk_run(c, &x, 0, &r);
+    memset(&keep, 0, sizeof(keep));
+    keep.c = c;
+    rc = moth_chunk_run(c, &x, &keep, &r);
     if (x.steps > moth_chunk_prog(c, 0)->cost)
         abort();
     fz_where(c, &x, rc, src, size, &line, &col);
@@ -125,6 +148,7 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size, f
                 nb = fz_values(s, before, 32);
             x.prog = moth_chunk_prog(c, i);
             x.ctx = ctx;
+            x.cap = keep.cap[i];
             x.cpu = cpu;
             rc = moth_run(&x, &r);
             if (x.steps > x.prog->cost)
@@ -191,6 +215,7 @@ static void fz_way_run(fz_way *w, const char *src, size_t size, uint32_t unroll,
     moth_lang_error e;
     moth_chunk *c;
     moth_exec x;
+    fz_keeps keep;
     uint32_t i, cpu;
     int rc;
 
@@ -203,7 +228,9 @@ static void fz_way_run(fz_way *w, const char *src, size_t size, uint32_t unroll,
     }
     w->compiled = 1;
     w->nprogs = moth_chunk_nprogs(c);
-    rc = moth_chunk_run(c, &x, 0, &r);
+    memset(&keep, 0, sizeof(keep));
+    keep.c = c;
+    rc = moth_chunk_run(c, &x, &keep, &r);
     w->runs[w->nruns++] = fz_end_of(c, 0, rc, &x, r, src, size);
     for (i = 1; i < w->nprogs && w->nruns + 2 <= FZ_RUNS; i++)
         for (cpu = 0; cpu < 2; cpu++) {
@@ -212,6 +239,7 @@ static void fz_way_run(fz_way *w, const char *src, size_t size, uint32_t unroll,
                 ctx[r] = r * 0x9e3779b97f4a7c15ull ^ (cpu + i);
             x.prog = moth_chunk_prog(c, i);
             x.ctx = ctx;
+            x.cap = keep.cap[i];
             x.cpu = cpu;
             rc = moth_run(&x, &r);
             w->runs[w->nruns++] = fz_end_of(c, i, rc, &x, r, src, size);

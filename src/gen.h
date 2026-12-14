@@ -8,6 +8,7 @@
 #define GEN_MAX_INLINE  8       /* calls to a chunk's own functions, one inside another */
 #define GEN_MAX_PARAMS  5       /* a chunk's own function takes this many */
 #define GEN_INLINE_NODES 12     /* a function of no loop and at most this many nodes is inlined */
+#define GEN_MAX_CAPS    8       /* the names a literal captures: its block at most 64 bytes */
 #define GEN_UNROLL_NODES 256    /* a loop whose max times its nodes is at most this is unrolled */
 #define GEN_WHEN_TESTS  16      /* a literal's when tests its context this many times at most */
 
@@ -24,6 +25,21 @@ typedef struct gen_local {
     int64_t k;
     struct gen_local *next;
 } gen_local;
+
+/* A value a literal captured: the let of the code around it that it is, and
+   each read of it in the literal, which finds its slot once the literal is
+   compiled and the block is copied below its other values. */
+typedef struct gen_capread {
+    uint32_t pc;
+    struct gen_capread *next;
+} gen_capread;
+
+/* A name a literal captured: a constant when `l` is one, and otherwise a
+   value of its block, read at `reads`. */
+typedef struct gen_cap {
+    const gen_local *l;
+    gen_capread *reads;
+} gen_cap;
 
 /* The kinds of name the state holds, each with a table of 8-byte slots that
    is the env map of the same index: MOTH_K_GLOBAL is map 0 and MOTH_K_PERCPU
@@ -129,6 +145,8 @@ typedef struct gen_code {
     struct gen_code *outer;
     const char *cname;          /* the name its context parameter goes by */
     uint32_t cnlen;
+    uint8_t ncap;               /* the names a literal captured, at `caps`, each way its loops compile */
+    uint8_t nblock;             /* and those its block holds, in this order: all but the constants */
     const char *hidden;         /* that name, while a function with a name is
                                    compiled here: out of scope, and said so */
     uint32_t hiddenlen;
@@ -143,6 +161,7 @@ typedef struct gen_code {
     struct gen_ool *ools;       /* a program's functions compiled for it, latest first */
     struct gen_site *sites;     /* and every call to one */
     moth_test *when;            /* a literal's when, as the host reads it */
+    gen_cap *caps;              /* room for GEN_MAX_CAPS, once it captures a name */
 } gen_code;
 
 /* A function of the chunk compiled once for one program, which calls it: a

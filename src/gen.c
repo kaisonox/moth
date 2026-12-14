@@ -274,7 +274,7 @@ int gen_name_of(gen_comp *g, gen_code *c, const lang_node *n, gen_meaning *m)
         return GEN_NAME_CTX;
     if ((m->l = gen_local_find(c, n->name, n->nlen)) != 0)
         return GEN_NAME_LOCAL;
-    if (c->outer != 0 && gen_local_find(c->outer, n->name, n->nlen) != 0)
+    if (c->outer != 0 && (m->l = gen_local_find(c->outer, n->name, n->nlen)) != 0)
         return GEN_NAME_OUTER;
     if ((m->sym = gen_sym_find(g, n->name, n->nlen)) != 0)
         return GEN_NAME_SYM;
@@ -509,6 +509,44 @@ static int gen_link(gen_comp *g, gen_code *prog, uint32_t idx)
     return 0;
 }
 
+/* The block of what literal `c` captured, copied onto its stack where it
+   starts: two instructions a value, put before its first, which move after
+   them with every place that names one of them, and below everything else
+   on its stack, where each read of a value is given its slot. */
+static int gen_cap_entry(gen_comp *g, gen_code *c)
+{
+    uint32_t p = 2u * c->nblock, base = gen_frame_of(c), i, b = 0;
+    gen_capread *rd;
+    gen_site *s;
+
+    if (base + 8u * c->nblock > MOTH_STACK)
+        return gen_fail_plain(g, 0, "a program's values past its 512-byte stack");
+    for (i = 0; i < p; i++)
+        if (gen_emit(g, c, GEN_INSN(0, 0, 0, 0, 0)) != 0)
+            return -1;
+    for (i = c->n; i-- > p;)
+        c->insns[i] = c->insns[i - p];
+    for (i = 0; i < c->ncap; i++) {
+        int32_t slot = -(int32_t)(base + 8u * (b + 1));
+
+        if (c->caps[i].l->konst)
+            continue;
+        c->insns[2 * b] = GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, 0, 2, 8 * b, 0);
+        c->insns[2 * b + 1] = GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, 0, slot, 0);
+        for (rd = c->caps[i].reads; rd != 0; rd = rd->next)
+            c->insns[rd->pc + p].off = (int16_t)slot;
+        b++;
+    }
+    for (s = c->sites; s != 0; s = s->next)
+        if (s->from == 0)
+            s->pc += p;
+    for (i = 0; i < g->nfaults; i++)
+        if (g->faults[i].in == c && g->faults[i].from == 0)
+            g->faults[i].pc += p;
+    c->frame_max = base + 8u * c->nblock;
+    return 0;
+}
+
 /* A function literal a host function takes: a program of its own, whose
    index the host gets. Its one parameter, if the host gives it a context, is
    r1, kept in r6. */
@@ -545,7 +583,8 @@ __attribute__((noinline)) int gen_compile_fn(gen_comp *g, gen_code *outer, const
     }
     if (lit->c != 0 && gen_when(g, &c, lit->c) != 0)
         goto fail;
-    if (gen_body(g, &c, lit->b) != 0 || gen_link(g, &c, g->nprogs) != 0)
+    if (gen_body(g, &c, lit->b) != 0 || (c.nblock != 0 && gen_cap_entry(g, &c) != 0) ||
+        gen_link(g, &c, g->nprogs) != 0)
         goto fail;
     *idx = g->nprogs;
     g->progs[g->nprogs++] = c;

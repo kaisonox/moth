@@ -233,8 +233,13 @@ static const moth_ctx_type packet = { packet_fields, 4, sizeof(struct packet) };
 
 static uint32_t kept;
 
-static uint64_t b_on_packet(moth_exec *x, uint64_t prog, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
+/* Keeps the function, and no block: a function that captured is refused. */
+static uint64_t b_on_packet(moth_exec *x, uint64_t prog, uint64_t cap, uint64_t a3, uint64_t a4, uint64_t a5)
 {
+    if (cap != 0) {
+        x->fault = MOTH_FAULT_HELPER;
+        return 0;
+    }
     kept = (uint32_t)prog;
     return 1;
 }

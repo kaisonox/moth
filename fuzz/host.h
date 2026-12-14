@@ -12,13 +12,26 @@ static void *fz_alloc(void *ud, size_t n) { (void)ud; return malloc(n); }
 static void fz_free(void *ud, void *p) { (void)ud; free(p); }
 static const moth_alloc A = { fz_alloc, fz_free, 0 };
 
-static uint64_t fz_later(moth_exec *x, uint64_t tag, uint64_t prog, uint64_t a3, uint64_t a4, uint64_t a5)
+/* A fuzzer that runs the functions the host takes defines FZ_KEEP and
+   fz_keep, which keeps the block of what each captured; dump.c, built against
+   a BASE that may have none, does not. */
+#ifdef FZ_KEEP
+static void fz_keep(moth_exec *x, uint64_t prog, uint64_t cap);
+#else
+#define fz_keep(x, prog, cap) ((void)0)
+#endif
+
+static uint64_t fz_later(moth_exec *x, uint64_t tag, uint64_t prog, uint64_t cap, uint64_t a4, uint64_t a5)
 {
-    return tag == 0xdead ? (x->fault = MOTH_FAULT_HELPER, 0) : prog + 1;
+    if (tag == 0xdead)
+        return x->fault = MOTH_FAULT_HELPER, 0;
+    fz_keep(x, prog, cap);
+    return prog + 1;
 }
 
-static uint64_t fz_idle(moth_exec *x, uint64_t prog, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
+static uint64_t fz_idle(moth_exec *x, uint64_t prog, uint64_t cap, uint64_t a3, uint64_t a4, uint64_t a5)
 {
+    fz_keep(x, prog, cap);
     return prog + 1;
 }
 

@@ -46,29 +46,35 @@ typedef struct trec {
 
 typedef struct tuser {
     uint64_t kept[8][2];    /* tag, program */
+    uint8_t cap[8][64];     /* and its block, kept */
     uint32_t nkept;
+    const moth_chunk *c;    /* whose functions they are: what a block's size is read from */
     uint64_t put[8];
     uint32_t nput;
 } tuser;
 
-/* host.later(tag, fn(e) { … }): keeps the program to run with a record. */
-static uint64_t t_later(moth_exec *x, uint64_t tag, uint64_t prog, uint64_t a3, uint64_t a4, uint64_t a5)
+/* host.later(tag, fn(e) { … }): keeps the program to run with a record, and
+   a copy of its block, which lives only as long as the call. */
+static uint64_t t_later(moth_exec *x, uint64_t tag, uint64_t prog, uint64_t cap, uint64_t a4, uint64_t a5)
 {
     tuser *u = x->user;
 
-    if (u->nkept == 8) {
+    if (u->nkept == 8 || (cap != 0 && u->c == 0)) {
         x->fault = MOTH_FAULT_HELPER;
         return 0;
     }
     u->kept[u->nkept][0] = tag;
     u->kept[u->nkept][1] = prog;
+    memset(u->cap[u->nkept], 0, sizeof(u->cap[0]));
+    if (cap != 0)
+        memcpy(u->cap[u->nkept], (const void *)(uintptr_t)cap, moth_chunk_cap_size(u->c, (uint32_t)prog));
     return ++u->nkept;
 }
 
 /* host.idle(fn() { … }): keeps a program that takes nothing. */
-static uint64_t t_idle(moth_exec *x, uint64_t prog, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
+static uint64_t t_idle(moth_exec *x, uint64_t prog, uint64_t cap, uint64_t a3, uint64_t a4, uint64_t a5)
 {
-    return t_later(x, 0, prog, 0, 0, 0);
+    return t_later(x, 0, prog, cap, 0, 0);
 }
 
 static uint64_t t_put(moth_exec *x, uint64_t v, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
@@ -837,9 +843,10 @@ static void test_index(void)
     REFUSE("let a: u32[4]\nlet n = host.cstr(0, a) else 0", 2, 22, "an array of u8");
 }
 
-/* Compiles `src`, runs its top level, and then its first function on `ctx`:
-   that run's rc, the language's fault it ended with, and then the value of
-   the global `name`, read before the chunk, and maybe the state, is freed. */
+/* Compiles `src`, runs its top level, and then its first function on `ctx`,
+   with the block the host kept for it: that run's rc, the language's fault it
+   ended with, and then the value of the global `name`, read before the
+   chunk, and maybe the state, is freed. */
 static int ctx_run(const char *src, const void *ctx, const char *name, uint64_t *value,
                    moth_lang_fault *lf, int line)
 {
@@ -858,16 +865,154 @@ static int ctx_run(const char *src, const void *ctx, const char *name, uint64_t 
         printf("%s:%d: compile: %u:%u %s\n", __FILE__, line, e.line, e.col, e.what);
         return -1000;
     }
+    u.c = c;
     CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
     memset(&x, 0, sizeof(x));
     x.prog = moth_chunk_prog(c, 1);
     x.ctx = ctx;
+    x.cap = u.cap[0];
     rc = moth_run(&x, &r);
     CHECK(x.steps <= x.prog->cost);
     *lf = moth_lang_fault_of(&x);
     *value = value_of(c, name);
     release(c);
     return rc;
+}
+
+/* Compiles `src`, runs its top level, and then each function the host kept,
+   in the order it took them, each with the block it kept for it, on `ctx`:
+   the value of the global `name` after, and the programs the chunk made and
+   the size of the first function's block. */
+static uint64_t takes_run(const char *src, const trec *ctx, const char *name, uint32_t *nprogs,
+                          uint32_t *cap, int line)
+{
+    moth_lang_error e;
+    moth_chunk *c = compile(src, &e);
+    tuser u = { 0 };
+    moth_exec x;
+    uint64_t r, v;
+    uint32_t k;
+
+    checks++;
+    if (c == 0) {
+        fails++;
+        printf("%s:%d: compile: %u:%u %s\n", __FILE__, line, e.line, e.col, e.what);
+        return 0xbad;
+    }
+    u.c = c;
+    if (moth_chunk_run(c, &x, &u, &r) != 0) {
+        fails++;
+        printf("%s:%d: top level faulted\n", __FILE__, line);
+    }
+    for (k = 0; k < u.nkept; k++) {
+        memset(&x, 0, sizeof(x));
+        x.prog = moth_chunk_prog(c, (uint32_t)u.kept[k][1]);
+        x.ctx = ctx;
+        x.cap = u.cap[k];
+        if (moth_run(&x, &r) != 0) {
+            fails++;
+            printf("%s:%d: function %u faulted\n", __FILE__, line, k);
+        }
+    }
+    *nprogs = moth_chunk_nprogs(c);
+    *cap = moth_chunk_cap_size(c, 1);
+    v = value_of(c, name);
+    release(c);
+    return v;
+}
+
+/* A literal reads a let of the code around it as the host function took it
+   (L6): a constant where that code knows one, the name of a loop in an
+   unrolled copy; else from the block the host keeps for it. */
+static void test_capture(void)
+{
+    static const char nine[] =
+        "global cp9: u64\nlet a = 1\nlet b = 2\nlet c = 3\nlet d = 4\nlet f = 5\nlet g = 6\n"
+        "let h = 7\nlet i = 8\nlet j = 9\n"
+        "host.later(1, fn(e) { cp9 = a + b + c + d + f + g + h + i + j })";
+    trec ctx = { 0 };
+    moth_lang_fault lf;
+    moth_lang_error e;
+    moth_chunk *c;
+    moth_exec x;
+    tuser u = { 0 };
+    uint32_t np, cap;
+    uint64_t v, r;
+
+    ctx.x = 2;
+    /* read as a let is, and with the context */
+    CHECK_EQ(ctx_run("global cp1: u64\nlet a = 5\nhost.later(1, fn(e) { cp1 = a + e.x })",
+                     &ctx, "cp1", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 7);
+    /* the value when the host function took it, not one written after */
+    CHECK_EQ(ctx_run("global cp2: u64\nlet a = 1\nhost.later(1, fn(e) { cp2 = a })\na = 9",
+                     &ctx, "cp2", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 1);
+
+    /* a loop of three: each function its own value, however the loop compiles.
+       Unrolled, the name is a constant in each of three programs, and no block */
+    CHECK_EQ(takes_run("global cp3: u64\nfor i in 0..3 max 3 { host.later(i, fn(e) { cp3 += 1 << (8 * i) }) }",
+                       &ctx, "cp3", &np, &cap, __LINE__), 0x010101);
+    CHECK_EQ(np, 4);
+    CHECK_EQ(cap, 0);
+    /* repeated by the VM: one program, three blocks */
+    CHECK_EQ(takes_run("global cp4: u64\nlet n = 3\n"
+                       "for i in 0..n max 100 { host.later(i, fn(e) { cp4 += 1 << (8 * i) }) }",
+                       &ctx, "cp4", &np, &cap, __LINE__), 0x010101);
+    CHECK_EQ(np, 2);
+    CHECK_EQ(cap, 8);
+    /* a let inside the loop is in the block either way */
+    CHECK_EQ(takes_run("global cp5: u64\nfor i in 0..3 max 3 { let j = i + 1\n host.later(i, fn(e) { cp5 += j }) }",
+                       &ctx, "cp5", &np, &cap, __LINE__), 6);
+    CHECK_EQ(cap, 8);
+    CHECK_EQ(takes_run("global cp6: u64\nlet n = 3\n"
+                       "for i in 0..n max 100 { let j = i + 1\n host.later(i, fn(e) { cp6 += j }) }",
+                       &ctx, "cp6", &np, &cap, __LINE__), 6);
+
+    /* each type it takes; a name read twice is one value of the block */
+    CHECK_EQ(takes_run("global cp7: u64\nlet h = host.idle(fn() { })\nlet h2 = h\nlet s = -3\nlet b = true\n"
+                       "host.later(1, fn(e) { if b && s < 0 && h == h2 && s + s == -6 { cp7 = 5 } })",
+                       &ctx, "cp7", &np, &cap, __LINE__), 5);
+    /* a let of the function's own hides one around it */
+    CHECK_EQ(takes_run("global cp8: u64\nlet a = 1\nhost.later(1, fn(e) { let a = 2\n cp8 = a })",
+                       &ctx, "cp8", &np, &cap, __LINE__), 2);
+    CHECK_EQ(cap, 0);
+    /* eight names fit, and a ninth does not, however the loop around compiles */
+    CHECK_EQ(takes_run("global cp10: u64\nlet a = 1\nlet b = 2\nlet c = 3\nlet d = 4\nlet f = 5\n"
+                       "let g = 6\nlet h = 7\nlet i = 8\n"
+                       "host.later(1, fn(e) { cp10 = a + b + c + d + f + g + h + i })",
+                       &ctx, "cp10", &np, &cap, __LINE__), 36);
+    CHECK_EQ(cap, 64);
+    REFUSE(nine, 11, 61, "at most 8 names");
+    REFUSE("let a = 1\nlet b = 2\nlet c = 3\nlet d = 4\nlet f = 5\nlet g = 6\nlet h = 7\nlet j = 8\n"
+           "for i in 0..2 max 2 { host.later(1, fn(e) { let t = a + b + c + d + f + g + h + j + i }) }",
+           9, 85, "at most 8 names");
+    CHECK_EQ(takes_run("global cp12: u64\nlet a = 1\nlet b = 2\nlet c = 3\nlet d = 4\nlet f = 5\n"
+                       "let g = 6\nlet h = 7\n"
+                       "for i in 0..2 max 2 { host.later(1, fn(e) { cp12 += a + b + c + d + f + g + h + i }) }",
+                       &ctx, "cp12", &np, &cap, __LINE__), 2 * 28 + 1);
+    CHECK_EQ(np, 3);
+    CHECK_EQ(cap, 56);
+
+    /* run with no block, a function that has one ends before its first step */
+    c = compile("global cp11: u64\nlet a = 1\nhost.later(1, fn(e) { cp11 = a })", &e);
+    CHECK(c != 0);
+    if (c != 0) {
+        u.c = c;
+        CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
+        memset(&x, 0, sizeof(x));
+        x.prog = moth_chunk_prog(c, 1);
+        x.ctx = &ctx;
+        CHECK_EQ(moth_run(&x, &r), -MOTH_FAULT_ADDR);
+        CHECK_EQ(x.steps, 0);
+        x.cap = u.cap[0];
+        CHECK_EQ(moth_run(&x, &r), 0);
+        CHECK_EQ(value_of(c, "cp11"), 1);
+        release(c);
+    }
+
+    REFUSE("let a = 1\nhost.later(1, fn(e) { a = 2 })", 2, 23, "cannot write a let");
+    REFUSE("let a: u64[2]\nhost.later(1, fn(e) { let t = a[0] })", 2, 31, "not an array");
 }
 
 /* What a name means is the first scope that has it, as they nest: the
@@ -877,11 +1022,10 @@ static int ctx_run(const char *src, const void *ctx, const char *name, uint64_t 
 static void test_names(void)
 {
     /* a let of the code around a host's function hides the state's name there:
-       not read, not written, not swapped */
-    REFUSE("global nm1: u64\nlet nm1 = 1\nhost.idle(fn() { let t = nm1 })", 3, 26, "cannot read a let");
+       read as what the function captured, not written, not swapped */
     REFUSE("global nm1: u64\nlet nm1 = 1\nhost.idle(fn() { nm1 += 1 })", 3, 18, "cannot write a let");
     REFUSE("global nm1: u64\nlet nm1 = 1\nhost.idle(fn() { nm1 = 2 })", 3, 18, "cannot write a let");
-    REFUSE("global nm1: u64\nlet nm1 = 1\nhost.idle(fn() { let t = swap(nm1, 2) })", 3, 31, "cannot read a let");
+    REFUSE("global nm1: u64\nlet nm1 = 1\nhost.idle(fn() { let t = swap(nm1, 2) })", 3, 31, "cannot write a let");
     REFUSE("global nm1: u64\nhost.idle(fn() { let nm1 = 1\nlet t = cas(nm1, 1, 2) })", 3, 13,
            "the first argument is a global");
 
@@ -1312,7 +1456,7 @@ static void test_when(void)
     REFUSE("global wg1: u64\n" L("e.x == wg1"), 2, 33, "a constant");
     REFUSE(L("e.x == host.add3(1, 2, 3)"), 1, 33, "a constant");
     REFUSE(L("e.x == e.s"), 1, 33, "a constant");
-    REFUSE("let wl1 = 3\n" L("e.x == wl1"), 2, 33, "a capture is not built");
+    REFUSE("let wl1 = 3\n" L("e.x == wl1"), 2, 33, "a when compares a field with a constant");
     REFUSE(L("e.v(9) == 1"), 1, 27, "outside the field's count");
     REFUSE(L("s32(e.v(0) & 0xff) == 1"), 1, 26, "compares a field of the context with a constant");
     REFUSE(L("e.x + 1 == 2"), 1, 26, "compares a field of the context with a constant");
@@ -2143,7 +2287,6 @@ static void test_refusals(void)
     REFUSE("percpu n: u64\nglobal n: u64", 2, 8, "twice");
     REFUSE("host.idle(fn() { percpu m: u64 })", 1, 18, "top level");
     REFUSE("global g: u64\nhost.idle(fn() { g = g + 1 })", 2, 18, "+=");
-    REFUSE("let q = 1\nhost.idle(fn() { let y = q })", 2, 26, "capture");
     REFUSE("global g: u64\nhost.idle(fn() { let t = g; g = t * 2 })", 2, 29, "reads it, so = is not whole");
     REFUSE("global g: u64\nhost.idle(fn() { g = 1\n if g == 1 { host.put(0) } })", 3, 5, "reading it is not whole");
     REFUSE("global g: u64\nhost.later(1, fn(e) { if e.x == 0 { let t = g } else { g = 2 } })", 2, 56, "reads it");
@@ -3067,7 +3210,7 @@ static void test_u8_array(void)
     REFUSE("let n = host.cstr(0, 5) else 0", 1, 22, "a u8 array by name goes here");
     REFUSE("let b: u8[4]\nlet n = host.two(b, b, 1) else 0", 2, 9, "at most 4 registers");
     REFUSE("let x: u8 = 1", 1, 8, "widths at a store");
-    REFUSE("let b: u8[8]\nhost.idle(fn() { return starts(b, \"a\") })", 2, 32, "capture is not built");
+    REFUSE("let b: u8[8]\nhost.idle(fn() { return starts(b, \"a\") })", 2, 32, "not an array");
 }
 
 /* moth_chunk_where: a fault the language names is placed at the operation
@@ -3157,6 +3300,7 @@ int main(void)
     test_hook();
     test_named_scope();
     test_names();
+    test_capture();
     test_state();
     test_fn_per_chunk();
     test_dotted_name();

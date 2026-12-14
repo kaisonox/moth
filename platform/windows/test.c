@@ -138,13 +138,18 @@ static const moth_field event_fields[] = {
 };
 static const moth_ctx_type event_type = { event_fields, 3, (uint32_t)sizeof(struct event) };
 
-/* host.on(fn(e) { ... }): keeps the function to run on each event. */
+/* host.on(fn(e) { ... }): keeps the function to run on each event, and no
+   block: a function that captured is refused. */
 static uint64_t kept;
 
-static uint64_t h_on(moth_exec *x, uint64_t prog, uint64_t a2, uint64_t a3,
+static uint64_t h_on(moth_exec *x, uint64_t prog, uint64_t cap, uint64_t a3,
                      uint64_t a4, uint64_t a5)
 {
-    (void)x; (void)a2; (void)a3; (void)a4; (void)a5;
+    (void)a3; (void)a4; (void)a5;
+    if (cap != 0) {
+        x->fault = MOTH_FAULT_HELPER;
+        return 0;
+    }
     kept = prog;
     return 1;
 }

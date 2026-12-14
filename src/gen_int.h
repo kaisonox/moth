@@ -30,7 +30,8 @@
 /* A value an expression has left: in a register, or a constant not yet in one. */
 /* When a value is known, earliest first. One known by the time its code is
    compiled is a constant there, `k`: it folds, and stands in an instruction.
-   A value made of two is known when the later of them is. */
+   A value made of two is known when the later of them is; one an
+   instruction makes from a value in a register is the run's. */
 enum {
     GEN_AT_COMPILE,         /* when the chunk compiles: a constant wherever it is used */
     GEN_AT_COPY,            /* when a copy of an unrolled loop compiles, which knows the
@@ -38,6 +39,9 @@ enum {
                                VM repeats the loop. One no run may have, an index past its
                                array or a divisor 0, ends the run where it runs, as the
                                loop the VM repeats would, and is not refused */
+    GEN_AT_TAKE,            /* when the host function takes the literal it is read in: a
+                               name the literal captured, read as it is, in a register,
+                               and `k` where it lies in the block */
     GEN_AT_RUN              /* when a run reaches it: in a register */
 };
 
@@ -67,7 +71,7 @@ enum {
     GEN_NAME_NONE,
     GEN_NAME_CTX,           /* the context of the function the host runs */
     GEN_NAME_LOCAL,         /* a let of this code */
-    GEN_NAME_OUTER,         /* a let of the code around a literal: a capture, not built */
+    GEN_NAME_OUTER,         /* a let of the code around a literal: a capture */
     GEN_NAME_SYM,           /* a name of the state */
     GEN_NAME_CONST,         /* the provider's constant */
     GEN_NAME_HIDDEN         /* the context of the function a named one is called inside */
@@ -91,7 +95,8 @@ enum {
 
 #define GEN_TOO_DEEP "functions and loops the VM runs, inside one another, past 8 deep"
 #define GEN_NO_CTX "a function with a name does not see the context of the function it is called inside"
-#define GEN_NO_CAPTURE "a function cannot read a let of the code around it: a capture is not built"
+#define GEN_CAP_WRITE "a function cannot write a let of the code around it: it reads the value it captured"
+#define GEN_CAP_ARRAY "a function captures a u64, s64, bool or handle of the code around it, not an array"
 
 /* ---- gen.c -------------------------------------------------------------- */
 

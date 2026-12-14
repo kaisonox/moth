@@ -54,9 +54,12 @@ typedef struct moth_ctx_type {
 #define MOTH_AT_FN      2       /* may be called inside a function the host runs */
 
 /* A host function. It is a helper, and each parameter a register; a FN
-   parameter's register holds the index of the program its literal compiled
-   to, for moth_chunk_prog. That program's one parameter is a `ctx`, or it
-   has none when `ctx` is 0.
+   parameter takes two: the index of the program its literal compiled to, for
+   moth_chunk_prog, and the address of the block of what it captured, of
+   moth_chunk_cap_size bytes, or 0 for none. The block lies on the stack of
+   the call, so a host that keeps the function copies it there, and runs the
+   program with its copy in x->cap. That program's one parameter is a `ctx`,
+   or it has none when `ctx` is 0.
 
    One that `fails` takes at most 4 parameters, and the register after the
    last of them, left-out ones included, holds the address of 8 bytes that
@@ -193,6 +196,7 @@ int moth_chunk_run(moth_chunk *c, moth_exec *x, void *user, uint64_t *answer);
    MOTH_LANES_OWNED. */
 const moth_prog *moth_chunk_prog(const moth_chunk *c, uint32_t idx);
 uint32_t moth_chunk_nprogs(const moth_chunk *c);
+uint32_t moth_chunk_cap_size(const moth_chunk *c, uint32_t idx);  /* the bytes of its block: 0 for none */
 moth_type moth_chunk_result(const moth_chunk *c, uint32_t idx);    /* VOID when it answers nothing */
 uint32_t moth_chunk_insns(const moth_chunk *c);         /* over every program */
 

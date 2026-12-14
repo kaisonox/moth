@@ -1,5 +1,5 @@
 /* The state chunks compile against: its names and the tables that hold their
-   values. A compiled chunk: its programs, and the env they are loaded against. */
+   values. A compiled chunk: its programs, and the envs they are loaded against. */
 #include "lang.h"
 #include "gen.h"
 
@@ -43,7 +43,8 @@ void lang_arena_free(lang_arena *ar)
 /* ---- the chunk ------------------------------------------------------------ */
 
 struct moth_chunk {
-    moth_env env;
+    moth_env env[GEN_MAX_CAPS + 1];    /* one for each size of block: a program is loaded
+                                          against the one of the values it captured */
     moth_prog progs[GEN_MAX_PROGS];
     uint32_t nprogs;
     uint8_t result[GEN_MAX_PROGS];
@@ -356,16 +357,20 @@ static int chunk_build(moth_chunk *c, moth_state *s, gen_comp *g, const moth_all
     c->nfaults = g->nfaults;
     g->faults = 0;
 
-    c->env.helpers = s->helpers;
-    c->env.nhelpers = s->nhelpers;
-    c->env.maps = s->mapp;
-    c->env.nmaps = s->nmaps;
-    c->env.ctx_size = g->ctx_size;
-    c->env.max_insns = g->max_insns;
-    c->env.max_cost = g->max_cost;
+    for (i = 0; i <= GEN_MAX_CAPS; i++) {
+        c->env[i].helpers = s->helpers;
+        c->env[i].nhelpers = s->nhelpers;
+        c->env[i].maps = s->mapp;
+        c->env[i].nmaps = s->nmaps;
+        c->env[i].ctx_size = g->ctx_size;
+        c->env[i].max_insns = g->max_insns;
+        c->env[i].max_cost = g->max_cost;
+        c->env[i].cap_size = 8 * i;
+    }
 
     for (i = 0; i < g->nprogs; i++) {
-        moth_load_err r = moth_load(&c->progs[i], g->progs[i].insns, g->progs[i].n, &c->env, a, &le);
+        moth_load_err r = moth_load(&c->progs[i], g->progs[i].insns, g->progs[i].n,
+                                    &c->env[g->progs[i].nblock], a, &le);
 
         if (r == MOTH_E_COST)
             return lang_fail(e, 0, 0, "a program whose longest run passes the steps a run may take: "
@@ -496,6 +501,11 @@ const moth_prog *moth_chunk_prog(const moth_chunk *c, uint32_t idx)
 uint32_t moth_chunk_nprogs(const moth_chunk *c)
 {
     return c->nprogs;
+}
+
+uint32_t moth_chunk_cap_size(const moth_chunk *c, uint32_t idx)
+{
+    return idx < c->nprogs ? c->progs[idx].env->cap_size : 0;
 }
 
 uint32_t moth_chunk_insns(const moth_chunk *c)

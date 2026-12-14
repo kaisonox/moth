@@ -81,7 +81,7 @@ static const gen_sym *gen_atomic_target(gen_comp *g, gen_code *c, const lang_nod
     case GEN_NAME_SYM:
         break;
     case GEN_NAME_OUTER:
-        return gen_fail(g, arg, GEN_NO_CAPTURE), (const gen_sym *)0;
+        return gen_fail(g, arg, GEN_CAP_WRITE), (const gen_sym *)0;
     case GEN_NAME_HIDDEN:
         return gen_fail(g, arg, GEN_NO_CTX), (const gen_sym *)0;
     default:
@@ -190,13 +190,14 @@ __attribute__((noinline)) static int gen_cas(gen_comp *g, gen_code *c, const lan
     return 0;
 }
 
-/* The registers a host function's parameters take: an array takes two. */
+/* The registers a host function's parameters take: an array, and a
+   function with the block of what it captured, take two. */
 static int gen_fn_regs(const moth_libfn *fn)
 {
     int p, r = 0;
 
     for (p = 0; p < fn->nparams && p < 5; p++)
-        r += gen_array_width(fn->param[p]) != 0 ? 2 : 1;
+        r += gen_array_width(fn->param[p]) != 0 || fn->param[p] == MOTH_T_FN ? 2 : 1;
     return r;
 }
 
@@ -610,6 +611,7 @@ static int gen_conversion(gen_comp *g, gen_code *c, const lang_node *n, int bits
         v->k = (int64_t)k;
         return 0;
     }
+    v->known = GEN_AT_RUN;
     if (bits == 64)
         return 0;
     if (sg)
@@ -619,9 +621,45 @@ static int gen_conversion(gen_comp *g, gen_code *c, const lang_node *n, int bits
     return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_AND, v->reg, 0, 0, (1 << bits) - 1));
 }
 
+/* The block of what `f`, a literal's code, captured, written into slots of
+   `c`, the code that passes it, as the host function is called: into *a its
+   address in a register, or 0 when it captured nothing. */
+__attribute__((noinline)) static int gen_cap_block(gen_comp *g, gen_code *c, const gen_code *f,
+                                                   const lang_node *at, gen_val *a)
+{
+    int base = 0, r, b = 0;
+    uint32_t i;
+
+    a->type = MOTH_T_U64;
+    a->reg = GEN_NOREG;
+    if (f->nblock == 0) {
+        a->known = GEN_AT_COMPILE;
+        a->k = 0;
+        return 0;
+    }
+    for (i = 0; i < f->nblock; i++)     /* each below the last: the block runs up from the last */
+        if ((base = gen_slot(g, c, at)) == 0)
+            return -1;
+    if ((r = gen_reg(g, c, at)) < 0)
+        return -1;
+    for (i = 0; i < f->ncap; i++) {
+        if (f->caps[i].l->konst)
+            continue;
+        if (gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, r, GEN_FP, f->caps[i].l->slot, 0)) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, r, base + 8 * b++, 0)) != 0)
+            return -1;
+    }
+    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, r, GEN_FP, 0, 0)) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_ADD, r, 0, 0, base)) != 0)
+        return -1;
+    a->known = GEN_AT_RUN;
+    a->reg = r;
+    return 0;
+}
+
 /* One argument to a host function, onto `args` at `*nargs`: a u8 array as
    its address and its length, a function literal as the program it compiles
-   to, and any other as its value. */
+   to and its block, and any other as its value. */
 static int gen_host_arg(gen_comp *g, gen_code *c, const moth_libfn *fn, uint8_t want,
                         const lang_node *arg, gen_val *args, int *nargs)
 {
@@ -659,6 +697,9 @@ static int gen_host_arg(gen_comp *g, gen_code *c, const moth_libfn *fn, uint8_t 
         a->k = idx;
         a->type = MOTH_T_U64;
         a->reg = GEN_NOREG;
+        (*nargs)++;
+        if (gen_cap_block(g, c, &g->progs[idx], arg, &a[1]) != 0)
+            return -1;
         (*nargs)++;
         return 0;
     }
