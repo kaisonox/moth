@@ -15,7 +15,7 @@ __attribute__((noinline)) int gen_call_helper(gen_comp *g, gen_code *c, int32_t 
     uint32_t frame = c->frame;
 
     for (i = 0; i < nargs; i++) {
-        if (args[i].is_const)
+        if (gen_konst(&args[i]))
             continue;
         if ((slot[i] = gen_slot(g, c, at)) == 0)
             return -1;
@@ -33,7 +33,7 @@ __attribute__((noinline)) int gen_call_helper(gen_comp *g, gen_code *c, int32_t 
         spilled = 1;
     }
     for (i = 0; i < nargs; i++) {
-        if (args[i].is_const) {
+        if (gen_konst(&args[i])) {
             if (gen_mov_k(g, c, i + 1, args[i].k) != 0)
                 return -1;
         } else if (gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, i + 1, GEN_FP, slot[i], 0)) != 0) {
@@ -46,7 +46,7 @@ __attribute__((noinline)) int gen_call_helper(gen_comp *g, gen_code *c, int32_t 
     } else if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_CALL, 0, 0, 0, id)) != 0) {
         return -1;
     }
-    out->is_const = 0;
+    out->known = GEN_AT_RUN;
     out->type = result;
     out->reg = GEN_NOREG;
     /* the answer in r0 waits in a slot while what was spilled comes back */
@@ -184,7 +184,7 @@ __attribute__((noinline)) static int gen_cas(gen_comp *g, gen_code *c, const lan
         c->busy |= 1u;
     }
     c->frame = frame;
-    v->is_const = 0;
+    v->known = GEN_AT_RUN;
     v->reg = nw.reg;
     v->type = MOTH_T_BOOL;
     return 0;
@@ -245,7 +245,7 @@ __attribute__((noinline)) static int gen_fallible(gen_comp *g, gen_code *c, cons
     if (alt->kind == N_BLOCK && !gen_leaves(alt))
         return gen_fail_plain(g, alt, "this else must leave: its every path ends in return");
     while (nargs < gen_fn_regs(fn)) {
-        args[nargs].is_const = 1;
+        args[nargs].known = GEN_AT_COMPILE;
         args[nargs].k = 0;
         args[nargs].type = MOTH_T_U64;
         args[nargs].reg = GEN_NOREG;
@@ -257,7 +257,7 @@ __attribute__((noinline)) static int gen_fallible(gen_comp *g, gen_code *c, cons
         gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, r, GEN_FP, 0, 0)) != 0 ||
         gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_ADD, r, 0, 0, slot)) != 0)
         return -1;
-    args[nargs].is_const = 0;
+    args[nargs].known = GEN_AT_RUN;
     args[nargs].reg = r;
     args[nargs].type = MOTH_T_U64;
     nargs++;
@@ -290,7 +290,7 @@ __attribute__((noinline)) static int gen_fallible(gen_comp *g, gen_code *c, cons
             return -1;
         if (!gen_compatible(fn->result, e.type))
             return gen_fail_start(g, alt, "a value of another type than the call answers");
-        if (e.is_const) {
+        if (gen_konst(&e)) {
             if (gen_mov_k(g, c, v->reg, e.k) != 0)
                 return -1;
         } else if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, v->reg, e.reg, 0, 0)) != 0) {
@@ -450,7 +450,7 @@ __attribute__((noinline)) static int gen_inline(gen_comp *g, gen_code *c, const 
     if (rc != 0)
         return -1;
 
-    v->is_const = 0;
+    v->known = GEN_AT_RUN;
     v->type = in.answer;                /* declared, or what its returns answered */
     v->reg = GEN_NOREG;
     if (v->type != MOTH_T_VOID) {
@@ -599,7 +599,7 @@ static int gen_conversion(gen_comp *g, gen_code *c, const lang_node *n, int bits
     if (!gen_is_int(v->type))
         return gen_fail(g, callee, "a conversion takes an integer");
     v->type = sg ? MOTH_T_S64 : MOTH_T_U64;
-    if (v->is_const) {
+    if (gen_konst(v)) {
         uint64_t k = (uint64_t)v->k;
 
         if (bits < 64) {
@@ -635,11 +635,11 @@ static int gen_host_arg(gen_comp *g, gen_code *c, const moth_libfn *fn, uint8_t 
             gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, r, GEN_FP, 0, 0)) != 0 ||
             gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_ADD, r, 0, 0, bl->slot)) != 0)
             return -1;
-        a[0].is_const = 0;
+        a[0].known = GEN_AT_RUN;
         a[0].reg = r;
         a[0].type = MOTH_T_U64;
         (*nargs)++;
-        a[1].is_const = 1;
+        a[1].known = GEN_AT_COMPILE;
         if (bl->elem != 1)
             return gen_fail_start(g, arg, "a host function takes an array of u8");
         a[1].k = bl->count;
@@ -655,7 +655,7 @@ static int gen_host_arg(gen_comp *g, gen_code *c, const moth_libfn *fn, uint8_t 
             return gen_fail_start(g, arg, "a function literal goes here: fn(e) { … }");
         if (gen_compile_fn(g, c, fn->ctx, arg, &idx) != 0)
             return -1;
-        a->is_const = 1;
+        a->known = GEN_AT_COMPILE;
         a->k = idx;
         a->type = MOTH_T_U64;
         a->reg = GEN_NOREG;

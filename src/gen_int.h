@@ -28,14 +28,31 @@
 #define GEN_KEPT    0x3c0u  /* r6 to r9, what a call keeps; r0 to r5 are the VM's across it */
 
 /* A value an expression has left: in a register, or a constant not yet in one. */
+/* When a value is known, earliest first. One known by the time its code is
+   compiled is a constant there, `k`: it folds, and stands in an instruction.
+   A value made of two is known when the later of them is. */
+enum {
+    GEN_AT_COMPILE,         /* when the chunk compiles: a constant wherever it is used */
+    GEN_AT_COPY,            /* when a copy of an unrolled loop compiles, which knows the
+                               loop's name: a constant in that copy, and a value where the
+                               VM repeats the loop. One no run may have, an index past its
+                               array or a divisor 0, ends the run where it runs, as the
+                               loop the VM repeats would, and is not refused */
+    GEN_AT_RUN              /* when a run reaches it: in a register */
+};
+
 typedef struct gen_val {
     int reg;
     uint8_t type;
-    uint8_t is_const;
-    uint8_t copy;           /* a constant only in this copy of an unrolled loop, which knows
-                               the loop's name: where the VM repeats the loop it is a value */
+    uint8_t known;          /* GEN_AT_*: when it is known */
     int64_t k;
 } gen_val;
+
+/* A constant where it is compiled: `k`, and no register. */
+static inline int gen_konst(const gen_val *v)
+{
+    return v->known <= GEN_AT_COPY;
+}
 
 typedef struct gen_label {
     int32_t head;           /* the last jump to it, chained through off; -1 for none */

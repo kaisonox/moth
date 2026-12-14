@@ -115,7 +115,7 @@ int gen_reg(gen_comp *g, gen_code *c, const lang_node *at)
 
 void gen_free(gen_code *c, gen_val *v)
 {
-    if (!v->is_const && v->reg >= 0)
+    if (!gen_konst(v) && v->reg >= 0)
         gen_reg_free(c, v->reg);
     v->reg = GEN_NOREG;
 }
@@ -149,11 +149,11 @@ int gen_inreg(gen_comp *g, gen_code *c, gen_val *v, const lang_node *at)
 {
     int r;
 
-    if (!v->is_const)
+    if (!gen_konst(v))
         return 0;
     if ((r = gen_reg(g, c, at)) < 0 || gen_mov_k(g, c, r, v->k) != 0)
         return -1;
-    v->is_const = 0;
+    v->known = GEN_AT_RUN;
     v->reg = r;
     return 0;
 }

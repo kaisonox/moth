@@ -64,8 +64,7 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
         if (gen_array_width(m.l->type) != 0)
             return gen_fail(g, n, "an array is indexed, compared with a string, or passed to a host function");
         if (m.l->konst) {
-            v->is_const = 1;
-            v->copy = 1;
+            v->known = GEN_AT_COPY;
             v->k = m.l->k;
             v->type = m.l->type;
             v->reg = GEN_NOREG;
@@ -73,7 +72,7 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
         }
         if ((v->reg = gen_reg(g, c, n)) < 0)
             return -1;
-        v->is_const = 0;
+        v->known = GEN_AT_RUN;
         v->type = m.l->type;
         return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, GEN_FP, m.l->slot, 0));
     case GEN_NAME_OUTER:
@@ -88,7 +87,7 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
             if (c->in_fn)
                 return gen_fail(g, n, "a percpu value is read summed at top level; "
                                       "reading one in a function is not built");
-            slot.is_const = 1;
+            slot.known = GEN_AT_COMPILE;
             slot.k = sym->idx;
             slot.type = MOTH_T_U64;
             return gen_call_helper(g, c, LANG_H_SUM, &slot, 1, sym->type, v, n, 0);
@@ -97,11 +96,11 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
             return -1;
         if ((v->reg = gen_reg(g, c, n)) < 0 || gen_map_addr(g, c, v->reg, sym->kind, sym->idx * 8) != 0)
             return -1;
-        v->is_const = 0;
+        v->known = GEN_AT_RUN;
         v->type = sym->type;
         return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, v->reg, 0, 0));
     case GEN_NAME_CONST:
-        v->is_const = 1;
+        v->known = GEN_AT_COMPILE;
         v->k = m.k->value;
         v->type = MOTH_T_S64;
         v->reg = GEN_NOREG;
@@ -200,13 +199,13 @@ __attribute__((noinline)) int gen_index_at(gen_comp *g, gen_code *c, const lang_
         return -1;
     if (!gen_is_int(iv.type))
         return gen_fail_plain(g, n, "an index is an integer");
-    if (iv.is_const) {
+    if (gen_konst(&iv)) {
         *reg = -1;
         if ((uint64_t)iv.k < l->count) {
             *off = l->slot + (int)(iv.k * (int64_t)l->elem);
             return 0;
         }
-        if (!iv.copy)
+        if (iv.known == GEN_AT_COMPILE)
             return gen_fail_plain(g, n, "an index outside the array");
         *off = l->slot;                 /* the element no run reaches: the first */
         return gen_fault_now(g, c, MOTH_LANG_RANGE, n);
@@ -253,10 +252,10 @@ int gen_state_index(gen_comp *g, gen_code *c, const lang_node *n, const gen_sym 
         return -1;
     if (!gen_is_int(iv->type))
         return gen_fail_plain(g, n->b, "an index is an integer");
-    if (iv->is_const) {
+    if (gen_konst(iv)) {
         if ((uint64_t)iv->k < sym->count)
             return 0;
-        if (!iv->copy)
+        if (iv->known == GEN_AT_COMPILE)
             return gen_fail_plain(g, n, "an index outside the array");
         iv->k = 0;                      /* the element no run reaches: the first */
         return gen_fault_now(g, c, MOTH_LANG_RANGE, n);
@@ -270,7 +269,7 @@ int gen_state_addr(gen_comp *g, gen_code *c, const lang_node *n, const gen_sym *
 {
     if ((*r = gen_reg(g, c, n)) < 0)
         return -1;
-    if (iv->is_const)
+    if (gen_konst(iv))
         return gen_map_addr(g, c, *r, sym->kind, (sym->idx + (uint32_t)iv->k) * 8);
     if (gen_map_addr(g, c, *r, sym->kind, sym->idx * 8) != 0 ||
         gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_LSH, iv->reg, 0, 0, 3)) != 0 ||
@@ -296,7 +295,7 @@ __attribute__((noinline)) static int gen_state_read(gen_comp *g, gen_code *c, co
     if (gen_state_index(g, c, n, sym, &iv) != 0)
         return -1;
     if (sym->kind == MOTH_K_PERCPU) {   /* the slot, for the sum */
-        if (iv.is_const)
+        if (gen_konst(&iv))
             iv.k += sym->idx;
         else if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_ADD, iv.reg, 0, 0, (int32_t)sym->idx)) != 0)
             return -1;
@@ -306,7 +305,7 @@ __attribute__((noinline)) static int gen_state_read(gen_comp *g, gen_code *c, co
     if (gen_state_addr(g, c, n, sym, &iv, &r) != 0 ||
         gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, r, r, 0, 0)) != 0)
         return -1;
-    v->is_const = 0;
+    v->known = GEN_AT_RUN;
     v->reg = r;
     v->type = sym->type;
     return 0;
@@ -329,7 +328,7 @@ __attribute__((noinline)) static int gen_index(gen_comp *g, gen_code *c, const l
     }
     if (gen_emit(g, c, GEN_INSN(gen_elem_load(l), dst, reg < 0 ? GEN_FP : reg, off, 0)) != 0)
         return -1;
-    v->is_const = 0;
+    v->known = GEN_AT_RUN;
     v->reg = dst;
     v->type = l->esign ? MOTH_T_S64 : MOTH_T_U64;
     return 0;
@@ -357,25 +356,27 @@ static int gen_arith(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
         return gen_fail_plain(g, n, "arithmetic on something not an integer");
     v->type = (n->op == T_SHL || n->op == T_SHR) ? v->type : gen_arith_type(v->type, b.type);
     sg = v->type == MOTH_T_S64;
-    v->copy |= b.copy;
     /* a divisor of 0 that only this copy of an unrolled loop knows ends the
        run where it runs, as the loop the VM repeats would; any other is refused */
-    if ((n->op == T_SLASH || n->op == T_PERCENT) && b.is_const && b.k == 0) {
-        if (!b.copy)
+    if ((n->op == T_SLASH || n->op == T_PERCENT) && gen_konst(&b) && b.k == 0) {
+        if (b.known == GEN_AT_COMPILE)
             return gen_fail_plain(g, n, "a division by a constant 0");
         gen_free(c, v);
-        v->is_const = 1;
+        v->known = GEN_AT_COPY;
         v->k = 0;                       /* what no run reaches */
         return gen_fault_now(g, c, MOTH_LANG_DIV0, n);
     }
-    if (v->is_const && b.is_const && gen_fold(n, v, &b))
+    if (gen_konst(v) && gen_konst(&b) && gen_fold(n, v, &b)) {
+        if (b.known > v->known)
+            v->known = b.known;
         return 0;
+    }
     code = gen_alu_code(n->op);
     if (n->op == T_SHR && sg)
         code = ISA_ARSH;
     if (gen_inreg(g, c, v, n) != 0)
         return -1;
-    if (b.is_const && gen_fits32(b.k) &&
+    if (gen_konst(&b) && gen_fits32(b.k) &&
         !((n->op == T_SHL || n->op == T_SHR) && (b.k < 0 || b.k > 63))) {
         return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | code, v->reg, 0,
                                        (sg && (n->op == T_SLASH || n->op == T_PERCENT)) ? 1 : 0, b.k));
@@ -405,7 +406,7 @@ int gen_bool_value(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
         return -1;
     gen_place(c, l);
     v->reg = r;
-    v->is_const = 0;
+    v->known = GEN_AT_RUN;
     v->type = MOTH_T_BOOL;
     return 0;
 }
@@ -497,15 +498,15 @@ __attribute__((noinline)) int gen_ctx_index(gen_comp *g, gen_code *c, const lang
     if (!gen_is_int(iv.type))
         return gen_fail_plain(g, n->b, "an index is an integer");
     w = gen_field_width(f->type, &sg);
-    v->is_const = 0;
+    v->known = GEN_AT_RUN;
     /* a constant one is an offset, and the load proves the read; one past
        the count is refused, unless only this copy of an unrolled loop
        knows it, which ends the run where it runs, as a[i] does */
-    if (iv.is_const) {
+    if (gen_konst(&iv)) {
         int64_t k = (uint64_t)iv.k < f->count ? iv.k : 0;
 
         if (k != iv.k) {
-            if (!iv.copy)
+            if (iv.known == GEN_AT_COMPILE)
                 return gen_fail(g, callee, "an index outside the field's count");
             if (gen_fault_now(g, c, MOTH_LANG_RANGE, callee) != 0)
                 return -1;
@@ -636,7 +637,7 @@ static int gen_when_const(gen_comp *g, gen_code *c, const lang_node *n, gen_val 
 {
     if (gen_expr(g, c, n, v) != 0)
         return -1;
-    if (!v->is_const || !gen_is_int(v->type))
+    if (!gen_konst(v) || !gen_is_int(v->type))
         return gen_fail_start(g, n, "a when compares a field with a constant: "
                                     "not a call, a global or another field, which the body reads");
     return 0;
@@ -685,7 +686,7 @@ static int gen_when_read(gen_comp *g, gen_code *c, const lang_node *n, gen_wside
             return gen_fail(g, dot, "an indexed field takes one index");
         if (gen_expr(g, c, n->b, &k) != 0)
             return -1;
-        if (!k.is_const || !gen_is_int(k.type))
+        if (!gen_konst(&k) || !gen_is_int(k.type))
             return gen_fail_start(g, n->b, "a when reads a field's element by a constant index");
         if ((uint64_t)k.k >= f->count)
             return gen_fail(g, dot, "an index outside the field's count");
@@ -1016,16 +1017,15 @@ int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
         return gen_fail_plain(g, n, "an expression " LANG_TOO_DEEP);
     g->line = n->line;
     v->reg = GEN_NOREG;
-    v->is_const = 0;
-    v->copy = 0;
+    v->known = GEN_AT_RUN;
     switch (n->kind) {
     case N_INT:
-        v->is_const = 1;
+        v->known = GEN_AT_COMPILE;
         v->k = (int64_t)n->ival;
         v->type = n->ival >> 63 ? MOTH_T_U64 : MOTH_T_S64;
         return 0;
     case N_BOOL:
-        v->is_const = 1;
+        v->known = GEN_AT_COMPILE;
         v->k = (int64_t)n->ival;
         v->type = MOTH_T_BOOL;
         return 0;
@@ -1066,7 +1066,7 @@ int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
             return -1;
         if (!gen_is_int(v->type))
             return gen_fail_plain(g, n, "- and ~ take an integer");
-        if (v->is_const) {
+        if (gen_konst(v)) {
             v->k = n->op == T_MINUS ? (int64_t)(0 - (uint64_t)v->k) : ~v->k;
             return 0;
         }
@@ -1177,7 +1177,7 @@ __attribute__((noinline)) static int gen_compare(gen_comp *g, gen_code *c, const
             ;
         op = cmp[i].inv;
     }
-    if (a.is_const && b.is_const) {
+    if (gen_konst(&a) && gen_konst(&b)) {
         int64_t x = a.k, y = b.k;
         int r;
 
@@ -1191,7 +1191,7 @@ __attribute__((noinline)) static int gen_compare(gen_comp *g, gen_code *c, const
         }
         return r ? gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, l) : 0;
     }
-    if (a.is_const) {   /* k < x is x > k */
+    if (gen_konst(&a)) {   /* k < x is x > k */
         gen_val t = a;
 
         a = b;
@@ -1206,7 +1206,7 @@ __attribute__((noinline)) static int gen_compare(gen_comp *g, gen_code *c, const
     }
     for (i = 0; cmp[i].op != op; i++)
         ;
-    if (b.is_const && gen_fits32(b.k)) {
+    if (gen_konst(&b) && gen_fits32(b.k)) {
         if (gen_jump(g, c, ISA_JMP | ISA_K | (sg ? cmp[i].s : cmp[i].u), a.reg, -1, (int32_t)b.k, l) != 0)
             return -1;
     } else {
@@ -1273,7 +1273,7 @@ int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label
         return -1;
     if (a.type != MOTH_T_BOOL)
         return gen_fail_start(g, n, "a condition is a bool: write x != 0");
-    if (a.is_const)
+    if (gen_konst(&a))
         return (a.k != 0) == when ? gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, l) : 0;
     if (gen_jump(g, c, ISA_JMP | ISA_K | (when ? ISA_JNE : ISA_JEQ), a.reg, -1, 0, l) != 0)
         return -1;

@@ -117,9 +117,9 @@ static int gen_loop_range(gen_comp *g, gen_code *c, const lang_node *n, gen_rang
     rg->var.nlen = n->nlen;
     rg->var.type = gen_arith_type(a.type, b.type);
     rg->var.fixed = 1;
-    rg->konst = a.is_const;
-    rg->from = a.is_const ? a.k : 0;
-    if (a.is_const && b.is_const) {
+    rg->konst = gen_konst(&a);
+    rg->from = gen_konst(&a) ? a.k : 0;
+    if (gen_konst(&a) && gen_konst(&b)) {
         int64_t span = b.k - a.k;
 
         if (span < 0)

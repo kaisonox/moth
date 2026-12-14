@@ -106,7 +106,7 @@ __attribute__((noinline)) static int gen_assign_percpu(gen_comp *g, gen_code *c,
     if (gen_map_addr(g, c, ra, sym->kind, sym->idx * 8) != 0 ||
         gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, rv, ra, 0, 0)) != 0)
         return -1;
-    if (v.is_const && gen_fits32(v.k)) {
+    if (gen_konst(&v) && gen_fits32(v.k)) {
         if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | gen_compound_code(n->op),
                                     rv, 0, 0, v.k)) != 0)
             return -1;
@@ -202,7 +202,7 @@ __attribute__((noinline)) static int gen_assign_index(gen_comp *g, gen_code *c, 
                                     t, v.reg, 0, 0)) != 0)
             return -1;
         gen_free(c, &v);
-        v.is_const = 0;
+        v.known = GEN_AT_RUN;
         v.reg = t;
     }
     if (gen_inreg(g, c, &v, n) != 0 ||
@@ -614,7 +614,7 @@ int gen_return(gen_comp *g, gen_code *c, const lang_node *at, const lang_node *e
         return gen_fail_plain(g, at, "a return of another type than this function's other returns");
     if (c->answer == MOTH_T_VOID)
         c->answer = v.type;
-    if (v.is_const) {
+    if (gen_konst(&v)) {
         if (gen_mov_k(g, c, 0, v.k) != 0)
             return -1;
     } else if (v.reg != 0 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, 0, v.reg, 0, 0)) != 0) {
