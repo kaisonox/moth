@@ -28,6 +28,7 @@ none of them — §10.
 | **host** | the embedder. It compiles chunks, runs their programs, and declares what a chunk may call — its **provider** |
 | **context** | the read-only record a host passes a function it runs, as the function's one parameter |
 | **handle** | a value a host function answers to name something it made. The host says what it names |
+| **capture** | a `let` of the code around a function literal that the literal reads: its value when the host function took the literal |
 | **state** | the names a chunk leaves behind — globals, percpu values, tables, functions — which the next chunk compiles against and changes |
 | **space** | a part of the state, named by a number the host chooses. A chunk compiles in one, and sees only its names |
 
@@ -116,11 +117,14 @@ host.later(1, fn(e) { … })
 | what a named function sees | its parameters, and the state's names and the provider's: not a `let` of the code around the call, and not the context of a function it is called inside — those are a capture, which is the literal's. So the same function called in two places reads the same names in both, and is checked against each place it is called |
 | a function as a value | held in a `let`, passed to a function or a host function. Not stored in a global or a table: it is a program, not data |
 | why a later chunk does not see it | a function's code is copied into each program that calls it, when that program compiles, so a chunk kept in the state as a name to call would hand out versions, not a value: changing it would leave every program already compiled against it running the body it had, and the callbacks a host holds for one event, which come from the chunks its units loaded, would run two bodies under one name with nothing to say so. A global is data — one slot every program names — so it cannot skew that way, and it is how chunks share. What a host wants every chunk to call it writes as a provider function; what one chunk's callbacks share is that chunk's own `fn` |
-| a capture | a literal may read a `let` of the code around it. It reads the value **at the moment the host function took the function**, and may not write it |
+| a capture | a literal may read a `let` of the code around it, of `u64`, `s64`, `bool` or `handle`: not an array. It reads the value **at the moment the host function took the function**, and may not write it. What one literal captures fits in 64 bytes, eight values |
+| how a capture is kept | a value known as the code around it compiles, the name of a loop in a copy of it that is unrolled (§11), is a constant in the literal. Any other is written, as the host function is called, into a block that goes to it beside the program (§10); the program copies the block onto its stack as it starts, so a captured name is read as a `let` is, at two instructions a value each run |
 
 A literal that captured `i` in a loop of three, passed to a host function
-each time, is three programs with three values: the capture is per call,
-not per literal. A function that needs a value that changes after it was
+each time, is three functions the host holds, each with its own value: the
+capture is per call, not per literal. Where the loop is unrolled they are
+three programs, `i` a constant in each; where the VM repeats it, one program
+and three blocks. A function that needs a value that changes after it was
 taken reads a global.
 
 ### A literal's `when`
@@ -152,7 +156,7 @@ the host's, and the function means the same either way (L14).
 | its shape | tests joined by `&&`, `\|\|` and `!`, in any nesting, as in an `if`. The program tests it whole. The host is given it as clauses joined by `&&`, each one test or tests joined by `\|\|`, as a host can index them: a clause of `==` on one field is a set of keys. The compiler makes them: `a \|\| b && c` is `(a \|\| b) && (a \|\| c)`, and `!` turns each test under it to its opposite, `!(a == 1 && b < 2)` is `a != 1 \|\| b >= 2`. A test written twice is one test; a clause that holds a test and its opposite is dropped, since it always holds, and so is one another clause implies |
 | what the host is given | every clause, when they fit in 16 tests, and the host's test then holds exactly when the `when` does. When they do not, as an `\|\|` of several `&&` can make many, as many of the clauses with the fewest tests as fit: a test every context that passes the `when` passes, so the host skips only runs the program would answer 0 for, and the program tests the rest. Parentheses are for grouping only: the test itself, like an `if`'s, takes none |
 | a test | a field of the context and a constant, compared by `==` `!=` `<` `<=` `>` `>=`, the field on either side. The field is `c.f`, or `c.f(K)` with a constant index; it may be read through one conversion, `s32(c.f)`, and masked, `c.f & K != 0` — `&` binds tighter than a comparison (§6). Signed or not as §8 says for the same comparison in a body. Or a field of `u8` that takes an index and a string, `c.comm == "bash"`, `c.comm != "sh"` or `starts(c.comm, "ba")`, as a body compares them: the host is given the pieces a body loads, each a test of a word's bytes under a mask, or of a narrower width at the field's end, none of them past the field; `==` is a clause for each, `!=` one clause of them all turned to `!=`. Each counts among the 16 |
-| a constant | an integer, a constant of the provider's, or an expression of them that folds. Not a global: the host may have read the test before a write the run would see. Not a `let`, whose value the compiler does not know — §14 |
+| a constant | an integer, a constant of the provider's, or an expression of them that folds. Or a name the literal captured, as it is: `when c.tgid == pid`. Its value is the one the host function took, which the host puts into the test then (§10), and from there the test holds still as one of a constant does. Not an expression of one, `pid + 1`, which a test of the host's cannot hold: a `let` around the literal can, `let p = pid + 1`. Not a global: the host may have read the test before a write the run would see. Not a `let` of the literal's own, whose value comes as the run does |
 | not in it | a call. A host function's may fail and costs what the host declared: it is the work a run is for, and it belongs in the body. A named function's body is code the host cannot read. A string a field points at, which only a host function can copy, and which may fail to be: the body's, after the `when` has passed |
 | how many | at most 16 tests, counting a test written twice, or its opposite, once |
 | cost | the test is the program's first code, and counts toward its cost as any other does |
@@ -416,7 +420,8 @@ after it when there is room, so `==` sees where it ends.
 
 The host marks a function that can fail. Its helper takes, after its
 parameters, the address of 8 bytes that hold 0, and writes a nonzero error
-there when it has no answer; so it has at most 4 parameters.
+there when it has no answer; so its parameters take at most 4 registers,
+a `u8[N]` or a function two.
 
 **A compile error runs nothing.** A top level that is refused part way has
 run what came before the refusal; what a host function did in that part,
@@ -462,9 +467,22 @@ four, two and one, so no load lands past it. A field that does not lie
 inside its record's size, every element of it, is refused where it is read:
 the host declared it wrong.
 
-A host function that takes a function gets the index of the program it
-compiled to. The host fetches that program from the chunk and runs it, with
-its context in `r1`, when it chooses. What it answers is in `r0`.
+A host function that takes a function gets two registers for it: the index
+of the program it compiled to, and the address of the block of what it
+captured (§4), or 0 for a function that captured nothing a constant could
+not stand for. The block lies on the stack of the code that made the call,
+so it lives as long as the call: a host that keeps the function copies the
+block then. One called inside a function the host runs copies it there,
+with nothing allocated. The host fetches the program from the chunk and runs
+it when it chooses, with its context in `x->ctx`, which the program finds in
+`r1`, and its copy of the block in `x->cap`, which it finds in `r2`. A
+program with a block, run without one, ends before its first instruction.
+What it answers is in `r0`.
+
+```c
+/* The bytes of the block of what program idx captured: 0 for none. */
+uint32_t moth_chunk_cap_size(const moth_chunk *c, uint32_t idx);
+```
 
 A literal's `when` (§4) reaches the host as tests on the context, in the
 order they are written:
@@ -478,6 +496,7 @@ order they are written:
 #define MOTH_GE     5
 #define MOTH_SIGNED 0x10    /* or'd into cmp: the comparison is signed */
 #define MOTH_OR     0x20    /* or'd into cmp: this test or the next one, in one clause */
+#define MOTH_CAP    0x40    /* or'd into cmp: k is where the value lies in the block, not the value */
 
 typedef struct moth_test {
     uint16_t off;           /* where the field, or its element, lies in the context */
@@ -493,11 +512,19 @@ const moth_test *moth_chunk_when(const moth_chunk *c, uint32_t idx, uint32_t *n)
 
 /* 1 when the context passes them: every clause, and in a clause one test. */
 int moth_when_pass(const moth_test *t, uint32_t n, const void *ctx);
+
+/* The tests, each one of MOTH_CAP given its value from `cap`, the block the
+   host keeps for the function, into `out`, n of them. */
+void moth_when_bind(const moth_test *t, uint32_t n, const void *cap, moth_test *out);
 ```
 
 A test reads the field as the body would (its width, sign and order), keeps
 the conversion's low bits and extends them as it says, ands the mask, and
-compares with `k`.
+compares with `k`. A test that compares with a captured name holds
+`MOTH_CAP` until `moth_when_bind` gives it the value the host function took.
+Until then it passes every context, in `moth_when_pass` and in `moth_hook`:
+a host that does not bind a `when` skips fewer runs, and none the program
+would not.
 
 | The host | |
 |---|---|
@@ -579,7 +606,7 @@ functions with it.
 |---|---|---|
 | a hash table, per lane | `percpu m: map[…]` | a map type, and helpers moth provides: find, find or insert |
 | a hash table, shared, insert-only from a function, slots claimed by compare-and-swap | `global m: map[…]` | a map type, and the same helpers |
-| a capture block per call, read-only, after the context | captures | the host copies it in when it takes the function; the program reads it as context |
+| a capture block per call, read-only, a region of its own at `r2` | captures | the host copies it when it takes the function and gives it to each run in `x->cap`; the program copies it onto its stack as it starts |
 | freeing a program or a table once no run is inside it | a replaced function, `drop` of a table | the host's: a count of runs inside each, or a grace period. moth frees; it cannot know when |
 | the compiler and the state | everything above | new |
 
@@ -613,7 +640,7 @@ advance that this table should exist.
 | L3 | A function that writes no global writes no line another CPU writes | the compiler's report against the program's stores |
 | L4 | A fallible call without `else` does not compile | each host function that may fail, called bare |
 | L5 | A call that cannot run where it is written does not compile | a top-level host function inside a function, a field the context does not have |
-| L6 | A capture is the value at the call that took it, and no function writes one | three programs from one literal in a loop, each reading its own |
+| L6 | A capture is the value at the call that took it, and no function writes one | one literal in a loop of three, unrolled and repeated by the VM, each function reading its own value; a write of a captured name, refused; `make fuzz-lang`, which keeps the block of each function a host function takes and runs the function with it |
 | L7 | Every loss has a count | a full table, a fault |
 | L8 | The compiler is bounded in depth and memory, whatever the text | nested input past the limits, refused with the state intact |
 | L9 | A percpu value summed at top level is the sum of every add made to it | many CPUs adding at once under load; the sum against a count the host keeps |
@@ -621,7 +648,7 @@ advance that this table should exist.
 | L11 | Nothing a `drop` frees is still inside a run | drop under load, many times; the host's fault count stays 0 |
 | L12 | A chunk means the same however its loops compile: unrolled, repeated by the VM, or as the compiler chooses. One way may be refused where another is not only for a limit: instructions, steps, calls, stack, registers, the compile arena, or the functions a chunk holds, one of which each copy of an unrolled loop that holds a literal makes | `make fuzz-lang`, which compiles each chunk all three ways and compares every run's end, the place of its fault, and every name's value |
 | L13 | A name means one thing in one place, however it is used, and a named function reads the same names wherever it is called | `test_names` and `test_named_scope` in `test/lang.c`: a name a `let` hides, read, written and swapped; one function called at top level and inside a host's function |
-| L14 | A function means the same whether its host tests its `when` before running it or not: a run the tests would skip answers 0 and changes nothing | `make fuzz-lang`, which runs each function a host keeps on each context both ways, through `moth_when_pass` and not, and compares its end and every name's value |
+| L14 | A function means the same whether its host tests its `when` before running it or not: a run the tests would skip answers 0 and changes nothing | `make fuzz-lang`, which runs each function a host keeps on each context both ways, through `moth_when_pass`, its tests bound to its block, and not, and compares its end and every name's value |
 | L15 | A slot goes to another name only once no name and no chunk holds it, and starts at 0: a chunk compiled after every chunk of a state is freed and every name forgotten means what it means in a state that is new | `make fuzz-lang`, which compiles each chunk twice in one space, forgets it, compiles it in another, and compares the top level's end and every name's value with the first; `test_slot_reuse` in `test/lang.c` |
 | L16 | An index of functions by their `when` finds on a context just the ones testing each `when` passes, in the order they were given | `make fuzz-lang`, which indexes every chunk's functions with `moth_hook` and compares what it finds on each context with `moth_when_pass` on each; `test_hook` in `test/lang.c` |
 | L17 | A percpu add loses nothing to another run on its lane, and a chunk means the same on one thread whether the host owns its lanes or not | `test_lanes` in `test/lang.c`, where four threads add on one lane; `make fuzz-lang`, which compiles each chunk a fourth way, in a state with `MOTH_LANES_OWNED`, and compares it with the others |
@@ -639,5 +666,4 @@ advance that this table should exist.
 | a section that changes several globals as one, `atomic { … }` | an invariant over two globals a chunk cannot keep with `cas`. It would be a try-lock, a few instructions long, with no call inside, and a CPU that does not get it counted |
 | a percpu value merged by max or min | a chunk that needs a largest value; a `cas` loop cannot be written without a backward jump |
 | a pair of values read consistent | a percpu record whose writer bumps a sequence count, read again by the host until it holds still |
-| a `let` of the top level in a `when`: `let pid = sys.self()`, then `when c.tgid == pid` | the plumbing a capture needs. Its value is known only when the host function takes the literal, so the tests would be filled then and not when the chunk compiles |
 | `c.f in [a, b, c]` | chunks that write the same `\|\|` of `==` often: it would be that, written shorter |
