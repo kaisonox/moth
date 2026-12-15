@@ -168,7 +168,9 @@ moth_chunk *c;
 moth_lang_error err;
 moth_result r;
 
-moth_state_new(&s, &net, 64, 64, ncpu, 0, &alloc);      /* globals, percpu values, lanes, flags */
+moth_state_config cfg = { .provider = &net, .globals = 64, .percpu = 64, .lanes = ncpu };
+
+moth_state_new(&s, &cfg, &alloc);
 if (moth_compile(&c, s, 0, src, len, 0, &alloc, &err) != 0)
     printf("%u:%u: %s\n", err.line, err.col, err.what);  /* and nothing has run */
 moth_chunk_run(c, host, &r);                            /* the top level, once */
@@ -211,7 +213,7 @@ which the program then completes.
 | supplies | `memset` and `memcpy` |
 | holds the CPU | for the whole of a run that reaches a per-CPU map. moth reads `cpu` once and does not check it again |
 | keeps the env | alive for as long as any program loaded against it |
-| keeps the state | `moth_state_new` fixes its globals, percpu values and lanes, and whether two runs may hold one lane at once. It outlives every chunk compiled against it. The host numbers its spaces and forgets one with `moth_state_forget`; compiles, forgetting, `moth_state_name` and `moth_state_elem` are the host's to serialize. A slot no name and no chunk holds goes to a new name once the table is full, so a host that loads and unloads units, each freeing its chunks and forgetting its space, does not run out. `moth_chunk_free` may run in any thread, at the same time as a compile, once no run is inside the chunk |
+| keeps the state | `moth_state_new`, from a `moth_state_config`, fixes its provider, globals, percpu values and lanes, and whether two runs may hold one lane at once. It outlives every chunk compiled against it. The host numbers its spaces and forgets one with `moth_state_forget`; compiles, forgetting, `moth_state_name` and `moth_state_elem` are the host's to serialize. A slot no name and no chunk holds goes to a new name once the table is full, so a host that loads and unloads units, each freeing its chunks and forgetting its space, does not run out. `moth_chunk_free` may run in any thread, at the same time as a compile, once no run is inside the chunk |
 | bounds a helper | its `cost` is what the load counts it as; nothing measures it |
 | bounds the compiler | `moth_lang_limits`: the bytes of its tree, of stack below `moth_compile`, the instructions in one program, 4096 unless it allows up to 32768, and the steps of a program's longest run, 2²⁰ unless it says. Each nesting is also counted |
 

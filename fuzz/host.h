@@ -8,10 +8,15 @@
 
 #include "moth_lang.h"
 
+/* A BASE that named its moth_hostfn so, before MOTH_LANG_API. */
+#if !defined(MOTH_LANG_API) && defined(MOTH_HOSTFN)
+#define MOTH_LANG_API 1
+#endif
+
 /* make same-code builds this against a BASE whose provider is a table of
    moth_libfn and one of moth_helper, whose types are MOTH_T_: the names
    here are this tree's, given their old meaning there. */
-#ifndef MOTH_HOSTFN
+#if MOTH_LANG_API < 1
 #define MOTH_V_U64          MOTH_T_U64
 #define MOTH_V_HANDLE       MOTH_T_HANDLE
 #define MOTH_P_FN           MOTH_T_FN
@@ -104,7 +109,7 @@ static const moth_field fields[] = {
 };
 static const moth_ctx_type ctx_type = { fields, sizeof(fields) / sizeof(fields[0]), 64 };
 static const moth_const consts[] = { { "K", 56 } };
-#ifdef MOTH_HOSTFN
+#if MOTH_LANG_API >= 1
 /* In the order of the helper ids the table before moth_hostfn gave them,
    which moth now gives by place, so the code made is the same. */
 static const moth_hostfn fns[] = {

@@ -248,9 +248,11 @@ void moth_chunk_free(moth_chunk *c, const moth_alloc *a)
 
 /* ---- the state ------------------------------------------------------------ */
 
-int moth_state_new(moth_state **out, const moth_provider *pv, uint32_t nglobals,
-                   uint32_t npercpu, uint32_t ncpu, uint32_t flags, const moth_alloc *a)
+int moth_state_new(moth_state **out, const moth_state_config *cfg, const moth_alloc *a)
 {
+    static const moth_provider none = { 0, 0, 0, 0 };
+    const moth_provider *pv = cfg->provider != 0 ? cfg->provider : &none;
+    uint32_t nglobals = cfg->globals, npercpu = cfg->percpu, ncpu = cfg->lanes, flags = cfg->flags;
     moth_state *s;
     uint32_t i;
 

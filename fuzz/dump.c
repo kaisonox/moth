@@ -51,8 +51,11 @@ static void dump_way(const char *src, size_t size, uint32_t way, uint32_t unroll
     moth_name nm;
     uint32_t i, k;
 
-    /* a BASE from before a state took flags makes one as this one does with none */
-#if defined(MOTH_LANES_OWNED) || defined(MOTH_LANES_SHARED)
+    /* a BASE from before a state took a config, or flags, makes one as this
+       one does with none */
+#if MOTH_LANG_API >= 2
+    if (moth_state_new(&s, &(moth_state_config){ &pv, 8, 4, 2, 0 }, &A) != 0)
+#elif defined(MOTH_LANES_OWNED) || defined(MOTH_LANES_SHARED)
     if (moth_state_new(&s, &pv, 8, 4, 2, 0, &A) != 0)
 #else
     if (moth_state_new(&s, &pv, 8, 4, 2, &A) != 0)

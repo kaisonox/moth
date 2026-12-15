@@ -6,7 +6,10 @@
 
 #include "moth.h"
 
-#define MOTH_HOSTFN     1       /* a provider is one table of moth_hostfn */
+/* The shape of this API, for code built against more than one: 1, a
+   provider is one table of moth_hostfn; 2, a state is made from a
+   moth_state_config. */
+#define MOTH_LANG_API   2
 
 /* ---- what the embedder provides ------------------------------------------ */
 
@@ -142,16 +145,15 @@ typedef struct moth_lang_error {
 } moth_lang_error;
 
 /* The names chunks leave behind and the tables that hold their values: one
-   of 8-byte slots for globals, and one for each of `ncpu` lanes for percpu
-   values, each its size fixed here. Nothing in them moves while the state
+   of 8-byte slots for globals, and one for each of its lanes for percpu
+   values, each its size fixed when it is made. Nothing in them moves while the state
    lives. A slot is held by the name that has it and by each chunk whose
    programs name it; once nothing holds it, a compile that finds the table
    full gives it to a new name, at 0. Compiles, forgetting, and reading its
    names are the host's to serialize; moth_chunk_free is not, and may run
    at the same time as any of them, in any thread.
 
-   A percpu value has a copy for each of `ncpu` lanes, each on a line of
-   its own: an index the host names in x->cpu. A percpu add is an atomic,
+   A percpu value has a copy for each lane, each on a line of its own: an index the host names in x->cpu. A percpu add is an atomic,
    so two runs may hold one lane at once, a thread moved to another CPU or a
    hook nested in another, and no add is lost: the lane the host picks
    decides only how often two CPUs write one line. With MOTH_LANES_OWNED in
@@ -162,8 +164,23 @@ typedef struct moth_state moth_state;
 
 #define MOTH_LANES_OWNED    1u
 
-int moth_state_new(moth_state **out, const moth_provider *pv, uint32_t nglobals,
-                   uint32_t npercpu, uint32_t ncpu, uint32_t flags, const moth_alloc *a);
+/* What a state is made with. Each is best written with designated
+   initializers, so that a field added later is 0, its default:
+
+       moth_state_config cfg = { .provider = &net, .globals = 64,
+                                 .percpu = 64, .lanes = ncpu };
+*/
+typedef struct moth_state_config {
+    const moth_provider *provider;  /* 0 for none: no host functions and no constants */
+    uint32_t globals;           /* 8-byte slots for globals, at most 65536 */
+    uint32_t percpu;            /* 8-byte slots for percpu values in each lane, at most 65536 */
+    uint32_t lanes;             /* the copies of each percpu value: at least 1 for any */
+    uint32_t flags;             /* MOTH_LANES_OWNED */
+} moth_state_config;
+
+/* 0, or -1 for a config it cannot make, a host function the provider
+   declares wrong among them, or no memory. */
+int moth_state_new(moth_state **out, const moth_state_config *cfg, const moth_alloc *a);
 
 /* After every chunk compiled against it is freed. */
 void moth_state_free(moth_state *s, const moth_alloc *a);
