@@ -12,27 +12,28 @@ static void *fz_alloc(void *ud, size_t n) { (void)ud; return malloc(n); }
 static void fz_free(void *ud, void *p) { (void)ud; free(p); }
 static const moth_alloc A = { fz_alloc, fz_free, 0 };
 
-/* A fuzzer that runs the functions the host takes defines FZ_KEEP and
-   fz_keep, which keeps the block of what each captured; dump.c, built against
-   a BASE that may have none, does not. */
+/* The handle of a function the host takes. A fuzzer that runs the functions
+   the host takes defines FZ_KEEP and fz_keep, which keeps each function, its
+   program and its block, in the order they were taken, and answers that
+   order from 1: a handle that is the same however many programs the chunk's
+   loops made. dump.c, built against a BASE that may have no block, runs
+   nothing, and answers the program's index from 1. */
 #ifdef FZ_KEEP
-static void fz_keep(moth_exec *x, uint64_t prog, uint64_t cap);
+static uint64_t fz_keep(moth_exec *x, uint64_t prog, uint64_t cap);
 #else
-#define fz_keep(x, prog, cap) ((void)0)
+#define fz_keep(x, prog, cap) ((void)(x), (void)(cap), (prog) + 1)
 #endif
 
 static uint64_t fz_later(moth_exec *x, uint64_t tag, uint64_t prog, uint64_t cap, uint64_t a4, uint64_t a5)
 {
     if (tag == 0xdead)
         return x->fault = MOTH_FAULT_HELPER, 0;
-    fz_keep(x, prog, cap);
-    return prog + 1;
+    return fz_keep(x, prog, cap);
 }
 
 static uint64_t fz_idle(moth_exec *x, uint64_t prog, uint64_t cap, uint64_t a3, uint64_t a4, uint64_t a5)
 {
-    fz_keep(x, prog, cap);
-    return prog + 1;
+    return fz_keep(x, prog, cap);
 }
 
 static uint64_t fz_add3(moth_exec *x, uint64_t a, uint64_t b, uint64_t c, uint64_t a4, uint64_t a5)
