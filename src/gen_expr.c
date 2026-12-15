@@ -261,7 +261,7 @@ __attribute__((noinline)) int gen_index_at(gen_comp *g, gen_code *c, const lang_
     if (gen_expr(g, c, n->b, &iv) != 0)
         return -1;
     if (!gen_is_int(iv.type))
-        return gen_fail_plain(g, n, "an index is an integer");
+        return gen_fail_plain(g, n->b, "an index is an integer");
     if (gen_konst(&iv)) {
         *reg = -1;
         if ((uint64_t)iv.k < l->count) {

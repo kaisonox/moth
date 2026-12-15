@@ -866,7 +866,7 @@ static void test_index(void)
     /* what is indexed, and with what */
     REFUSE("let x = 1\nreturn x[0]", 2, 9, "an array of a let is indexed");
     REFUSE("global g: u64\nreturn g[0]", 2, 9, "an array of a let is indexed");
-    REFUSE("let a: u64[4]\nreturn a[true]", 2, 9, "an index is an integer");
+    REFUSE("let a: u64[4]\nreturn a[true]", 2, 10, "an index is an integer");
     REFUSE("let a: u64[4]\nlet b: u64[4]\nreturn a[b]", 3, 10, "an array is indexed");
     REFUSE("let a: u64[4]\na[0] = true", 2, 6, "an array holds integers");
     /* 256 bytes of elements, whatever the width */
