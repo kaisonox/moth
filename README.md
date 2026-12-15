@@ -257,7 +257,7 @@ Both:
 | | |
 |---|---|
 | exercised | host: every class, every refusal, every fault; the language's forms and refusals, under ASan and UBSan. libFuzzer: any bytes as a program, any bytes as a chunk |
-| not built | a hash map, and not meant to be: its helpers are the table, so a provider's own costs the same call and leaves `DESIGN.md` §4 alone — `LANGUAGE.md` §12 says why. Also a keyed percpu value, reading a percpu value in a function, walking a table or an array with `for`, an array built from others, or narrower than `u64` in the state, a `log2`, a function as a value, an array captured, `drop`. A function a later chunk can call is not meant to be either: a function is code each program copies, so the state holding one as a name to call would hand out versions where a global hands out a value — `LANGUAGE.md` §4 says why |
+| not built | a hash map, and not meant to be: its helpers are the table, so a provider's own costs the same call and leaves `DESIGN.md` §4 alone — `LANGUAGE.md` §12 says why. Also a keyed percpu value, reading a percpu value in a function, walking a table or an array with `for`, an array built from others, or narrower than `u64` in the state, a `log2`, a function as a value, an array captured (`LANGUAGE.md` §14), `drop`. A function a later chunk can call is not meant to be either: a function is code each program copies, so the state holding one as a name to call would hand out versions where a global hands out a value — `LANGUAGE.md` §4 says why |
 
 ## Not solved
 
