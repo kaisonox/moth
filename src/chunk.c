@@ -373,6 +373,7 @@ static int chunk_build(moth_chunk *c, moth_state *s, gen_comp *g, const moth_all
     g->faults = 0;
 
     for (i = 0; i <= GEN_MAX_CAPS; i++) {
+        c->env[i].owner = c;
         c->env[i].helpers = s->helpers;
         c->env[i].nhelpers = s->nhelpers;
         c->env[i].maps = s->mapp;
@@ -495,12 +496,95 @@ int moth_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *sr
     return lang_compile(out, s, space, src, len, lim, GEN_UNROLL_NODES, a, e);
 }
 
-int moth_chunk_run(moth_chunk *c, moth_exec *x, void *user, uint64_t *answer)
+/* A run of program idx of `c`, given `in`, ended: how, into *r. */
+static int chunk_run(const moth_chunk *c, uint32_t idx, const void *cap, const moth_input *in,
+                     moth_result *r)
 {
-    __builtin_memset(x, 0, sizeof(*x));
-    x->prog = &c->progs[0];
-    x->user = user;
-    return moth_run(x, answer);
+    moth_exec x;
+    int rc;
+
+    __builtin_memset(&x, 0, sizeof(x));
+    __builtin_memset(r, 0, sizeof(*r));
+    x.prog = &c->progs[idx];
+    x.ctx = in->ctx;
+    x.cap = cap;
+    x.cpu = in->lane;
+    x.user = in->user;
+    rc = moth_run(&x, &r->answer);
+    r->steps = x.steps;
+    r->fault = x.fault;
+    r->fault_pc = x.fault_pc;
+    r->fault_addr = x.fault_addr;
+    r->lang = moth_lang_fault_of(&x);
+    if (r->lang != MOTH_LANG_NONE)
+        moth_chunk_where(c, &x, &r->line, &r->col);
+    return rc;
+}
+
+int moth_chunk_run(moth_chunk *c, void *user, moth_result *r)
+{
+    moth_input in = { 0, 0, user };
+
+    return chunk_run(c, 0, 0, &in, r);
+}
+
+/* A function a host function took, kept: its program, its block copied,
+   and its when, each test of a name it captured given its value. */
+struct moth_fn {
+    const moth_chunk *c;
+    uint32_t prog;
+    uint32_t nwhen;
+    moth_test *when;            /* after the block, in the same allocation */
+    uint8_t cap[];
+};
+
+int moth_fn_keep(moth_fn **out, const moth_exec *x, uint64_t prog, uint64_t cap, const moth_alloc *a)
+{
+    const moth_chunk *c = x->prog != 0 && x->prog->env != 0 ? x->prog->env->owner : 0;
+    const moth_test *t;
+    uint32_t size, n;
+    moth_fn *f;
+
+    *out = 0;
+    if (c == 0 || prog == 0 || prog >= c->nprogs)
+        return -1;
+    size = c->progs[prog].env->cap_size;
+    if ((size != 0) != (cap != 0))
+        return -1;
+    t = moth_chunk_when(c, (uint32_t)prog, &n);
+    if ((f = a->alloc(a->ud, sizeof(*f) + size + n * sizeof(*t))) == 0)
+        return -1;
+    f->c = c;
+    f->prog = (uint32_t)prog;
+    f->nwhen = n;
+    f->when = (moth_test *)(f->cap + size);    /* the block is a multiple of 8 bytes */
+    if (size != 0)
+        __builtin_memcpy(f->cap, (const void *)(uintptr_t)cap, size);
+    moth_when_bind(t, n, size != 0 ? f->cap : 0, f->when);
+    *out = f;
+    return 0;
+}
+
+int moth_fn_run(const moth_fn *f, const moth_input *in, moth_result *r)
+{
+    return chunk_run(f->c, f->prog, f->c->progs[f->prog].env->cap_size != 0 ? f->cap : 0, in, r);
+}
+
+moth_type moth_fn_result(const moth_fn *f)
+{
+    return (moth_type)f->c->result[f->prog];
+}
+
+const moth_test *moth_fn_when(const moth_fn *f, uint32_t *n)
+{
+    *n = f->nwhen;
+    return f->nwhen != 0 ? f->when : 0;
+}
+
+void moth_fn_free(moth_fn *f, const moth_alloc *a)
+{
+    if (f != 0)
+        a->free(a->ud, f);
 }
 
 moth_type moth_chunk_result(const moth_chunk *c, uint32_t idx)

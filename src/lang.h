@@ -137,6 +137,32 @@ int lang_same(const char *a, const char *b, uint32_t n);    /* memcmp(a, b, n) =
 int lang_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *src, size_t len,
                  const moth_lang_limits *lim, uint32_t unroll, const moth_alloc *a, moth_lang_error *e);
 
+/* ---- a chunk, under the API ---------------------------------------------- */
+
+/* What moth_fn is made of, which tests and fuzzers reach to look at what the
+   compiler made. The programs: 0 is the top level, and each function a host
+   function took follows; a host runs one through moth_fn. */
+const moth_prog *moth_chunk_prog(const moth_chunk *c, uint32_t idx);
+uint32_t moth_chunk_nprogs(const moth_chunk *c);
+uint32_t moth_chunk_cap_size(const moth_chunk *c, uint32_t idx);  /* the bytes of its block: 0 for none */
+moth_type moth_chunk_result(const moth_chunk *c, uint32_t idx);    /* VOID when it answers nothing */
+
+/* The tests of program idx's `when`, *n of them, as the chunk holds them: a
+   test of MOTH_CAP holds in k where its value lies in the block. 0, and *n
+   0, for a program without one. */
+const moth_test *moth_chunk_when(const moth_chunk *c, uint32_t idx, uint32_t *n);
+
+/* The n tests `t` into `out`, each of MOTH_CAP given its value from `cap`,
+   a block of the function's, and so a test as any other. With `cap` 0,
+   they are copied as they are. `out` may be `t`. */
+void moth_when_bind(const moth_test *t, uint32_t n, const void *cap, moth_test *out);
+
+/* The fault the language names that ended the run `x`, and where in the
+   chunk's text it is: 1 and its line and column, or 0 for a run that ended
+   otherwise, or of another chunk's program. */
+moth_lang_fault moth_lang_fault_of(const moth_exec *x);
+int moth_chunk_where(const moth_chunk *c, const moth_exec *x, uint32_t *line, uint32_t *col);
+
 /* ---- the language's own helpers ------------------------------------------- */
 
 #define LANG_H_FAULT    (MOTH_LANG_HELPERS + 1)     /* r1: a moth_lang_fault */

@@ -68,6 +68,7 @@ __declspec(dllexport) int moth_embed_selftest(void)
     moth_exec x;
     moth_error e;
     uint64_t r = 0;
+    moth_result res;
     static const char text[] = "let s = 0\nfor i in 0..10 max 10 { s += i }\nreturn s - 3\n";
     moth_provider provider;
     moth_state *s;
@@ -104,9 +105,7 @@ __declspec(dllexport) int moth_embed_selftest(void)
         return 5;
     if (moth_compile(&c, s, 0, text, sizeof(text) - 1, 0, &alloc, &le) != 0)
         return 6;
-    memset(&x, 0, sizeof(x));
-    r = 0;
-    if (moth_chunk_run(c, &x, 0, &r) != 0 || r != 42)
+    if (moth_chunk_run(c, 0, &res) != 0 || res.answer != 42)
         return 7;
     moth_chunk_free(c, &alloc);
     moth_state_free(s, &alloc);

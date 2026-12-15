@@ -138,19 +138,17 @@ static const moth_field event_fields[] = {
 };
 static const moth_ctx_type event_type = { event_fields, 3, (uint32_t)sizeof(struct event) };
 
-/* host.on(fn(e) { ... }): keeps the function to run on each event, and no
-   block: a function that captured is refused. */
-static uint64_t kept;
+/* host.on(fn(e) { ... }): keeps the function to run on each event. */
+static moth_fn *kept;
 
 static uint64_t h_on(moth_exec *x, uint64_t prog, uint64_t cap, uint64_t a3,
                      uint64_t a4, uint64_t a5)
 {
     (void)a3; (void)a4; (void)a5;
-    if (cap != 0) {
+    if (kept != 0 || moth_fn_keep(&kept, x, prog, cap, &alloc) != 0) {
         x->fault = MOTH_FAULT_HELPER;
         return 0;
     }
-    kept = prog;
     return 1;
 }
 
@@ -194,10 +192,9 @@ static void test_lang(void)
     moth_state *s;
     moth_chunk *c;
     moth_lang_error e;
-    moth_exec x;
+    moth_result r;
+    moth_input in;
     struct event ev;
-    uint64_t r = 0;
-    uint32_t line = 0, col = 0;
     int rc;
 
     if (moth_state_new(&s, &provider, 8, 8, 2, 0, &alloc) != 0) {
@@ -211,27 +208,27 @@ static void test_lang(void)
         moth_state_free(s, &alloc);
         return;
     }
-    memset(&x, 0, sizeof(x));
-    check(moth_chunk_run(c, &x, 0, &r) == 0 && r == 45, "lang: its top level answers 45");
-    check(kept == 1 && moth_chunk_nprogs(c) == 2, "lang: host.on took its function");
+    check(moth_chunk_run(c, 0, &r) == 0 && r.answer == 45, "lang: its top level answers 45");
+    check(kept != 0, "lang: host.on took its function");
+    if (kept == 0) {
+        moth_chunk_free(c, &alloc);
+        moth_state_free(s, &alloc);
+        return;
+    }
 
     /* The function, run as a hook runs it: on an event, on a lane. */
     ev.api = 7;
     ev.length = 100;
     ev.buffer = 0;
-    memset(&x, 0, sizeof(x));
-    x.prog = moth_chunk_prog(c, 1);
-    x.ctx = &ev;
-    x.cpu = 0;
-    check(moth_run(&x, &r) == 0, "lang: runs its function on an event");
+    in.ctx = &ev;
+    in.lane = 0;
+    in.user = 0;
+    check(moth_fn_run(kept, &in, &r) == 0, "lang: runs its function on an event");
     ev.api = 6;
     ev.length = 10;
-    memset(&x, 0, sizeof(x));
-    x.prog = moth_chunk_prog(c, 1);
-    x.ctx = &ev;
-    x.cpu = 1;
-    check(moth_run(&x, &r) == 0 && x.steps <= x.prog->cost,
-          "lang: and again on another lane, within its cost");
+    in.lane = 1;
+    check(moth_fn_run(kept, &in, &r) == 0 && r.steps != 0,
+          "lang: and again on another lane");
     check(state_value(s, "calls", 0) == 2, "lang: a global counts both runs");
     check(state_value(s, "big", 0) == 2, "lang: a global adds what one run computed");
     check(state_value(s, "bytes", 3) == 100 && state_value(s, "bytes", 2) == 10,
@@ -240,13 +237,12 @@ static void test_lang(void)
     /* A fault the language names, and where in the text it was. */
     ev.api = 2;
     ev.length = 100;
-    memset(&x, 0, sizeof(x));
-    x.prog = moth_chunk_prog(c, 1);
-    x.ctx = &ev;
-    check(moth_run(&x, &r) != 0 && moth_lang_fault_of(&x) == MOTH_LANG_DIV0,
+    in.lane = 0;
+    check(moth_fn_run(kept, &in, &r) != 0 && r.lang == MOTH_LANG_DIV0,
           "lang: a division by 0 ends the run");
-    check(moth_chunk_where(c, &x, &line, &col) == 1 && line == 7,
-          "lang: at the line of the division");
+    check(r.line == 7, "lang: at the line of the division");
+    moth_fn_free(kept, &alloc);
+    kept = 0;
     moth_chunk_free(c, &alloc);
 
     /* A chunk refused, at the place of what is wrong. */

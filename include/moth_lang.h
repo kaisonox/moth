@@ -54,12 +54,11 @@ typedef struct moth_ctx_type {
 #define MOTH_AT_FN      2       /* may be called inside a function the host runs */
 
 /* A host function. It is a helper, and each parameter a register; a FN
-   parameter takes two: the index of the program its literal compiled to, for
-   moth_chunk_prog, and the address of the block of what it captured, of
-   moth_chunk_cap_size bytes, or 0 for none. The block lies on the stack of
-   the call, so a host that keeps the function copies it there, and runs the
-   program with its copy in x->cap. That program's one parameter is a `ctx`,
-   or it has none when `ctx` is 0.
+   parameter takes two, `prog` and `cap`, which the helper hands as they are
+   to moth_fn_keep to keep the function, its literal compiled: the block of
+   what it captured lies on the stack of the call, and moth_fn_keep copies
+   it. That function's one parameter is a `ctx`, or it has none when `ctx`
+   is 0.
 
    One that `fails` takes at most 4 parameters, and the register after the
    last of them, left-out ones included, holds the address of 8 bytes that
@@ -186,18 +185,31 @@ typedef struct moth_chunk moth_chunk;
 int moth_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *src, size_t len,
                  const moth_lang_limits *lim, const moth_alloc *a, moth_lang_error *e);
 
-/* Runs the top level, once: `x` is filled and its `user` is the embedder's,
-   which a provider helper reads. 0 and the answer, or -fault. */
-int moth_chunk_run(moth_chunk *c, moth_exec *x, void *user, uint64_t *answer);
+/* What ended a run that the language ends: 0 when it was not the language. */
+typedef enum moth_lang_fault {
+    MOTH_LANG_NONE = 0,
+    MOTH_LANG_DIV0,             /* `x / 0`, `x % 0` */
+    MOTH_LANG_RANGE,            /* `a[i]` with i past the array's last element */
+} moth_lang_fault;
 
-/* The programs: 0 is the top level, and each function a host function took
-   follows. A host runs one with moth_run, its context in x->ctx and its
-   lane in x->cpu, which is one run's at a time only in a state made with
-   MOTH_LANES_OWNED. */
-const moth_prog *moth_chunk_prog(const moth_chunk *c, uint32_t idx);
-uint32_t moth_chunk_nprogs(const moth_chunk *c);
-uint32_t moth_chunk_cap_size(const moth_chunk *c, uint32_t idx);  /* the bytes of its block: 0 for none */
-moth_type moth_chunk_result(const moth_chunk *c, uint32_t idx);    /* VOID when it answers nothing */
+/* How a run ended: what it answered, or the fault that ended it and, for one
+   the language names, where in the chunk's text, as a refusal there would
+   give it; inside a function with a name, in its body, wherever it was
+   called. */
+typedef struct moth_result {
+    uint64_t answer;            /* r0, where the run reached its end */
+    uint64_t steps;             /* what it took, counted as its cost is: no more than it */
+    moth_fault fault;           /* MOTH_FAULT_NONE where it reached its end */
+    moth_lang_fault lang;       /* the language's fault, or MOTH_LANG_NONE */
+    uint32_t line, col;         /* where the language's fault is; 0 for any other end */
+    uint32_t fault_pc;          /* the VM's, for a fault: the instruction, and the address */
+    uint64_t fault_addr;
+} moth_result;
+
+/* Runs the top level, once, with `user` the embedder's, which a provider
+   helper reads in x->user. 0, or -fault; how it ended into *r. */
+int moth_chunk_run(moth_chunk *c, void *user, moth_result *r);
+
 uint32_t moth_chunk_insns(const moth_chunk *c);         /* over every program */
 
 /* A literal's `when`, as tests on its context: clauses joined by &&, each
@@ -207,11 +219,11 @@ uint32_t moth_chunk_insns(const moth_chunk *c);         /* over every program */
    the field as the body would, keeps the low bits of its conversion and
    extends them as it says, ands `mask`, and compares with `k`. A test that
    compares with a name the literal captured holds MOTH_CAP and, in `k`, where
-   the value lies in its block, until moth_when_bind gives it the value; until
-   then it passes every context. A run whose
-   context fails them answers 0 and changes nothing, so a host may skip it
-   without starting it and take it as one that answered 0; or test only a
-   clause it can index; or none. It may not skip a run whose context passes,
+   the value lies in its block, as the chunk holds it; moth_fn_when gives each
+   the value the kept function's block holds, and none holds MOTH_CAP. One of
+   MOTH_CAP passes every context. A run whose context fails them answers 0
+   and changes nothing, so a host may skip it without starting it and take it
+   as one that answered 0; or test only a clause it can index; or none. It may not skip a run whose context passes,
    nor change the context between testing it and running. */
 #define MOTH_EQ         0
 #define MOTH_NE         1
@@ -232,30 +244,55 @@ typedef struct moth_test {
     uint64_t k;                 /* what it is compared with */
 } moth_test;
 
-/* The tests of program idx's `when`, *n of them: 0, and *n 0, for a program without one. */
-const moth_test *moth_chunk_when(const moth_chunk *c, uint32_t idx, uint32_t *n);
-
 /* 1 when the context passes the tests: every clause, and in a clause one
    test. A test of MOTH_CAP passes every context. */
 int moth_when_pass(const moth_test *t, uint32_t n, const void *ctx);
 
-/* The n tests `t` into `out`, each of MOTH_CAP given its value from `cap`,
-   the block the host keeps for the function, and so a test as any other.
-   With `cap` 0, they are copied as they are. `out` may be `t`. */
-void moth_when_bind(const moth_test *t, uint32_t n, const void *cap, moth_test *out);
+/* A function a host function took, kept: its program, a copy of the block
+   of what it captured, and its `when` as tests on its context, each that
+   compares with a name it captured given that name's value. It reads the
+   chunk it came from, which outlives it. */
+typedef struct moth_fn moth_fn;
+
+/* Inside the helper of a host function, run as `x`, that was handed a
+   function as `prog` and `cap`, the two registers of a FN parameter: keeps
+   it in *out. 0, or -1 for no memory, or a `prog` and `cap` that are not a
+   function this run's chunk made. */
+int moth_fn_keep(moth_fn **out, const moth_exec *x, uint64_t prog, uint64_t cap, const moth_alloc *a);
+
+/* What a run is given: the context, of the type the host function declared,
+   or 0 for a function that takes none; its lane, which is one run's at a
+   time only in a state made with MOTH_LANES_OWNED; and the embedder's
+   `user`, which a provider helper reads in x->user. */
+typedef struct moth_input {
+    const void *ctx;
+    uint32_t lane;
+    void *user;
+} moth_input;
+
+/* Runs the function once. 0, or -fault; how it ended into *r. A run whose
+   context fails the function's `when` answers 0 and changes nothing. */
+int moth_fn_run(const moth_fn *f, const moth_input *in, moth_result *r);
+
+moth_type moth_fn_result(const moth_fn *f);             /* VOID when it answers nothing */
+
+/* Its `when`, *n tests, or 0 and *n 0 for a function with none: see above. */
+const moth_test *moth_fn_when(const moth_fn *f, uint32_t *n);
+
+void moth_fn_free(moth_fn *f, const moth_alloc *a);
 
 /* The functions on one event, each with its `when`, indexed: an event finds
    the ones its context passes without testing every one. One field, read
    through a conversion and a mask, is the key: the one the most entries
    have a clause of `==` on, a set of values each. An entry is found by its
    values, and one with no such clause is tested on every event, as is one
-   whose clause holds a test of MOTH_CAP the host did not bind. Built once
-   and never changed, so a host that swaps in a new one for an event with
-   one atomic store of a pointer, and frees the old once no event is inside
-   it, takes no lock: building and freeing are the host's to serialize, and
+   whose clause holds a test of MOTH_CAP, which moth_fn_when gives none of.
+   Built once and never changed, so a host that swaps in a new one for an
+   event with one atomic store of a pointer, and frees the old once no event
+   is inside it, takes no lock: building and freeing are the host's to serialize, and
    any number of events may match against one at once. */
 typedef struct moth_hook_entry {
-    const moth_test *t;         /* its tests, as moth_chunk_when gives them; copied */
+    const moth_test *t;         /* its tests, as moth_fn_when gives them; copied */
     uint32_t nt;                /* 0: every context passes */
     void *user;                 /* the host's: what to run, and what goes with it */
 } moth_hook_entry;
@@ -271,26 +308,11 @@ uint32_t moth_hook_match(const moth_hook *h, const void *ctx, void **out, uint32
 
 void moth_hook_free(moth_hook *h, const moth_alloc *a);
 
-/* Once no run is inside any of its programs: what those runs stored is the
+/* Once no run is inside any of its programs, and every function kept from
+   it is freed: what those runs stored is the
    host's to make seen by this thread first, as freeing code a CPU may be
    running already asks. It lets go of the state's slots its programs name,
    which a later compile may give another name. */
 void moth_chunk_free(moth_chunk *c, const moth_alloc *a);
-
-/* What ended a run that the language ends: 0 when it was not the language. */
-typedef enum moth_lang_fault {
-    MOTH_LANG_NONE = 0,
-    MOTH_LANG_DIV0,             /* `x / 0`, `x % 0` */
-    MOTH_LANG_RANGE,            /* `a[i]` with i past the array's last element */
-} moth_lang_fault;
-
-moth_lang_fault moth_lang_fault_of(const moth_exec *x);
-
-/* Where in the chunk's text the run `x` of one of its programs met the fault
-   the language names that ended it: 1, and the line and column of the
-   operation, as a refusal there would give them; inside a function with a
-   name, in its body, wherever it was called. 0 for a run that ended
-   otherwise, or of another chunk's program. */
-int moth_chunk_where(const moth_chunk *c, const moth_exec *x, uint32_t *line, uint32_t *col);
 
 #endif

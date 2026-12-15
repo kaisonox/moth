@@ -153,34 +153,34 @@ static uint64_t quota(moth_exec *x, uint64_t port, uint64_t err,
 A context field is an integer of 1, 2, 4 or 8 bytes, signed or not, little-
 or big-endian, at its offset in the host's own struct, so the host copies
 nothing to run a callback. A host function that takes a function, as
-`net.on_packet` does, is handed the index of the program it compiled to,
-and the block of the values it captured from the code around it, which it
-copies; it runs that program when it chooses, with its copy in `x.cap`:
+`net.on_packet` does, keeps it with `moth_fn_keep`, which copies the values
+it captured from the code around it; the host runs it when it chooses:
 
 ```c
+static uint64_t on_packet(moth_exec *x, uint64_t prog, uint64_t cap,
+                          uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    if (moth_fn_keep(&hook, x, prog, cap, &alloc) != 0)
+        x->fault = MOTH_FAULT_HELPER;                   /* no memory */
+    return 0;
+}
+
 moth_state *s;
 moth_chunk *c;
 moth_lang_error err;
-moth_exec x;
-uint64_t r;
-uint32_t line, col;
+moth_result r;
 
 moth_state_new(&s, &net, 64, 64, ncpu, 0, &alloc);      /* globals, percpu values, lanes, flags */
 if (moth_compile(&c, s, 0, src, len, 0, &alloc, &err) != 0)
     printf("%u:%u: %s\n", err.line, err.col, err.what);  /* and nothing has run */
-moth_chunk_run(c, &x, host, &r);                        /* the top level, once */
+moth_chunk_run(c, host, &r);                            /* the top level, once */
 
-/* on each packet, on lane `cpu`: idx is what net.on_packet was handed,
-   and cap its copy of the block, moth_chunk_cap_size(c, idx) bytes */
-memset(&x, 0, sizeof(x));
-x.prog = moth_chunk_prog(c, idx);
-x.ctx = pkt;
-x.cap = cap;
-x.cpu = cpu;
-if (moth_run(&x, &r) == 0 && r == 1)                    /* the host's meaning: 1 is drop */
+/* on each packet, on lane `cpu` */
+moth_input in = { pkt, cpu, 0 };
+if (moth_fn_run(hook, &in, &r) == 0 && r.answer == 1)   /* the host's meaning: 1 is drop */
     drop(pkt);
-else if (moth_chunk_where(c, &x, &line, &col))          /* a / 0, or a[i] past its end */
-    count_fault(idx, line, col);
+else if (r.lang != MOTH_LANG_NONE)                      /* a / 0, or a[i] past its end */
+    count_fault(r.line, r.col);
 ```
 
 A callback may say which runs it is for, as a test of its context that
@@ -196,9 +196,9 @@ callbacks of one event by a clause of `==`, such as a port or a process,
 with `moth_hook`; the callback means the same either way. A test compares a field, through a
 conversion or a mask, with a constant: no call and no global, which is what
 lets a host make it in a few instructions of C. Or with a `let` the callback
-captured, a value the chunk learns as it runs, `when p.tgid == pid`: the host
-gives the test the value its function took with `moth_when_bind`, and tests
-and indexes it from then on as one of a constant. Tests nest with `&&`, `||`
+captured, a value the chunk learns as it runs, `when p.tgid == pid`:
+`moth_fn_when` gives the tests of a kept function with the value it took,
+which the host tests and indexes as one of a constant. Tests nest with `&&`, `||`
 and `!` as in an `if`; the compiler hands the host the clauses they make,
 all of them when they fit in 16 tests, and otherwise the fewest-test ones,
 which the program then completes.
@@ -249,7 +249,7 @@ The language:
 | storage | `let`; `global` with `=` and `+=` `-=` `\|=` `&=` `^=` (a function may not both read one and set it with `=`); `swap(g, v)` and `cas(g, old, new)`; `percpu` with `+=` `-=` in a function, by an atomic, plainly in a state made with `MOTH_LANES_OWNED`, and read summed at top level; `global a: u64[N]` and `percpu h: u64[N]`, N slots read and written an element at a time as one name would be; a state cut into spaces, where a later chunk in one sees its names and a name declared again keeps its value, and a slot nothing holds any more, its names forgotten and its chunks freed, goes to a new name |
 | control | `if`/`else`, arithmetic, comparison, `&&` `\|\|`, `e in [a, b, c]`; `for i in a..b max N`, `for x in a` over an array or a list, `[1, x, 3]`, and `while e max N`, unrolled when small and repeated by the VM when not, with `break`, `continue` and an `else` the bound falls into; `return`; a chunk that is one expression |
 | functions | `fn` with a name at top level, its parameters and result typed, called at top level or inside a function the host runs, inlined when it is small and has no loop, otherwise compiled once for each program and called |
-| the host's | a call to a host function; `else` on one that can fail (a value, `return`, or a block that leaves, with `err`); a `u8[N]` filled with `let b: u8[N] = "…"` or `b = "…"`, passed to one, and tested with `b == "…"` and `starts(b, "…")`; a function literal passed to one, `fn(e) { … }`, which reads a `let` of the code around it as the host function took it, a constant in a copy of an unrolled loop that knows it and otherwise a value of a block of up to 8 the host copies and gives each run, and the fields of its parameter, of any width and sign, big-endian or not, one of `u8` that takes an index also compared whole with a string by `==` and `starts`; its `when`, tests of those fields against constants or captured names, which `moth_when_bind` gives the values the host function took, nested with `&&` `||` `!`, that the host reads as clauses with `moth_chunk_when` and may make before the run with `moth_when_pass`, or index across every function on one event with `moth_hook`, which finds the ones a context passes in about 20 ns for 100 of them and 50 for 1000; after a run a fault the language names ended, the line and column of what made it, with `moth_chunk_where` |
+| the host's | a call to a host function; `else` on one that can fail (a value, `return`, or a block that leaves, with `err`); a `u8[N]` filled with `let b: u8[N] = "…"` or `b = "…"`, passed to one, and tested with `b == "…"` and `starts(b, "…")`; a function literal passed to one, `fn(e) { … }`, which reads a `let` of the code around it as the host function took it, a constant in a copy of an unrolled loop that knows it and otherwise a value of a block of up to 8 the host copies and gives each run, and the fields of its parameter, of any width and sign, big-endian or not, one of `u8` that takes an index also compared whole with a string by `==` and `starts`; its `when`, tests of those fields against constants or captured names, nested with `&&` `||` `!`, that the host reads as clauses with `moth_fn_when`, each captured name given the value its function took, and may make before the run with `moth_when_pass`, or index across every function on one event with `moth_hook`, which finds the ones a context passes in about 20 ns for 100 of them and 50 for 1000; a function kept with `moth_fn_keep` and run with `moth_fn_run`, whose `moth_result` holds its answer, steps, fault, and for a fault the language names the line and column of what made it |
 | refuses | the rest of the language, at its line and column |
 
 Both:

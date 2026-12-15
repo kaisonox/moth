@@ -51,7 +51,7 @@ static const moth_helper helpers[] = {
 
 static moth_map arr, pcpu;
 static moth_map *maps[] = { &arr, &pcpu };
-static const moth_env env = { helpers, 2, maps, 2, 16, 0, 0, 16 };
+static const moth_env env = { helpers, 2, maps, 2, 16, 0, 0, 16, 0 };
 static uint8_t ctx[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
 static uint8_t cap[16] = { 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28,
                            0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x30 };

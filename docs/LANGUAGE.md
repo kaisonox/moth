@@ -388,8 +388,8 @@ Signedness follows C: a comparison or a shift is unsigned when either side is.
 
 A fault ends one run. What it stored before stays stored. What the host
 does next — run the function again, count, stop running it — is the host's.
-It reads which fault it was with `moth_lang_fault_of`, and where with
-`moth_chunk_where`: the line and column of the operation, as a refusal there
+It reads which fault it was, and where, in the run's `moth_result`: `lang`,
+and `line` and `col` of the operation, as a refusal there
 would give them, the same however its loop compiles. One in a function with
 a name is placed in the function's body, wherever it was called from. The
 run pays nothing for this: the places are kept with the chunk, and read
@@ -479,17 +479,30 @@ A host function that takes a function gets two registers for it: the index
 of the program it compiled to, and the address of the block of what it
 captured (§4), or 0 for a function that captured nothing a constant could
 not stand for. The block lies on the stack of the code that made the call,
-so it lives as long as the call: a host that keeps the function copies the
-block then. One called inside a function the host runs copies it there,
-with nothing allocated. The host fetches the program from the chunk and runs
-it when it chooses, with its context in `x->ctx`, which the program finds in
-`r1`, and its copy of the block in `x->cap`, which it finds in `r2`. A
-program with a block, run without one, ends before its first instruction.
-What it answers is in `r0`.
+so it lives as long as the call: a host that keeps the function keeps it
+then, with `moth_fn_keep`, which copies the block. The host runs it when it
+chooses, with `moth_fn_run`: its context, which the program finds in `r1`,
+the copy of the block, in `r2`, and what it answers, from `r0`.
 
 ```c
-/* The bytes of the block of what program idx captured: 0 for none. */
-uint32_t moth_chunk_cap_size(const moth_chunk *c, uint32_t idx);
+typedef struct moth_fn moth_fn;
+
+/* Keeps the function a host function was handed, in the run `x` of its
+   chunk: `prog` and `cap` as it was handed them. -1 for a program that is
+   not a function of that chunk, a block missing or there for none, or no
+   memory. It lives until moth_fn_free, which comes before moth_chunk_free. */
+int moth_fn_keep(moth_fn **out, const moth_exec *x, uint64_t prog, uint64_t cap, const moth_alloc *a);
+
+typedef struct moth_input {
+    const void *ctx;            /* its context: r1 */
+    uint32_t lane;              /* which lane's percpu values it adds to */
+    void *user;                 /* what the host's functions find in x->user */
+} moth_input;
+
+/* Runs it: 0, or -fault; how it ended in *r. */
+int moth_fn_run(const moth_fn *f, const moth_input *in, moth_result *r);
+moth_type moth_fn_result(const moth_fn *f);             /* VOID when it answers nothing */
+void moth_fn_free(moth_fn *f, const moth_alloc *a);
 ```
 
 A literal's `when` (§4) reaches the host as tests on the context, in the
@@ -515,25 +528,19 @@ typedef struct moth_test {
     uint64_t k;             /* what it is compared with */
 } moth_test;
 
-/* The tests of program idx's `when`, *n of them: 0, and *n 0, for one without. */
-const moth_test *moth_chunk_when(const moth_chunk *c, uint32_t idx, uint32_t *n);
+/* The tests of its `when`, *n of them: 0, and *n 0, for one without. */
+const moth_test *moth_fn_when(const moth_fn *f, uint32_t *n);
 
 /* 1 when the context passes them: every clause, and in a clause one test. */
 int moth_when_pass(const moth_test *t, uint32_t n, const void *ctx);
-
-/* The tests, each one of MOTH_CAP given its value from `cap`, the block the
-   host keeps for the function, into `out`, n of them: with `cap` 0, as they
-   are. `out` may be `t`. */
-void moth_when_bind(const moth_test *t, uint32_t n, const void *cap, moth_test *out);
 ```
 
 A test reads the field as the body would (its width, sign and order), keeps
 the conversion's low bits and extends them as it says, ands the mask, and
-compares with `k`. A test that compares with a captured name holds
-`MOTH_CAP` until `moth_when_bind` gives it the value the host function took.
-Until then it passes every context, in `moth_when_pass` and in `moth_hook`:
-a host that does not bind a `when` skips fewer runs, and none the program
-would not.
+compares with `k`. A test that compares with a captured name is given the
+value the function took when `moth_fn_keep` keeps it, and is then one of a
+constant. A test that holds `MOTH_CAP`, which none `moth_fn_when` gives does,
+passes every context, in `moth_when_pass` and in `moth_hook`.
 
 | The host | |
 |---|---|
@@ -644,7 +651,7 @@ advance that this table should exist.
 
 | # | Invariant | Would be shown by |
 |---|---|---|
-| L1 | A chunk that compiles runs every program to its end or to a fault the language names, which `moth_chunk_where` places in its text | fuzzing the compiler's output through the VM |
+| L1 | A chunk that compiles runs every program to its end or to a fault the language names, which its `moth_result` places in its text | fuzzing the compiler's output through the VM |
 | L2 | A compile error runs nothing and changes no state | a chunk refused on its last line: no name of it in the state |
 | L3 | A function that writes no global writes no line another CPU writes | the compiler's report against the program's stores |
 | L4 | A fallible call without `else` does not compile | each host function that may fail, called bare |

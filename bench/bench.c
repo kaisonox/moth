@@ -17,6 +17,7 @@
 #include <time.h>
 
 #include "moth_lang.h"
+#include "../src/lang.h"        /* moth_chunk_prog: the program measured */
 #include "../test/asm.h"
 
 #define ROUNDS  7
@@ -101,7 +102,7 @@ static moth_map maps[4];
 static moth_map *mapp[4] = { &maps[0], &maps[1], &maps[2], &maps[3] };
 static uint64_t vm_ctx[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
 
-static const moth_env vm_env = { vm_helpers, 1, mapp, 4, sizeof(vm_ctx), 0, 0, 0 };
+static const moth_env vm_env = { vm_helpers, 1, mapp, 4, sizeof(vm_ctx), 0, 0, 0, 0 };
 
 static void vm_case(const char *name, const char *what, const moth_insn *code, uint32_t n)
 {
@@ -331,8 +332,7 @@ static void lang_case(const char *name, const char *what, const char *src, uint3
     moth_state *s;
     moth_chunk *c;
     moth_lang_error e;
-    moth_exec x;
-    uint64_t r;
+    moth_result r;
 
     if (moth_state_new(&s, &net, 16, 16, 4, flags, &A) != 0)
         exit(1);
@@ -340,7 +340,7 @@ static void lang_case(const char *name, const char *what, const char *src, uint3
         printf("%s: %u:%u: %s\n", name, e.line, e.col, e.what);
         exit(1);
     }
-    if (moth_chunk_run(c, &x, 0, &r) != 0)
+    if (moth_chunk_run(c, 0, &r) != 0)
         exit(1);
     report(name, what, moth_chunk_prog(c, kept), time_runs(moth_chunk_prog(c, kept), ctx, 4));
     moth_chunk_free(c, &A);
@@ -404,17 +404,16 @@ static void threads_case(const char *name, const char *what, const char *src, ui
     moth_state *s;
     moth_chunk *c;
     moth_lang_error e;
-    moth_exec x;
+    moth_result r;
     moth_name nm;
     pthread_t th[THREADS];
     pthread_barrier_t start;
     t_job jb[THREADS];
-    uint64_t r;
     double best = 0;
     int round, i;
 
     if (moth_state_new(&s, &net, 4, 4, THREADS, flags, &A) != 0 ||
-        moth_compile(&c, s, 0, src, strlen(src), 0, &A, &e) != 0 || moth_chunk_run(c, &x, 0, &r) != 0)
+        moth_compile(&c, s, 0, src, strlen(src), 0, &A, &e) != 0 || moth_chunk_run(c, 0, &r) != 0)
         exit(1);
     for (round = 0; round < ROUNDS; round++) {
         double worst = 0;

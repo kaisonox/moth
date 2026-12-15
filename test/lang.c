@@ -7,6 +7,7 @@
 
 #include "moth_lang.h"
 #include "../src/isa.h"
+#include "../src/lang.h"
 
 static int checks, fails;
 
@@ -46,28 +47,30 @@ typedef struct trec {
 
 typedef struct tuser {
     uint64_t kept[8][2];    /* tag, program */
-    uint8_t cap[8][64];     /* and its block, kept */
+    moth_fn *fn[8];         /* and the function, kept */
     uint32_t nkept;
-    const moth_chunk *c;    /* whose functions they are: what a block's size is read from */
     uint64_t put[8];
     uint32_t nput;
 } tuser;
 
-/* host.later(tag, fn(e) { … }): keeps the program to run with a record, and
-   a copy of its block, which lives only as long as the call. */
+/* Every function the host keeps, with the chunk it came from, which frees
+   it as the chunk is released. */
+static struct { const void *c; moth_fn *fn; } every[256];
+static uint32_t nevery;
+
+/* host.later(tag, fn(e) { … }): keeps the function to run with a record. */
 static uint64_t t_later(moth_exec *x, uint64_t tag, uint64_t prog, uint64_t cap, uint64_t a4, uint64_t a5)
 {
     tuser *u = x->user;
 
-    if (u->nkept == 8 || (cap != 0 && u->c == 0)) {
+    if (u->nkept == 8 || nevery == 256 || moth_fn_keep(&u->fn[u->nkept], x, prog, cap, &A) != 0) {
         x->fault = MOTH_FAULT_HELPER;
         return 0;
     }
+    every[nevery].c = x->prog->env->owner;
+    every[nevery++].fn = u->fn[u->nkept];
     u->kept[u->nkept][0] = tag;
     u->kept[u->nkept][1] = prog;
-    memset(u->cap[u->nkept], 0, sizeof(u->cap[0]));
-    if (cap != 0)
-        memcpy(u->cap[u->nkept], (const void *)(uintptr_t)cap, moth_chunk_cap_size(u->c, (uint32_t)prog));
     return ++u->nkept;
 }
 
@@ -221,8 +224,17 @@ static moth_chunk *compile(const char *src, moth_lang_error *e)
 
 static void release(moth_chunk *c)
 {
+    uint32_t i, n = 0;
+
     if (c == 0)
         return;
+    for (i = 0; i < nevery; i++) {
+        if (every[i].c == c)
+            moth_fn_free(every[i].fn, &A);
+        else
+            every[n++] = every[i];
+    }
+    nevery = n;
     moth_chunk_free(c, &A);
     if (--live == 0) {
         moth_state_free(S, &A);
@@ -230,13 +242,25 @@ static void release(moth_chunk *c)
     }
 }
 
+/* How the last top level top_run ran ended. */
+static moth_result last;
+
+/* Runs the top level with `user`: 0 and its answer, or -fault; how it
+   ended into `last`. */
+static int top_run(moth_chunk *c, void *user, uint64_t *answer)
+{
+    int rc = moth_chunk_run(c, user, &last);
+
+    *answer = last.answer;
+    return rc;
+}
+
 /* Compiles and runs the top level; the answer, or fails the check. */
 static uint64_t eval_at(const char *src, int line, int *rc)
 {
     moth_lang_error e;
     moth_chunk *c = compile(src, &e);
-    moth_exec x;
-    uint64_t r = 0xdeadbeef;
+    moth_result r;
     tuser u = { 0 };
 
     checks++;
@@ -244,12 +268,12 @@ static uint64_t eval_at(const char *src, int line, int *rc)
         fails++;
         printf("%s:%d: compile: %u:%u %s %.*s\n", __FILE__, line, e.line, e.col, e.what,
                (int)e.namelen, e.name ? e.name : "");
-        return r;
+        return 0xdeadbeef;
     }
-    *rc = moth_chunk_run(c, &x, &u, &r);
-    CHECK(x.steps <= moth_chunk_prog(c, 0)->cost);
+    *rc = moth_chunk_run(c, &u, &r);
+    CHECK(r.steps <= moth_chunk_prog(c, 0)->cost);
     release(c);
-    return r;
+    return *rc == 0 ? r.answer : 0xdeadbeef;
 }
 
 #define EVAL(src, want) do {                                            \
@@ -282,14 +306,12 @@ static void refuse_at(const char *src, uint32_t line, uint32_t col, const char *
 #define REFUSE(src, line, col, what) refuse_at((src), (line), (col), (what), __LINE__)
 
 /* It compiles, and its top level ends with the language's fault `want`,
-   which moth_chunk_where places at line:col, or anywhere for a line of 0. */
+   which the run's result places at line:col, or anywhere for a line of 0. */
 static void fault_at(const char *src, moth_lang_fault want, uint32_t line, uint32_t col, int at)
 {
     moth_lang_error e;
     moth_chunk *c = compile(src, &e);
-    moth_exec x;
-    uint64_t r;
-    uint32_t l = 0, k = 0;
+    moth_result r;
     int rc;
 
     checks++;
@@ -299,14 +321,13 @@ static void fault_at(const char *src, moth_lang_fault want, uint32_t line, uint3
                e.line, e.col, e.what ? e.what : "(none)");
         return;
     }
-    rc = moth_chunk_run(c, &x, 0, &r);
-    if (rc >= 0 || moth_lang_fault_of(&x) != want) {
+    rc = moth_chunk_run(c, 0, &r);
+    if (rc >= 0 || r.lang != want) {
         fails++;
-        printf("%s:%d: ran to %d with fault %d, not fault %d\n", __FILE__, at, rc,
-               (int)moth_lang_fault_of(&x), (int)want);
-    } else if (!moth_chunk_where(c, &x, &l, &k) || (line != 0 && (l != line || k != col))) {
+        printf("%s:%d: ran to %d with fault %d, not fault %d\n", __FILE__, at, rc, (int)r.lang, (int)want);
+    } else if (r.line == 0 || (line != 0 && (r.line != line || r.col != col))) {
         fails++;
-        printf("%s:%d: the fault is placed at %u:%u, not %u:%u\n", __FILE__, at, l, k, line, col);
+        printf("%s:%d: the fault is placed at %u:%u, not %u:%u\n", __FILE__, at, r.line, r.col, line, col);
     }
     release(c);
 }
@@ -506,7 +527,7 @@ static void test_insns_limit(void)
     CHECK_EQ(moth_compile(&c, s, 0, src, len, &big, &A, &e), 0);
     if (c != 0) {
         CHECK(moth_chunk_insns(c) > MOTH_MAX_INSNS);
-        CHECK_EQ(moth_chunk_run(c, &x, 0, &r), 0);
+        CHECK_EQ(top_run(c, 0, &r), 0);
         CHECK_EQ(r, 1500);
         CHECK(x.steps <= moth_chunk_prog(c, 0)->cost);
         moth_chunk_free(c, &A);
@@ -546,18 +567,17 @@ static void test_division_fault(void)
 {
     moth_lang_error e;
     moth_chunk *c = compile("let z = 0\nreturn 5 / z", &e);
-    moth_exec x;
     uint64_t r;
 
     CHECK(c != 0);
     if (c == 0)
         return;
-    CHECK(moth_chunk_run(c, &x, 0, &r) < 0);
-    CHECK_EQ(moth_lang_fault_of(&x), MOTH_LANG_DIV0);
+    CHECK(top_run(c, 0, &r) < 0);
+    CHECK_EQ(last.lang, MOTH_LANG_DIV0);
     release(c);
 
     c = compile("let z = 0\nreturn 5 % z", &e);
-    CHECK(c != 0 && moth_chunk_run(c, &x, 0, &r) < 0 && moth_lang_fault_of(&x) == MOTH_LANG_DIV0);
+    CHECK(c != 0 && top_run(c, 0, &r) < 0 && last.lang == MOTH_LANG_DIV0);
     release(c);
 }
 
@@ -565,7 +585,6 @@ static void test_globals(void)
 {
     moth_lang_error e;
     moth_chunk *c;
-    moth_exec x;
     uint64_t r;
 
     EVAL("global n: u64\nn += 5\nn += 2\nn -= 1\nreturn n", 6);
@@ -578,7 +597,7 @@ static void test_globals(void)
     CHECK(c != 0);
     if (c == 0)
         return;
-    CHECK_EQ(moth_chunk_run(c, &x, 0, &r), 0);
+    CHECK_EQ(top_run(c, 0, &r), 0);
     CHECK_EQ(moth_chunk_result(c, 0), MOTH_T_VOID);
     CHECK_EQ(value_of(c, "n"), 4);
     CHECK_EQ(value_of(c, "m"), 15);
@@ -607,7 +626,6 @@ static void test_functions(void)
     moth_lang_error e;
     moth_chunk *c = compile(src, &e);
     tuser u = { 0 };
-    moth_exec x;
     trec ctx;
     uint64_t r;
     uint32_t cpu;
@@ -618,7 +636,7 @@ static void test_functions(void)
         return;
     }
     CHECK_EQ(moth_chunk_nprogs(c), 5);
-    CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
+    CHECK_EQ(top_run(c, &u, &r), 0);
     CHECK_EQ(u.nkept, 4);
     CHECK_EQ(u.kept[0][0], 56);
     CHECK_EQ(u.kept[0][1], 1);
@@ -680,7 +698,6 @@ static void test_swap_cas(void)
     moth_lang_error e;
     moth_chunk *c;
     tuser u = { 0 };
-    moth_exec x;
     trec ctx;
     uint64_t r;
     int i;
@@ -700,7 +717,7 @@ static void test_swap_cas(void)
         printf("  %u:%u %s %.*s\n", e.line, e.col, e.what, (int)e.namelen, e.name ? e.name : "");
         return;
     }
-    CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
+    CHECK_EQ(top_run(c, &u, &r), 0);
     memset(&ctx, 0, sizeof(ctx));
     for (i = 0; i < 3; i++) {
         ctx.x = 7 + i;
@@ -730,7 +747,6 @@ static void test_index(void)
 {
     moth_lang_error e;
     moth_chunk *c;
-    moth_exec x;
     uint64_t r;
 
     /* zeros where it is declared, and a constant index */
@@ -776,22 +792,22 @@ static void test_index(void)
     c = compile("let a: u64[4]\nlet i = 4\nreturn a[i]", &e);
     CHECK(c != 0);
     if (c != 0) {
-        CHECK(moth_chunk_run(c, &x, 0, &r) < 0);
-        CHECK_EQ(moth_lang_fault_of(&x), MOTH_LANG_RANGE);
+        CHECK(top_run(c, 0, &r) < 0);
+        CHECK_EQ(last.lang, MOTH_LANG_RANGE);
         release(c);
     }
     c = compile("let a: u64[4]\nlet i = 0 - 1\nreturn a[i]", &e);
     CHECK(c != 0);
     if (c != 0) {
-        CHECK(moth_chunk_run(c, &x, 0, &r) < 0);
-        CHECK_EQ(moth_lang_fault_of(&x), MOTH_LANG_RANGE);     /* read as unsigned */
+        CHECK(top_run(c, 0, &r) < 0);
+        CHECK_EQ(last.lang, MOTH_LANG_RANGE);     /* read as unsigned */
         release(c);
     }
     c = compile("let a: u64[4]\nlet i = 3\na[i] = 1\nreturn a[3]", &e);
     CHECK(c != 0);
     if (c != 0) {
-        CHECK_EQ(moth_chunk_run(c, &x, 0, &r), 0);
-        CHECK_EQ(moth_lang_fault_of(&x), MOTH_LANG_NONE);
+        CHECK_EQ(top_run(c, 0, &r), 0);
+        CHECK_EQ(last.lang, MOTH_LANG_NONE);
         release(c);
     }
 
@@ -889,7 +905,8 @@ static int ctx_run(const char *src, const void *ctx, const char *name, uint64_t 
     moth_lang_error e;
     moth_chunk *c = compile(src, &e);
     tuser u = { 0 };
-    moth_exec x;
+    moth_input in = { ctx, 0, 0 };
+    moth_result res;
     uint64_t r;
     int rc;
 
@@ -901,15 +918,15 @@ static int ctx_run(const char *src, const void *ctx, const char *name, uint64_t 
         printf("%s:%d: compile: %u:%u %s\n", __FILE__, line, e.line, e.col, e.what);
         return -1000;
     }
-    u.c = c;
-    CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
-    memset(&x, 0, sizeof(x));
-    x.prog = moth_chunk_prog(c, 1);
-    x.ctx = ctx;
-    x.cap = u.cap[0];
-    rc = moth_run(&x, &r);
-    CHECK(x.steps <= x.prog->cost);
-    *lf = moth_lang_fault_of(&x);
+    CHECK_EQ(top_run(c, &u, &r), 0);
+    CHECK_EQ(u.nkept, 1);
+    if (u.nkept == 0) {
+        release(c);
+        return -1000;
+    }
+    rc = moth_fn_run(u.fn[0], &in, &res);
+    CHECK(res.steps <= moth_chunk_prog(c, 1)->cost);
+    *lf = res.lang;
     *value = value_of(c, name);
     release(c);
     return rc;
@@ -925,7 +942,8 @@ static uint64_t takes_run(const char *src, const trec *ctx, const char *name, ui
     moth_lang_error e;
     moth_chunk *c = compile(src, &e);
     tuser u = { 0 };
-    moth_exec x;
+    moth_input in = { ctx, 0, 0 };
+    moth_result res;
     uint64_t r, v;
     uint32_t k;
 
@@ -935,17 +953,12 @@ static uint64_t takes_run(const char *src, const trec *ctx, const char *name, ui
         printf("%s:%d: compile: %u:%u %s\n", __FILE__, line, e.line, e.col, e.what);
         return 0xbad;
     }
-    u.c = c;
-    if (moth_chunk_run(c, &x, &u, &r) != 0) {
+    if (top_run(c, &u, &r) != 0) {
         fails++;
         printf("%s:%d: top level faulted\n", __FILE__, line);
     }
     for (k = 0; k < u.nkept; k++) {
-        memset(&x, 0, sizeof(x));
-        x.prog = moth_chunk_prog(c, (uint32_t)u.kept[k][1]);
-        x.ctx = ctx;
-        x.cap = u.cap[k];
-        if (moth_run(&x, &r) != 0) {
+        if (moth_fn_run(u.fn[k], &in, &res) != 0) {
             fails++;
             printf("%s:%d: function %u faulted\n", __FILE__, line, k);
         }
@@ -1030,19 +1043,21 @@ static void test_capture(void)
     CHECK_EQ(np, 3);
     CHECK_EQ(cap, 56);
 
-    /* run with no block, a function that has one ends before its first step */
+    /* run with no block, a function that has one ends before its first
+       step; kept, it runs with the copy moth_fn_keep made */
     c = compile("global cp11: u64\nlet a = 1\nhost.later(1, fn(e) { cp11 = a })", &e);
     CHECK(c != 0);
     if (c != 0) {
-        u.c = c;
-        CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
+        moth_input in = { &ctx, 0, 0 };
+        moth_result res;
+
+        CHECK_EQ(top_run(c, &u, &r), 0);
         memset(&x, 0, sizeof(x));
         x.prog = moth_chunk_prog(c, 1);
         x.ctx = &ctx;
         CHECK_EQ(moth_run(&x, &r), -MOTH_FAULT_ADDR);
         CHECK_EQ(x.steps, 0);
-        x.cap = u.cap[0];
-        CHECK_EQ(moth_run(&x, &r), 0);
+        CHECK_EQ(moth_fn_run(u.fn[0], &in, &res), 0);
         CHECK_EQ(value_of(c, "cp11"), 1);
         release(c);
     }
@@ -1227,12 +1242,12 @@ static int when_run(const char *src, const void *ctx, const char *name, uint64_t
 {
     moth_lang_error e;
     moth_chunk *c = compile(src, &e);
-    const moth_test *t;
-    moth_test bt[16];
+    const moth_test *t, *bt;
     tuser u = { 0 };
-    moth_exec x;
+    moth_input in = { ctx, 0, 0 };
+    moth_result res;
     uint64_t before = 0;
-    uint32_t n;
+    uint32_t n, bn;
     int rc;
 
     *answer = 0xbad;
@@ -1243,11 +1258,16 @@ static int when_run(const char *src, const void *ctx, const char *name, uint64_t
         printf("%s:%d: compile: %u:%u %s\n", __FILE__, line, e.line, e.col, e.what);
         return -1000;
     }
-    u.c = c;
-    CHECK_EQ(moth_chunk_run(c, &x, &u, answer), 0);
+    CHECK_EQ(top_run(c, &u, answer), 0);
+    CHECK_EQ(u.nkept, 1);
+    if (u.nkept == 0) {
+        release(c);
+        return -1000;
+    }
     t = moth_chunk_when(c, 1, &n);
     CHECK(n <= 16);
-    moth_when_bind(t, n, u.cap[0], bt);
+    bt = moth_fn_when(u.fn[0], &bn);
+    CHECK_EQ(bn, n);
     *pass = moth_when_pass(bt, n, ctx);
     if (*pass && !moth_when_pass(t, n, ctx)) {
         fails++;
@@ -1255,12 +1275,9 @@ static int when_run(const char *src, const void *ctx, const char *name, uint64_t
     }
     if (name != 0)
         before = value_of(c, name);
-    memset(&x, 0, sizeof(x));
-    x.prog = moth_chunk_prog(c, 1);
-    x.ctx = ctx;
-    x.cap = u.cap[0];
-    rc = moth_run(&x, answer);
-    CHECK(x.steps <= x.prog->cost);
+    rc = moth_fn_run(u.fn[0], &in, &res);
+    *answer = res.answer;
+    CHECK(res.steps <= moth_chunk_prog(c, 1)->cost);
     if (!*pass && (rc != 0 || *answer != 0 || (name != 0 && value_of(c, name) != before))) {
         fails++;
         printf("%s:%d: a run its when skips ran to %d, answered %llu, or changed %s\n", __FILE__, line,
@@ -2005,7 +2022,6 @@ static void test_loop(void)
     moth_lang_error e;
     moth_chunk *c;
     tuser u = { 0 };
-    moth_exec x;
     trec ctx;
     uint64_t r;
 
@@ -2061,7 +2077,7 @@ static void test_loop(void)
         printf("  %u:%u %s %.*s\n", e.line, e.col, e.what, (int)e.namelen, e.name ? e.name : "");
         return;
     }
-    CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
+    CHECK_EQ(top_run(c, &u, &r), 0);
     memset(&ctx, 0, sizeof(ctx));
     ctx.v[0] = 5; ctx.v[1] = 6; ctx.v[2] = 7; ctx.v[3] = 8;
     ctx.x = 3;
@@ -2124,7 +2140,6 @@ static void test_named_fn(void)
     moth_lang_error e;
     moth_chunk *c;
     tuser u = { 0 };
-    moth_exec x;
     trec ctx;
     uint64_t r;
 
@@ -2174,7 +2189,7 @@ static void test_named_fn(void)
         return;
     }
     CHECK_EQ(moth_chunk_nprogs(c), 2);          /* no program of its own */
-    CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
+    CHECK_EQ(top_run(c, &u, &r), 0);
     memset(&ctx, 0, sizeof(ctx));
     ctx.x = 5000;
     CHECK_EQ(run_fn(c, 1, &ctx, 0, &r), 0);
@@ -2261,7 +2276,7 @@ static uint32_t own_calls_of(const char *src, uint64_t *r, int line)
         return 0xffffffffu;
     }
     k = own_calls(c, 0);
-    CHECK_EQ(moth_chunk_run(c, &x, &u, r), 0);
+    CHECK_EQ(top_run(c, &u, r), 0);
     CHECK(x.steps <= moth_chunk_prog(c, 0)->cost);
     release(c);
     return k;
@@ -2283,7 +2298,6 @@ static void test_own_calls(void)
         "})\n";
     moth_lang_error e;
     moth_chunk *c;
-    moth_exec x;
     tuser u = { 0 };
     trec ctx;
     uint64_t r = 0;
@@ -2332,7 +2346,7 @@ static void test_own_calls(void)
     CHECK(c != 0);
     if (c != 0) {
         CHECK_EQ(own_calls(c, 1), 1);
-        CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
+        CHECK_EQ(top_run(c, &u, &r), 0);
         memset(&ctx, 0, sizeof(ctx));
         ctx.x = 4;
         CHECK_EQ(run_fn(c, 1, &ctx, 0, &r), 0);
@@ -2390,7 +2404,7 @@ static uint32_t repeats_of(const char *src, uint64_t *r, int line)
         return 0xffffffffu;
     }
     k = repeats(c, 0);
-    CHECK_EQ(moth_chunk_run(c, &x, &u, r), 0);
+    CHECK_EQ(top_run(c, &u, r), 0);
     CHECK(x.steps <= moth_chunk_prog(c, 0)->cost);
     release(c);
     return k;
@@ -2687,7 +2701,6 @@ static void test_rolled(void)
         "})\n";
     moth_lang_error e;
     moth_chunk *c;
-    moth_exec x;
     tuser u = { 0 };
     trec ctx;
     uint64_t r = 0;
@@ -2800,7 +2813,7 @@ static void test_rolled(void)
             }
         CHECK_EQ(ctxreads, 2);
         CHECK_EQ(proved, 2);
-        CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
+        CHECK_EQ(top_run(c, &u, &r), 0);
         memset(&ctx, 0, sizeof(ctx));
         ctx.x = 3;
         CHECK_EQ(run_fn(c, 1, &ctx, 0, &r), 0);
@@ -2982,12 +2995,11 @@ static void test_limits(void)
         moth_lang_error e;
         moth_chunk *c;
         moth_state *s;
-        moth_exec x;
         uint64_t r = 0;
 
         CHECK(moth_state_new(&s, &pv, 1, 0, 1, 0, &A) == 0);
         CHECK(moth_compile(&c, s, 0, "6 * 7", 5, 0, &A, &e) == 0);
-        CHECK(moth_chunk_run(c, &x, 0, &r) == 0);
+        CHECK(top_run(c, 0, &r) == 0);
         CHECK_EQ(r, 42);
         moth_chunk_free(c, &A);
         CHECK(moth_compile(&c, s, 0, "6 * 7", 5, &zero, &A, &e) == 0);
@@ -3038,13 +3050,12 @@ static uint64_t run_in(moth_state *s, uint32_t space, const char *src, int line)
 {
     moth_chunk *c = compile_in(s, space, src, line);
     tuser u = { 0 };
-    moth_exec x;
     uint64_t r = 0xdeadbeef;
 
     if (c == 0)
         return r;
     checks++;
-    if (moth_chunk_run(c, &x, &u, &r) != 0) {
+    if (top_run(c, &u, &r) != 0) {
         fails++;
         printf("%s:%d: the top level faulted\n", __FILE__, line);
     }
@@ -3103,7 +3114,6 @@ static void test_state(void)
     uint64_t r;
     moth_state *s;
     moth_chunk *a, *b;
-    moth_exec x;
     tuser u = { 0 };
     trec ctx;
 
@@ -3114,12 +3124,12 @@ static void test_state(void)
        writes the same slot as the new one */
     if ((a = compile_in(s, 0, first, __LINE__)) == 0)
         return;
-    CHECK_EQ(moth_chunk_run(a, &x, &u, &r), 0);
+    CHECK_EQ(top_run(a, &u, &r), 0);
     for (cpu = 0; cpu < 3; cpu++)
         CHECK_EQ(run_fn(a, 1, &ctx, cpu, &r), 0);
     if ((b = compile_in(s, 0, again, __LINE__)) == 0)
         return;
-    CHECK_EQ(moth_chunk_run(b, &x, &u, &r), 0);
+    CHECK_EQ(top_run(b, &u, &r), 0);
     CHECK_EQ(run_fn(b, 1, &ctx, 0, &r), 0);
     CHECK_EQ(run_fn(b, 1, &ctx, 3, &r), 0);
     CHECK_EQ(run_fn(a, 1, &ctx, 1, &r), 0);
@@ -3162,7 +3172,7 @@ static void test_state(void)
         moth_chunk *c = compile_in(s, 0, "global f: u64 = 3\nlet z = 0\nf = 5 / z", __LINE__);
 
         if (c != 0) {
-            CHECK(moth_chunk_run(c, &x, 0, &r) < 0);
+            CHECK(top_run(c, 0, &r) < 0);
             moth_chunk_free(c, &A);
         }
     }
@@ -3174,7 +3184,7 @@ static void test_state(void)
     CHECK(moth_state_new(&s, &pv, 1, 0, 0, 0, &A) == 0);
     REFUSE_IN(s, "percpu q: u64", 1, 8, "no more percpu values");
     if ((a = compile_in(s, 0, "global g: u64\nhost.later(1, fn(e) { g += 1 })", __LINE__)) != 0) {
-        CHECK_EQ(moth_chunk_run(a, &x, &u, &r), 0);
+        CHECK_EQ(top_run(a, &u, &r), 0);
         CHECK_EQ(run_fn(a, 1, &ctx, 1000, &r), 0);
         CHECK_EQ(state_value(s, "g"), 1);
         moth_chunk_free(a, &A);
@@ -3189,13 +3199,12 @@ static void test_state(void)
 static void faults_in(moth_state *s, const char *src, moth_lang_fault want, int line)
 {
     moth_chunk *c = compile_in(s, 0, src, line);
-    moth_exec x;
     uint64_t r;
 
     if (c == 0)
         return;
     checks++;
-    if (moth_chunk_run(c, &x, 0, &r) >= 0 || moth_lang_fault_of(&x) != want) {
+    if (top_run(c, 0, &r) >= 0 || last.lang != want) {
         fails++;
         printf("%s:%d: the top level did not end with fault %d\n", __FILE__, line, (int)want);
     }
@@ -3213,7 +3222,6 @@ static void test_state_arrays(void)
         "global hh = host.later(1, fn(e) { lat[e.x & 7] += 1; seen[e.x & 3] += e.x })\n";
     moth_state *s;
     moth_chunk *a;
-    moth_exec x;
     moth_name nm;
     tuser u = { 0 };
     trec ctx;
@@ -3226,7 +3234,7 @@ static void test_state_arrays(void)
     /* a histogram: each CPU adds to its own copy, the top level reads the sum */
     if ((a = compile_in(s, 0, hist, __LINE__)) == 0)
         return;
-    CHECK_EQ(moth_chunk_run(a, &x, &u, &r), 0);
+    CHECK_EQ(top_run(a, &u, &r), 0);
     for (i = 0; i < 20; i++) {
         ctx.x = i;
         CHECK_EQ(run_fn(a, 1, &ctx, i % NCPU, &r), 0);
@@ -3261,7 +3269,7 @@ static void test_state_arrays(void)
     /* inside a function, a global's element by an atomic, or by = where the
        function does not read the array */
     if ((a = compile_in(s, 0, "host.later(1, fn(e) { sa[0] = 5; seen[e.x & 3] -= 1 })", __LINE__)) != 0) {
-        CHECK_EQ(moth_chunk_run(a, &x, &u, &r), 0);
+        CHECK_EQ(top_run(a, &u, &r), 0);
         ctx.x = 1;
         CHECK_EQ(run_fn(a, 1, &ctx, 0, &r), 0);
         moth_chunk_free(a, &A);
@@ -3367,7 +3375,6 @@ static void test_lanes(void)
         "host.later(1, fn(e) { lc += 1; ld -= 1; la[e.x & 1] += 2; lg += 1 })\n";
     moth_state *s, *plain;
     moth_chunk *a, *b;
-    moth_exec x;
     tuser u = { 0 };
     pthread_t th[THREADS];
     lane_job job[THREADS];
@@ -3382,7 +3389,7 @@ static void test_lanes(void)
     /* the four adds by an atomic each, where the host owning its lanes leaves only the global's */
     CHECK_EQ(atomics_in(moth_chunk_prog(a, 1)), 4);
     CHECK_EQ(atomics_in(moth_chunk_prog(b, 1)), 1);
-    CHECK_EQ(moth_chunk_run(a, &x, &u, &r), 0);
+    CHECK_EQ(top_run(a, &u, &r), 0);
 
     for (i = 0; i < THREADS; i++) {
         job[i].prog = moth_chunk_prog(a, 1);
@@ -3459,7 +3466,6 @@ static void test_spaces(void)
 {
     moth_state *s;
     moth_chunk *a;
-    moth_exec x;
     tuser u = { 0 };
     trec ctx;
     uint64_t r;
@@ -3478,7 +3484,7 @@ static void test_spaces(void)
     /* a function of space 1 writes space 1's */
     if ((a = compile_in(s, 1, "host.later(1, fn(e) { n += 1; p += 1 })", __LINE__)) == 0)
         return;
-    CHECK_EQ(moth_chunk_run(a, &x, &u, &r), 0);
+    CHECK_EQ(top_run(a, &u, &r), 0);
     CHECK_EQ(run_fn(a, 1, &ctx, 0, &r), 0);
     CHECK_EQ(space_value(s, 1, "n"), 6);
     CHECK_EQ(space_value(s, 1, "p"), 1);
@@ -3514,7 +3520,6 @@ static void test_slot_reuse(void)
 {
     moth_state *s;
     moth_chunk *a, *b;
-    moth_exec x;
     tuser u = { 0 };
     trec ctx;
     uint64_t r;
@@ -3531,7 +3536,7 @@ static void test_slot_reuse(void)
                             "host.later(1, fn(e) { hits += 1; seen = 1; lane += 1 })", __LINE__)) == 0)
             break;
         memset(&u, 0, sizeof(u));                   /* what the host kept of the last */
-        CHECK_EQ(moth_chunk_run(a, &x, &u, &r), 0);
+        CHECK_EQ(top_run(a, &u, &r), 0);
         CHECK_EQ(run_fn(a, 1, &ctx, cpu % NCPU, &r), 0);
         CHECK_EQ(space_value(s, 10 + cpu, "hits"), 8);
         CHECK_EQ(space_value(s, 10 + cpu, "seen"), 1);
@@ -3546,7 +3551,7 @@ static void test_slot_reuse(void)
     if ((a = compile_in(s, 1, "global old: u64\npercpu op: u64\n"
                               "host.later(1, fn(e) { old += 1; op += 1 })", __LINE__)) == 0)
         return;
-    CHECK_EQ(moth_chunk_run(a, &x, &u, &r), 0);
+    CHECK_EQ(top_run(a, &u, &r), 0);
     moth_state_forget(s, 1, &A);
     CHECK_EQ(RUN_SP(s, 2, "global one: u64 = 4\nreturn one"), 4);
     REFUSE_SP(s, 2, "global two: u64", 1, 8, "no more globals");
@@ -3559,7 +3564,7 @@ static void test_slot_reuse(void)
        slot waits for the last of them */
     if ((b = compile_in(s, 2, "host.later(1, fn(e) { one += 1 })", __LINE__)) == 0)
         return;
-    CHECK_EQ(moth_chunk_run(b, &x, &u, &r), 0);
+    CHECK_EQ(top_run(b, &u, &r), 0);
     moth_state_forget(s, 2, &A);
     moth_chunk_free(a, &A);                         /* old's and op's slots are free */
     CHECK_EQ(RUN_SP(s, 3, "global two: u64\npercpu tp: u64\nreturn two + tp"), 0);
@@ -3594,7 +3599,6 @@ static void test_else(void)
     moth_lang_error e;
     moth_chunk *c;
     tuser u = { 0 };
-    moth_exec x;
     trec ctx;
     uint64_t r;
 
@@ -3627,7 +3631,7 @@ static void test_else(void)
         printf("  %u:%u %s %.*s\n", e.line, e.col, e.what, (int)e.namelen, e.name ? e.name : "");
         return;
     }
-    CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
+    CHECK_EQ(top_run(c, &u, &r), 0);
     memset(&ctx, 0, sizeof(ctx));
     ctx.x = 2;
     CHECK_EQ(run_fn(c, 1, &ctx, 0, &r), 0);
@@ -3674,7 +3678,6 @@ static void test_u8_array(void)
     moth_lang_error e;
     moth_chunk *c;
     tuser u = { 0 };
-    moth_exec x;
     trec ctx;
     uint64_t r;
     int i;
@@ -3743,7 +3746,7 @@ static void test_u8_array(void)
         printf("  %u:%u %s %.*s\n", e.line, e.col, e.what, (int)e.namelen, e.name ? e.name : "");
         return;
     }
-    CHECK_EQ(moth_chunk_run(c, &x, &u, &r), 0);
+    CHECK_EQ(top_run(c, &u, &r), 0);
     memset(&ctx, 0, sizeof(ctx));
     for (i = 0; i < 4; i++) {
         ctx.x = (uint64_t)i;
@@ -3837,28 +3840,70 @@ static void test_fault_where(void)
         return;
     {
         tuser u = { 0 };
+        moth_input in = { &r, 0, 0 };
+        moth_result res;
 
-        u.c = c;
-        CHECK_EQ(moth_chunk_run(c, &x, &u, &v), 0);
+        CHECK_EQ(top_run(c, &u, &v), 0);
         CHECK_EQ(moth_chunk_cap_size(c, 1), 16);
+        CHECK_EQ(u.nkept, 1);
         memset(&r, 0, sizeof(r));
-        memset(&x, 0, sizeof(x));
-        x.prog = moth_chunk_prog(c, 1);
-        x.ctx = &r;
-        x.cap = u.cap[0];
-        CHECK(moth_run(&x, &v) < 0 && moth_lang_fault_of(&x) == MOTH_LANG_DIV0);
-        CHECK_EQ(moth_chunk_where(c, &x, &l, &k), 1);
-        CHECK_EQ(l, 4);
-        CHECK_EQ(k, 14);
-        r.x = 1;
-        r.s = 3;
-        CHECK(moth_run(&x, &v) < 0 && moth_lang_fault_of(&x) == MOTH_LANG_DIV0);
-        CHECK_EQ(moth_chunk_where(c, &x, &l, &k), 1);
-        CHECK_EQ(l, 10);
-        CHECK_EQ(k, 14);
-        r.s = 4;
-        CHECK_EQ(moth_run(&x, &v), 0);
-        CHECK_EQ(v, 3);
+        if (u.nkept == 1) {
+            CHECK(moth_fn_run(u.fn[0], &in, &res) < 0 && res.lang == MOTH_LANG_DIV0);
+            CHECK_EQ(res.line, 4);
+            CHECK_EQ(res.col, 14);
+            r.x = 1;
+            r.s = 3;
+            CHECK(moth_fn_run(u.fn[0], &in, &res) < 0 && res.lang == MOTH_LANG_DIV0);
+            CHECK_EQ(res.line, 10);
+            CHECK_EQ(res.col, 14);
+            r.s = 4;
+            CHECK_EQ(moth_fn_run(u.fn[0], &in, &res), 0);
+            CHECK_EQ(res.answer, 3);
+            CHECK_EQ(res.line, 0);      /* a run that ends */
+        }
+    }
+    release(c);
+}
+
+/* moth_fn_keep keeps only a function the running chunk made, with the block
+   it has, and copies the block: the host's register may then change. */
+static void test_fn_keep(void)
+{
+    moth_lang_error e;
+    moth_chunk *c = compile("global fk1: u64\nlet a = host.add3(5, 0, 0)\n"
+                            "host.later(1, fn(e) { fk1 += a\nreturn a })", &e);
+    moth_env env = { 0 };
+    moth_prog p = { 0 };
+    moth_exec x;
+    moth_fn *f = 0;
+    moth_input in = { 0, 0, 0 };
+    moth_result r;
+    uint64_t block[1] = { 7 };
+    trec ctx = { 0 };
+
+    CHECK(c != 0);
+    if (c == 0)
+        return;
+    memset(&x, 0, sizeof(x));
+    x.prog = moth_chunk_prog(c, 0);
+    CHECK_EQ(moth_chunk_cap_size(c, 1), 8);
+    CHECK_EQ(moth_fn_keep(&f, &x, 0, (uintptr_t)block, &A), -1);      /* the top level */
+    CHECK_EQ(moth_fn_keep(&f, &x, 2, (uintptr_t)block, &A), -1);      /* no such program */
+    CHECK_EQ(moth_fn_keep(&f, &x, 1, 0, &A), -1);                     /* its block missing */
+    CHECK(f == 0);
+    p.env = &env;
+    x.prog = &p;
+    CHECK_EQ(moth_fn_keep(&f, &x, 1, (uintptr_t)block, &A), -1);      /* not a chunk's run */
+    x.prog = moth_chunk_prog(c, 0);
+    CHECK_EQ(moth_fn_keep(&f, &x, 1, (uintptr_t)block, &A), 0);
+    block[0] = 9;                       /* the copy is the function's */
+    in.ctx = &ctx;
+    if (f != 0) {
+        CHECK_EQ(moth_fn_run(f, &in, &r), 0);
+        CHECK_EQ(r.answer, 7);
+        CHECK_EQ(value_of(c, "fk1"), 7);
+        CHECK_EQ(moth_fn_result(f), MOTH_T_U64);     /* host.add3 answers a u64 */
+        moth_fn_free(f, &A);
     }
     release(c);
 }
@@ -3875,6 +3920,7 @@ int main(void)
     test_calls();
     test_division_fault();
     test_fault_where();
+    test_fn_keep();
     test_globals();
     test_functions();
     test_swap_cas();

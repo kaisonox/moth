@@ -20,11 +20,10 @@
 #error "the host keeps fewer functions than a chunk has programs"
 #endif
 
-/* A function the host took: its program, and its copy of the block of what
-   it captured, zeros past the block's size. */
+/* A function the host took: its program, and the function, kept. */
 typedef struct fz_take {
     uint32_t prog;
-    uint8_t cap[8 * GEN_MAX_CAPS];
+    moth_fn *fn;
 } fz_take;
 
 /* The functions the host took as the top level ran, in that order: every
@@ -35,11 +34,11 @@ typedef struct fz_keeps {
     uint32_t n;
     fz_take take[FZ_TAKES];
     uint8_t kept[GEN_MAX_PROGS];
-    uint8_t zero[8 * GEN_MAX_CAPS];
 } fz_keeps;
 
 /* A function the host takes: its program a function's, and its block there
-   exactly when the program has one. Its handle is the order it was taken. */
+   exactly when the program has one, which moth_fn_keep then keeps. Its
+   handle is the order it was taken. */
 static uint64_t fz_keep(moth_exec *x, uint64_t prog, uint64_t cap)
 {
     fz_keeps *k = x->user;
@@ -48,20 +47,27 @@ static uint64_t fz_keep(moth_exec *x, uint64_t prog, uint64_t cap)
 
     if (k == 0)
         return prog + 1;
-    if (prog == 0 || prog >= moth_chunk_nprogs(k->c))
+    if (prog == 0 || prog >= moth_chunk_nprogs(k->c) || x->prog->env->owner != k->c)
         abort();
     size = moth_chunk_cap_size(k->c, (uint32_t)prog);
-    if ((cap != 0) != (size != 0) || size > sizeof(t->cap))
+    if ((cap != 0) != (size != 0) || size > 8 * GEN_MAX_CAPS)
         abort();
     if (k->n < FZ_TAKES) {
         t = &k->take[k->n];
         t->prog = (uint32_t)prog;
-        memset(t->cap, 0, sizeof(t->cap));
-        if (size != 0)
-            memcpy(t->cap, (const void *)(uintptr_t)cap, size);
+        if (moth_fn_keep(&t->fn, x, prog, cap, &A) != 0)
+            abort();
         k->kept[prog] = 1;
     }
     return ++k->n;
+}
+
+static void fz_drop(fz_keeps *k)
+{
+    uint32_t i;
+
+    for (i = 0; i < k->n && i < FZ_TAKES; i++)
+        moth_fn_free(k->take[i].fn, &A);
 }
 
 static uint32_t fz_nkept(const fz_keeps *k)
@@ -81,26 +87,47 @@ static uint32_t fz_values(const moth_state *s, uint64_t *v, uint32_t max)
     return n;
 }
 
-/* The place of what ended run `x` of a program of `c`, made from `src`: a
-   fault the language names is at a line and column of the text, and any
-   other end at none (L1). */
-static void fz_where(const moth_chunk *c, const moth_exec *x, int rc, const char *src, size_t size,
-                     uint32_t *line, uint32_t *col)
+/* A run of program idx of `c`, which no function the host keeps is, with a
+   block of zeros, as moth_fn_run would run it: how it ended, into *r. */
+static int fz_raw_run(const moth_chunk *c, uint32_t idx, const void *ctx, uint32_t cpu, moth_result *r)
+{
+    static const uint8_t zero[8 * GEN_MAX_CAPS];
+    moth_exec x;
+    int rc;
+
+    memset(&x, 0, sizeof(x));
+    memset(r, 0, sizeof(*r));
+    x.prog = moth_chunk_prog(c, idx);
+    x.ctx = ctx;
+    x.cap = zero;
+    x.cpu = cpu;
+    rc = moth_run(&x, &r->answer);
+    r->steps = x.steps;
+    r->fault = x.fault;
+    r->lang = moth_lang_fault_of(&x);
+    if (r->lang != MOTH_LANG_NONE && !moth_chunk_where(c, &x, &r->line, &r->col))
+        abort();
+    return rc;
+}
+
+/* The place of what ended run `r` of a program made from `src`: a fault the
+   language names is at a line and column of the text, and any other end at
+   none (L1). Its steps no more than its program's cost. */
+static void fz_where(const moth_chunk *c, uint32_t idx, const moth_result *r, int rc, const char *src,
+                     size_t size)
 {
     uint32_t lines = 1;
     size_t i;
 
-    *line = *col = 0;
-    if (!moth_chunk_where(c, x, line, col)) {
-        if (rc < 0 && moth_lang_fault_of(x) != MOTH_LANG_NONE)
-            abort();
-        return;
-    }
-    if (rc >= 0)
+    if (r->steps > moth_chunk_prog(c, idx)->cost)
         abort();
+    if ((r->lang != MOTH_LANG_NONE) != (r->line != 0) || (r->lang != MOTH_LANG_NONE && rc >= 0))
+        abort();
+    if (r->lang == MOTH_LANG_NONE)
+        return;
     for (i = 0; i < size; i++)
         lines += src[i] == '\n';
-    if (*line == 0 || *line > lines || *col == 0 || *col > size)
+    if (r->line > lines || r->col == 0 || r->col > size)
         abort();
 }
 
@@ -111,7 +138,6 @@ static void fz_where(const moth_chunk *c, const moth_exec *x, int rc, const char
 static void fz_hook(const moth_chunk *c, const fz_keeps *keep)
 {
     moth_hook_entry ent[FZ_TAKES];
-    moth_test bt[FZ_TAKES][GEN_WHEN_TESTS];
     void *got[FZ_TAKES], *want[FZ_TAKES];
     uint64_t ctx[8];
     moth_hook *h;
@@ -119,14 +145,13 @@ static void fz_hook(const moth_chunk *c, const fz_keeps *keep)
 
     n = keep != 0 ? fz_nkept(keep) : moth_chunk_nprogs(c) - 1;
     for (i = 0; i < n; i++) {
-        ent[i].t = moth_chunk_when(c, keep != 0 ? keep->take[i].prog : i + 1, &ent[i].nt);
+        if (keep != 0)
+            ent[i].t = moth_fn_when(keep->take[i].fn, &ent[i].nt);
+        else
+            ent[i].t = moth_chunk_when(c, i + 1, &ent[i].nt);
         ent[i].user = &ent[i];
-        if (keep != 0) {
-            if (ent[i].nt > GEN_WHEN_TESTS)
-                abort();
-            moth_when_bind(ent[i].t, ent[i].nt, keep->take[i].cap, bt[i]);
-            ent[i].t = bt[i];
-        }
+        if (ent[i].nt > GEN_WHEN_TESTS)
+            abort();
     }
     if (moth_hook_build(&h, ent, n, &A) != 0)
         abort();
@@ -151,40 +176,43 @@ typedef struct fz_seen {
     uint64_t v[32];
 } fz_seen;
 
-/* Runs program `idx` of `c` with the block `cap` on two contexts that differ
-   by CPU and on one of zeros, `seed` in each; where its `when`, bound to the
-   block, would have the host skip the run, the run answers 0 and changes
-   nothing (L14). */
-static void fz_skips(moth_state *s, const moth_chunk *c, uint32_t idx, const uint8_t *cap,
+/* Runs program `idx` of `c` on two contexts that differ by CPU and on one
+   of zeros, `seed` in each: as the function `fn` the host kept, or, for 0,
+   with a block of zeros. Where its `when`, as the function holds it, would
+   have the host skip the run, the run answers 0 and changes nothing (L14). */
+static void fz_skips(moth_state *s, const moth_chunk *c, uint32_t idx, const moth_fn *fn,
                      uint32_t seed, const char *src, size_t size)
 {
-    uint64_t ctx[8], r, before[32], after[32];
+    static const uint8_t zero[8 * GEN_MAX_CAPS];
+    uint64_t ctx[8], before[32], after[32];
     const moth_test *t;
     moth_test bt[GEN_WHEN_TESTS];
-    moth_exec x;
-    uint32_t k, cpu, n, nb = 0, line, col;
+    moth_input in;
+    moth_result r;
+    uint32_t k, i, cpu, n, nb = 0;
     int rc, skip;
 
-    t = moth_chunk_when(c, idx, &n);
-    if (n > GEN_WHEN_TESTS)
-        abort();
-    moth_when_bind(t, n, cap, bt);
+    if (fn != 0) {
+        t = moth_fn_when(fn, &n);
+    } else {
+        t = moth_chunk_when(c, idx, &n);
+        if (n > GEN_WHEN_TESTS)
+            abort();
+        moth_when_bind(t, n, zero, bt);
+        t = bt;
+    }
     for (k = 0; k < 3; k++) {
         cpu = k & 1;
-        memset(&x, 0, sizeof(x));
-        for (r = 0; r < 8; r++)
-            ctx[r] = k == 2 ? 0 : r * 0x9e3779b97f4a7c15ull ^ (cpu + seed);
-        if ((skip = n != 0 && !moth_when_pass(bt, n, ctx)))
+        for (i = 0; i < 8; i++)
+            ctx[i] = k == 2 ? 0 : i * 0x9e3779b97f4a7c15ull ^ (cpu + seed);
+        if ((skip = n != 0 && !moth_when_pass(t, n, ctx)))
             nb = fz_values(s, before, 32);
-        x.prog = moth_chunk_prog(c, idx);
-        x.ctx = ctx;
-        x.cap = cap;
-        x.cpu = cpu;
-        rc = moth_run(&x, &r);
-        if (x.steps > x.prog->cost)
-            abort();
-        fz_where(c, &x, rc, src, size, &line, &col);
-        if (skip && (rc != 0 || r != 0 || fz_values(s, after, 32) != nb ||
+        in.ctx = ctx;
+        in.lane = cpu;
+        in.user = 0;
+        rc = fn != 0 ? moth_fn_run(fn, &in, &r) : fz_raw_run(c, idx, ctx, cpu, &r);
+        fz_where(c, idx, &r, rc, src, size);
+        if (skip && (rc != 0 || r.answer != 0 || fz_values(s, after, 32) != nb ||
                      memcmp(before, after, nb * sizeof(before[0])) != 0))
             abort();
     }
@@ -196,12 +224,11 @@ static void fz_skips(moth_state *s, const moth_chunk *c, uint32_t idx, const uin
 static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size, fz_seen *seen)
 {
     static const moth_lang_limits lim = { 16 << 10, 0, 0, 0 };
-    uint64_t r;
     moth_lang_error e;
     moth_chunk *c;
-    moth_exec x;
+    moth_result r;
     fz_keeps keep;
-    uint32_t i, line, col;
+    uint32_t i;
     int rc;
 
     if (moth_compile(&c, s, space, src, size, &lim, &A, &e) != 0) {
@@ -212,22 +239,21 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size, f
     fz_hook(c, 0);
     memset(&keep, 0, sizeof(keep));
     keep.c = c;
-    rc = moth_chunk_run(c, &x, &keep, &r);
+    rc = moth_chunk_run(c, &keep, &r);
     fz_hook(c, &keep);
-    if (x.steps > moth_chunk_prog(c, 0)->cost)
-        abort();
-    fz_where(c, &x, rc, src, size, &line, &col);
+    fz_where(c, 0, &r, rc, src, size);
     if (seen != 0) {
         seen->rc = rc;
-        seen->answer = rc == 0 ? r : 0;
+        seen->answer = rc == 0 ? r.answer : 0;
     }
     for (i = 0; i < fz_nkept(&keep); i++)
-        fz_skips(s, c, keep.take[i].prog, keep.take[i].cap, i + 1, src, size);
+        fz_skips(s, c, keep.take[i].prog, keep.take[i].fn, i + 1, src, size);
     for (i = 1; i < moth_chunk_nprogs(c); i++)
         if (!keep.kept[i])
-            fz_skips(s, c, i, keep.zero, i, src, size);
+            fz_skips(s, c, i, 0, i, src, size);
     if (seen != 0)
         seen->n = fz_values(s, seen->v, 32);
+    fz_drop(&keep);
     moth_chunk_free(c, &A);
     return 0;
 }
@@ -259,18 +285,20 @@ typedef struct fz_way {
     moth_state *s;
 } fz_way;
 
-static fz_end fz_end_of(const moth_chunk *c, uint32_t idx, int rc, const moth_exec *x, uint64_t r,
+static fz_end fz_end_of(const moth_chunk *c, uint32_t idx, int rc, const moth_result *r,
                         const char *src, size_t size)
 {
     fz_end e;
 
     memset(&e, 0, sizeof(e));
+    fz_where(c, idx, r, rc, src, size);
     e.ok = rc == 0;
-    e.fault = e.ok ? MOTH_FAULT_NONE : x->fault;
-    e.lang = e.ok ? MOTH_LANG_NONE : moth_lang_fault_of(x);
-    fz_where(c, x, rc, src, size, &e.line, &e.col);
+    e.fault = e.ok ? MOTH_FAULT_NONE : r->fault;
+    e.lang = e.ok ? MOTH_LANG_NONE : r->lang;
+    e.line = r->line;
+    e.col = r->col;
     if (e.ok && moth_chunk_result(c, idx) != MOTH_T_VOID)
-        e.answer = r;
+        e.answer = r->answer;
     return e;
 }
 
@@ -280,13 +308,14 @@ static fz_end fz_end_of(const moth_chunk *c, uint32_t idx, int rc, const moth_ex
 static void fz_way_run(fz_way *w, const char *src, size_t size, uint32_t unroll, uint32_t flags)
 {
     static const moth_lang_limits lim = { 16 << 10, 0, 0, 0 };
-    uint64_t ctx[8], r;
+    uint64_t ctx[8];
     moth_lang_error e;
     moth_chunk *c;
-    moth_exec x;
+    moth_result r;
+    moth_input in;
     fz_keeps keep;
     const fz_take *t;
-    uint32_t i, cpu;
+    uint32_t i, j, cpu;
     int rc;
 
     memset(w, 0, sizeof(*w));
@@ -299,22 +328,21 @@ static void fz_way_run(fz_way *w, const char *src, size_t size, uint32_t unroll,
     w->compiled = 1;
     memset(&keep, 0, sizeof(keep));
     keep.c = c;
-    rc = moth_chunk_run(c, &x, &keep, &r);
-    w->runs[w->nruns++] = fz_end_of(c, 0, rc, &x, r, src, size);
+    rc = moth_chunk_run(c, &keep, &r);
+    w->runs[w->nruns++] = fz_end_of(c, 0, rc, &r, src, size);
     w->ntakes = keep.n;
     for (i = 0; i < fz_nkept(&keep) && w->nruns + 2 <= FZ_RUNS; i++)
         for (cpu = 0; cpu < 2; cpu++) {
             t = &keep.take[i];
-            memset(&x, 0, sizeof(x));
-            for (r = 0; r < 8; r++)
-                ctx[r] = r * 0x9e3779b97f4a7c15ull ^ (cpu + i + 1);
-            x.prog = moth_chunk_prog(c, t->prog);
-            x.ctx = ctx;
-            x.cap = t->cap;
-            x.cpu = cpu;
-            rc = moth_run(&x, &r);
-            w->runs[w->nruns++] = fz_end_of(c, t->prog, rc, &x, r, src, size);
+            for (j = 0; j < 8; j++)
+                ctx[j] = j * 0x9e3779b97f4a7c15ull ^ (cpu + i + 1);
+            in.ctx = ctx;
+            in.lane = cpu;
+            in.user = 0;
+            rc = moth_fn_run(t->fn, &in, &r);
+            w->runs[w->nruns++] = fz_end_of(c, t->prog, rc, &r, src, size);
         }
+    fz_drop(&keep);
     while (w->nnames < FZ_NAMES && moth_state_name(w->s, w->nnames, &w->names[w->nnames]) == 0)
         w->nnames++;
     w->nvals = fz_values(w->s, w->vals, 4 * FZ_NAMES);
