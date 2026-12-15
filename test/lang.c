@@ -3401,6 +3401,41 @@ static void test_fault_where(void)
     CHECK_EQ(moth_chunk_where(c, &x, &l, &k), 0);      /* a run that ends */
     release(c);
     release(d);
+
+    /* one with a block, whose copy comes before its body: a fault in the
+       body and in a function compiled for it, each at its own line */
+    c = compile("fn q(x: u64) -> u64 {\n    let t = 0\n    for i in 0..2 max 2 { t += i }\n"
+                "    return t / x\n}\nlet a = host.add3(2, 0, 0)\nlet b = host.add3(3, 0, 0)\n"
+                "host.later(1, fn(e) {\n    let y = q(e.x) + a\n    return y / (e.s - b)\n})", &e);
+    CHECK(c != 0);
+    if (c == 0)
+        return;
+    {
+        tuser u = { 0 };
+
+        u.c = c;
+        CHECK_EQ(moth_chunk_run(c, &x, &u, &v), 0);
+        CHECK_EQ(moth_chunk_cap_size(c, 1), 16);
+        memset(&r, 0, sizeof(r));
+        memset(&x, 0, sizeof(x));
+        x.prog = moth_chunk_prog(c, 1);
+        x.ctx = &r;
+        x.cap = u.cap[0];
+        CHECK(moth_run(&x, &v) < 0 && moth_lang_fault_of(&x) == MOTH_LANG_DIV0);
+        CHECK_EQ(moth_chunk_where(c, &x, &l, &k), 1);
+        CHECK_EQ(l, 4);
+        CHECK_EQ(k, 14);
+        r.x = 1;
+        r.s = 3;
+        CHECK(moth_run(&x, &v) < 0 && moth_lang_fault_of(&x) == MOTH_LANG_DIV0);
+        CHECK_EQ(moth_chunk_where(c, &x, &l, &k), 1);
+        CHECK_EQ(l, 10);
+        CHECK_EQ(k, 14);
+        r.s = 4;
+        CHECK_EQ(moth_run(&x, &v), 0);
+        CHECK_EQ(v, 3);
+    }
+    release(c);
 }
 
 int main(void)

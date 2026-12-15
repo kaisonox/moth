@@ -446,6 +446,15 @@ static int gen_too_deep(gen_comp *g, const gen_ool *o)
     return 0;
 }
 
+/* Where code of program `prog` starts once it is laid out, which every place
+   kept in that code counts from: a function compiled for it where it was
+   put, and its body after the copy of the block of what it captured, which
+   gen_cap_entry puts before the body once it is compiled. */
+static uint32_t gen_origin(const gen_code *prog, const gen_ool *from)
+{
+    return from != 0 ? from->start : 2u * prog->nblock;
+}
+
 static int gen_lay(gen_comp *g, gen_code *prog)
 {
     gen_ool **order, *o;
@@ -481,7 +490,7 @@ static int gen_lay(gen_comp *g, gen_code *prog)
         o->code.insns = 0;
     }
     for (s = prog->sites; s != 0; s = s->next) {
-        uint32_t pc = (s->from != 0 ? s->from->start : 0) + s->pc;
+        uint32_t pc = gen_origin(prog, s->from) + s->pc;
 
         prog->insns[pc].imm = (int32_t)s->to->start - (int32_t)(pc + 1);
     }
@@ -501,7 +510,7 @@ static int gen_link(gen_comp *g, gen_code *prog, uint32_t idx)
 
         if (f->in != prog)
             continue;
-        f->pc += f->from != 0 ? f->from->start : 0;
+        f->pc += gen_origin(prog, f->from);
         f->prog = idx;
         f->in = 0;
         f->from = 0;
@@ -510,14 +519,13 @@ static int gen_link(gen_comp *g, gen_code *prog, uint32_t idx)
 }
 
 /* The block of what literal `c` captured, copied onto its stack where it
-   starts: two instructions a value, put before its first, which move after
-   them with every place that names one of them, and below everything else
-   on its stack, where each read of a value is given its slot. */
+   starts: two instructions a value, put before its body, which every place
+   kept in the body counts from (gen_origin), and below everything else on
+   its stack, where each read of a value is given its slot. */
 static int gen_cap_entry(gen_comp *g, gen_code *c)
 {
-    uint32_t p = 2u * c->nblock, base = gen_frame_of(c), i, b = 0;
+    uint32_t p = gen_origin(c, 0), base = gen_frame_of(c), i, b = 0;
     gen_capread *rd;
-    gen_site *s;
 
     if (base + 8u * c->nblock > MOTH_STACK)
         return gen_fail_plain(g, 0, "a program's values past its 512-byte stack");
@@ -537,12 +545,6 @@ static int gen_cap_entry(gen_comp *g, gen_code *c)
             c->insns[rd->pc + p].off = (int16_t)slot;
         b++;
     }
-    for (s = c->sites; s != 0; s = s->next)
-        if (s->from == 0)
-            s->pc += p;
-    for (i = 0; i < g->nfaults; i++)
-        if (g->faults[i].in == c && g->faults[i].from == 0)
-            g->faults[i].pc += p;
     c->frame_max = base + 8u * c->nblock;
     return 0;
 }
