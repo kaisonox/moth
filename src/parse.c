@@ -607,7 +607,8 @@ static int parse_loop_tail(lang_parser *ps, lang_node *n)
     return (n->c = parse_block(ps)) != 0 ? 0 : -1;
 }
 
-/* `for NAME in a .. b max N { … } [else { … }]`. */
+/* `for NAME in a .. b max N { … } [else { … }]`, or `for NAME in a { … }`,
+   a walk over an array, whose count bounds it: no max, and its a->next 0. */
 __attribute__((noinline)) static lang_node *parse_for(lang_parser *ps)
 {
     lang_node *n = parse_node(ps, N_FOR, PS_POS(ps));
@@ -626,8 +627,14 @@ __attribute__((noinline)) static lang_node *parse_for(lang_parser *ps)
         return parse_fail(ps, "in after for's name");
     if (parse_next(ps) != 0 || (n->a = parse_expr(ps)) == 0)
         return 0;
-    if (PS_TOK(ps).t != T_DOTDOT)
-        return parse_fail(ps, "a range, a .. b: walking anything else is not built");
+    if (PS_TOK(ps).t != T_DOTDOT) {
+        if (PS_TOK(ps).t == T_MAX)
+            return parse_fail(ps, "a walk over an array runs once for each element: its count "
+                                  "bounds it, with no max");
+        if (PS_TOK(ps).t != T_LBRACE)
+            return parse_fail(ps, "a range, a .. b max N, or an array to walk and then {");
+        return parse_loop_tail(ps, n) != 0 ? 0 : n;
+    }
     if (parse_next(ps) != 0 || (n->a->next = parse_expr(ps)) == 0)
         return 0;
     if (parse_max(ps, n) != 0 || parse_loop_tail(ps, n) != 0)

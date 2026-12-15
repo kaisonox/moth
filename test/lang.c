@@ -1999,7 +1999,7 @@ static void test_loop(void)
            "unrolls past the instructions");
     /* what is not built */
     REFUSE("for k, v in m max 4 { }", 1, 6, "walk a table");
-    REFUSE("for x in m max 4 { }", 1, 12, "a range, a .. b");
+    REFUSE("for x in m max 4 { }", 1, 12, "its count bounds it, with no max");
     /* break and continue need a loop */
     REFUSE("break", 1, 1, "break is inside a loop");
     REFUSE("continue", 1, 1, "continue is inside a loop");
@@ -2363,6 +2363,96 @@ static void test_index_below(void)
     }
     EVAL("let a: u8[4]\na[3] = 7\nlet t = 0\nfor i in 0..4 max 300 { t += a[i] }\nreturn t", 7);
     FAULTS_AT("let a: u8[4]\nlet t = 0\nfor i in 0..5 max 300 { t += a[i] }\nreturn t", MOTH_LANG_RANGE, 3, 31);
+#undef HEAVY
+}
+
+/* `for x in a`: the elements of a let's array, the state's or a field's of
+   the context in order, its count the bound; x is a[i] as pass i starts. */
+static void test_walk(void)
+{
+    /* a body past what unrolls in 32 copies, so the VM repeats the walk */
+#define HEAVY "t += t * 3 + t * 5 + t * 7 + t * 11 + t * 13 + t * 17 + t * 19 + t * 23\n"
+#define U1 "u += u * 3 + u * 5 + u * 7 + u * 11 + u * 13 + u * 17 + u * 19 + u * 23\n"
+#define U4 U1 U1 U1 U1
+    static const char *const both[] = {
+        /* in order, an element read as its width and sign says */
+        "let a: s8[4]\na[0] = -1\na[1] = 2\na[2] = -3\na[3] = 4\nlet t = 0\nlet u = 0\n"
+        "for x in a { t = t * 10 + 5 + x\n%s }\nreturn t",
+        /* x as the pass starts: a write to a[i] leaves it, one to a later element is seen */
+        "let a: u64[4]\na[0] = 1\nlet t = 0\nlet u = 0\n"
+        "for x in a { a[0] = 9\na[3] = 7\nt = t * 10 + x\n%s }\nreturn t",
+        /* break, continue, and an else the count steps over */
+        "let a: u64[6]\nfor i in 0..6 max 6 { a[i] = i }\nlet t = 0\nlet u = 0\n"
+        "for x in a { if x == 1 { continue }\nif x == 4 { break }\nt = t * 10 + x\n%s } else { t = 99 }\nreturn t",
+        "let a: u64[3]\nlet t = 0\nlet u = 0\nfor x in a { t += 1\n%s } else { t = 99 }\nreturn t",
+        /* the state's array */
+        "global wk1: s64[4]\nwk1[1] = -5\nwk1[3] = 6\nlet t = 0\nlet u = 0\nfor x in wk1 { t = t * 10 + x\n%s }\nreturn t",
+        /* nested, over the same array */
+        "let a: u8[3]\na[0] = 1\na[1] = 2\na[2] = 3\nlet t = 0\nlet u = 0\n"
+        "for x in a { for y in a { t = t * 2 + x * y }\n%s }\nreturn t",
+    };
+    static const int64_t want[] = { 4729, 1007, 23, 3, -494, 913 };
+    trec ctx;
+    moth_lang_fault lf;
+    uint64_t v, r;
+    char src[512];
+    uint32_t i;
+
+    for (i = 0; i < sizeof(both) / sizeof(both[0]); i++) {
+        snprintf(src, sizeof(src), both[i], "");
+        EVAL(src, (uint64_t)want[i]);
+        CHECK_EQ(repeats_of(src, &r, __LINE__), 0);
+        snprintf(src, sizeof(src), both[i], U4);
+        EVAL(src, (uint64_t)want[i]);
+        CHECK_EQ(repeats_of(src, &r, __LINE__), 1);
+    }
+    /* an array declared in the body of a loop around it is weighed there
+       before it is in scope: 32 copies of the walk, so the loop around is
+       repeated; and with a body past what unrolls, each repeated */
+    CHECK_EQ(repeats_of("let t = 0\nfor i in 0..2 max 2 { let a: u64[32]\na[31] = i + 1\nfor x in a { t += x } }\n"
+                        "return t", &r, __LINE__), 1);
+    CHECK_EQ(r, 3);
+    CHECK_EQ(repeats_of("let t = 0\nlet u = 0\nfor i in 0..2 max 2 { let a: u64[32]\na[31] = i + 1\n"
+                        "for x in a { t += x\n" U4 "} }\nreturn t", &r, __LINE__), 2);
+    CHECK_EQ(r, 3);
+    /* the walk the VM repeats reads its element with no test of the index:
+       the same as a range's name into the array, not a test more */
+    CHECK_EQ(insns_of("let a: u8[256]\nlet t = 0\nfor x in a { t += x\n" HEAVY "}\nreturn t", __LINE__),
+             insns_of("let a: u8[256]\nlet t = 0\nfor i in 0..256 max 256 { let x = a[i]\nt += x\n" HEAVY "}\nreturn t",
+                      __LINE__));
+
+    /* a field of the context that takes an index */
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.v[0] = 5; ctx.v[1] = 6; ctx.v[2] = 7; ctx.v[3] = 8; ctx.v[4] = 9; ctx.v[5] = 10;
+    CHECK_EQ(ctx_run("global wk2: u64\nhost.later(1, fn(e) { let t = 0\nfor x in e.v { t = t * 100 + x }\nwk2 += t })",
+                     &ctx, "wk2", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 50607080910ull);
+    CHECK_EQ(ctx_run("global wk3: u64\nhost.later(1, fn(e) { let t = 0\nlet u = 0\n"
+                     "for x in e.v { t = t * 100 + x\n" U4 "}\nwk3 += t })",
+                     &ctx, "wk3", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 50607080910ull);
+    CHECK_EQ(ctx_run("global wk4: u64\nhost.later(1, fn(e) { for x in e.v { if x == 8 { break }\nwk4 += x } })",
+                     &ctx, "wk4", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 18);
+
+    /* what a walk is refused */
+    REFUSE("let a: u64[4]\nfor x in a max 4 { }", 2, 12, "its count bounds it, with no max");
+    REFUSE("let n = 4\nfor x in n { }", 2, 10, "for x in walks an array");
+    REFUSE("for x in 0 { }", 1, 10, "for x in walks an array");
+    REFUSE("for x in nowhere { }", 1, 10, "for x in walks an array");
+    REFUSE("for i in 0 5 max 5 { }", 1, 12, "a range, a .. b max N, or an array to walk");
+    REFUSE("let a: u64[4]\nfor x in a", 2, 11, "a range, a .. b max N, or an array to walk");
+    REFUSE("global wk5: u64\nfor x in wk5 { }", 2, 10, "for x in walks an array");
+    REFUSE("global wk6: u64\nhost.later(1, fn(e) { for x in e.x { } })", 2, 32, "for x in walks an array");
+    REFUSE("let a: u64[4]\nfor x in a { x = 1 }", 2, 14, "a loop's own name is read, not assigned");
+    REFUSE("let a: u64[4]\nfor x in a { x += 1 }", 2, 14, "a loop's own name is read, not assigned");
+    REFUSE("let a: u64[4]\nfor a in a { }", 2, 1, "already in scope");
+    REFUSE("let a: u64[4]\nfor x in a { for y in x { } }", 2, 23, "for x in walks an array");
+    REFUSE("let a: u64[4]\nfor x, y in a { }", 2, 6, "walk a table");
+    REFUSE("let a: u64[4]\nglobal wk7: u64\nhost.later(1, fn(e) { for x in a { wk7 += x } })", 3, 32,
+           "not an array");
+#undef U4
+#undef U1
 #undef HEAVY
 }
 
@@ -3574,6 +3664,7 @@ int main(void)
     test_own_calls();
     test_rolled();
     test_index_below();
+    test_walk();
     test_loop();
     test_ctx_index();
     test_ctx_widths();

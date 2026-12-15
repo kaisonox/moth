@@ -15,15 +15,90 @@
    a slot and adds 1 at the end of each copy. */
 #define GEN_COUNT_CAP   (1u << 20)
 
+/* `for x in a`: a walk over the array `a`, whose count bounds it. */
+static int gen_is_walk(const lang_node *n)
+{
+    return n->kind == N_FOR && n->a->next == 0;
+}
+
+/* The lists of statements a weighing is inside, innermost first: each from
+   `first` up to `at`, the statement it is weighing, so the lets before it.
+   The last, whose `up` is 0, is a gen_weigh's, of no list. */
+typedef struct gen_seen {
+    const lang_node *first, *at;
+    const struct gen_seen *up;
+} gen_seen;
+
+/* What a weighing is of: the code the loop it began at compiles in, whose
+   names in scope are those before that loop. */
+typedef struct gen_weigh {
+    gen_seen seen;
+    gen_comp *g;
+    gen_code *c;
+} gen_weigh;
+
+static const gen_weigh *gen_weigh_of(const gen_seen *s)
+{
+    while (s->up != 0)
+        s = s->up;
+    return (const gen_weigh *)s;
+}
+
+/* The count of the array `a` a walk names, as the names in scope say: a
+   let's, an array of the state's, or a field of the context's that takes an
+   index; 0 for any other. */
+static uint32_t gen_walk_count(gen_comp *g, gen_code *c, const lang_node *a)
+{
+    gen_meaning m;
+    uint32_t i, k = 0;
+
+    if (a->kind == N_NAME) {
+        switch (gen_name_of(g, c, a, &m)) {
+        case GEN_NAME_LOCAL:
+            return gen_array_width(m.l->type) != 0 ? m.l->count : 0;
+        case GEN_NAME_SYM:
+            return m.sym->count;
+        default:
+            return 0;
+        }
+    }
+    if (a->kind == N_DOT && a->a->kind == N_NAME && gen_name_of(g, c, a->a, 0) == GEN_NAME_CTX)
+        for (i = 0; i < c->ctx->nfields; i++)
+            if (lang_eq(a->name, a->nlen, c->ctx->fields[i].name))
+                k = c->ctx->fields[i].count;   /* the last of a name, as gen_ctx_field takes */
+    return k;
+}
+
+/* The count of a walk's array as it will compile: a let declared before it
+   in the lists a weighing is inside, the last of its name, which is not yet
+   in scope; else what the names in scope say. */
+static uint32_t gen_walk_trips(const lang_node *a, const gen_seen *up)
+{
+    const gen_weigh *w = gen_weigh_of(up);
+    const lang_node *s, *let;
+
+    if (a->kind == N_NAME)
+        for (; up->up != 0; up = up->up) {
+            for (let = 0, s = up->first; s != up->at; s = s->next)
+                if (s->kind == N_LET && s->nlen == a->nlen && lang_same(s->name, a->name, a->nlen))
+                    let = s;
+            if (let != 0)
+                return gen_array_width(let->type) != 0 ? (uint32_t)let->ival : 0;
+        }
+    return gen_walk_count(w->g, w->c, a);
+}
+
 /* The copies a loop is weighed by before it is compiled: its max, or the
    span of a range of two integers written as such when that is fewer. A
    bound that is a constant only once compiled, a name or a sum, does not
    lower it: then a loop around this one, weighing it before it is compiled,
-   sees what it will be. */
-static uint64_t gen_trips(const lang_node *n)
+   sees what it will be. A walk's is its array's count. */
+static uint64_t gen_trips(const lang_node *n, const gen_seen *up)
 {
     uint64_t trips = n->ival;
 
+    if (gen_is_walk(n))
+        return gen_walk_trips(n->a, up);
     if (n->kind == N_FOR && n->a->kind == N_INT && n->a->next->kind == N_INT) {
         int64_t span = (int64_t)n->a->next->ival - (int64_t)n->a->ival;
 
@@ -35,43 +110,47 @@ static uint64_t gen_trips(const lang_node *n)
     return trips;
 }
 
-static uint64_t gen_count(const lang_node *n, uint32_t unroll);
+static uint64_t gen_count(const lang_node *n, const gen_seen *up);
 
-/* What one copy of a loop's body weighs: a while's test is in each. */
-static uint64_t gen_loop_body(const lang_node *n, uint32_t unroll)
+/* What one copy of a loop's body weighs: a while's test is in each, and a
+   walk's read of its element, a[i]. */
+static uint64_t gen_loop_body(const lang_node *n, const gen_seen *up)
 {
-    return gen_count(n->b, unroll) + (n->kind == N_WHILE ? gen_count(n->a, unroll) : 0);
+    return gen_count(n->b, up) + (n->kind == N_WHILE ? gen_count(n->a, up) : 0) + (gen_is_walk(n) ? 2 : 0);
 }
 
-/* Whether the VM repeats loop `n`, past `unroll` nodes as copies, rather
-   than it unrolling; and into `*weight`, where that is not 0, what its body
-   weighs as it compiles: once where it is repeated, once where a range has no
-   copies, which is compiled where no run reaches, and else once for each copy.
-   gen_count and gen_loop both ask here, so what the loops around one counted
-   is what it is. */
-static int gen_loop_rolls(const lang_node *n, uint32_t unroll, uint64_t *weight)
+/* Whether the VM repeats loop `n`, whose body weighs `per` a copy, past the
+   compile's unroll nodes as copies, rather than it unrolling; and into
+   `*weight` what the loop weighs as it compiles: its body once where it is
+   repeated, once where a range has no copies, which is compiled where no run
+   reaches, and else once for each copy. gen_count and gen_loop both ask
+   here, so what the loops around one counted is what it is. */
+static int gen_loop_rolls(const lang_node *n, uint64_t per, uint64_t *weight, const gen_seen *up)
 {
-    uint64_t per = gen_loop_body(n, unroll), all = gen_trips(n) * per;
-    int rolls = all > unroll;
+    uint64_t all = gen_trips(n, up) * per;
+    int rolls = all > gen_weigh_of(up)->g->unroll;
 
-    if (weight != 0)
-        *weight = all == 0 || rolls ? per : all;
+    *weight = all == 0 || rolls ? per : all;
     return rolls;
 }
 
 /* The nodes of `n` and what follows it, to a cap, each as it compiles: a
    loop as gen_loop_rolls weighs it, so the loops around it weigh it as they
    will hold it. */
-static uint64_t gen_count(const lang_node *n, uint32_t unroll)
+static uint64_t gen_count(const lang_node *n, const gen_seen *up)
 {
+    gen_seen here;
     uint64_t k = 0, body;
 
+    here.first = n;
+    here.up = up;
     for (; n != 0 && k < GEN_COUNT_CAP; n = n->next) {
+        here.at = n;
         if (n->kind == N_FOR || n->kind == N_WHILE) {
-            gen_loop_rolls(n, unroll, &body);
-            k += 1 + gen_count(n->a, unroll) + body + gen_count(n->c, unroll);
+            gen_loop_rolls(n, gen_loop_body(n, &here), &body, &here);
+            k += 1 + gen_count(n->a, &here) + body + gen_count(n->c, &here);
         } else {
-            k += 1 + gen_count(n->a, unroll) + gen_count(n->b, unroll) + gen_count(n->c, unroll);
+            k += 1 + gen_count(n->a, &here) + gen_count(n->b, &here) + gen_count(n->c, &here);
         }
     }
     return k < GEN_COUNT_CAP ? k : GEN_COUNT_CAP;
@@ -81,16 +160,86 @@ static uint64_t gen_count(const lang_node *n, uint32_t unroll)
    no name and is tested before each copy; a for's name is a constant in
    each copy where its start is one, and otherwise lives in a slot. */
 typedef struct gen_range {
-    gen_local var;              /* a for's name */
+    gen_local var;              /* a for's name; a walk's index, which no name reaches */
     int64_t from;               /* its start, where that is a constant */
     uint64_t trips;             /* the copies at most: max, or a constant range's span if fewer */
-    int konst;                  /* the start is a constant */
-    int cut;                    /* the bound and not the range ends it, so its else may run */
     int ilim;                   /* the slot of the end, unless both ends are constants: a copy
                                    is then tested against it, as a while's is against its test */
     int ivar;                   /* the slot of the name, where its start is a value */
     uint32_t start;             /* where the loop's code begins, its range's included */
+    uint8_t konst;              /* the start is a constant */
+    uint8_t cut;                /* the bound and not the range ends it, so its else may run */
+    struct gen_walk *walk;      /* a walk's element, or 0 */
 } gen_range;
+
+/* A walk's element: `x`, the name its body reads it by, and `read`, a[i] of
+   the walk's index, which each pass reads into x's slot as it starts. */
+typedef struct gen_walk {
+    gen_local x;
+    lang_node idx, read;
+} gen_walk;
+
+/* The name of a walk's index: none a chunk can write. */
+static const char gen_walk_index[] = "for x in";
+
+/* A walk's range: from 0 to its array's count, its index the loop's name,
+   which the VM repeats from 0 and so is never past the count, and the
+   element read into x's slot, which every copy shares. */
+__attribute__((noinline)) static int gen_walk_range(gen_comp *g, gen_code *c, const lang_node *n,
+                                                    gen_range *rg)
+{
+    const lang_node *a = n->a;
+    gen_meaning m;
+    gen_walk *w;
+    uint32_t count;
+
+    if ((count = gen_walk_count(g, c, a)) == 0) {
+        if (a->kind == N_NAME && gen_name_of(g, c, a, &m) == GEN_NAME_OUTER && gen_array_width(m.l->type) != 0)
+            return gen_fail(g, a, GEN_CAP_ARRAY);
+        return gen_fail_start(g, a, "for x in walks an array: a let a: w[N], an array of the state, "
+                                    "or a field of the context that takes an index");
+    }
+    if ((w = gen_new(g, n, sizeof(*w))) == 0)
+        return -1;
+    rg->trips = count;
+    rg->konst = 1;
+    rg->cut = 0;                /* its count ends it, never its bound: an else is stepped over */
+    rg->var.name = gen_walk_index;
+    rg->var.nlen = sizeof(gen_walk_index) - 1;
+    rg->var.type = MOTH_T_U64;
+    rg->var.fixed = 1;
+    w->idx.kind = N_NAME;
+    w->idx.name = gen_walk_index;
+    w->idx.nlen = rg->var.nlen;
+    w->read.kind = a->kind == N_DOT ? N_CALL : N_INDEX;     /* c.f(i), or a[i] */
+    w->read.a = (lang_node *)a;
+    w->read.b = &w->idx;
+    w->idx.line = w->read.line = a->line;
+    w->idx.col = w->read.col = a->col;
+    w->x.name = n->name;
+    w->x.nlen = n->nlen;
+    w->x.fixed = 1;
+    if ((w->x.slot = gen_slot(g, c, n)) == 0)
+        return -1;
+    rg->walk = w;
+    return 0;
+}
+
+/* A walk's element at the start of a pass, read into x's slot: the scope
+   holds the index for this pass, and then x. */
+static int gen_walk_elem(gen_comp *g, gen_code *c, gen_walk *w)
+{
+    gen_val v;
+
+    if (gen_expr(g, c, &w->read, &v) != 0 || gen_inreg(g, c, &v, &w->read) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, v.reg, w->x.slot, 0)) != 0)
+        return -1;
+    gen_free(c, &v);
+    w->x.type = v.type;
+    w->x.next = c->locals;
+    c->locals = &w->x;
+    return 0;
+}
 
 /* A for's range into `rg`: its ends worked out, and kept in slots where
    they are values. A while's is its max and a test. */
@@ -105,10 +254,12 @@ static int gen_loop_range(gen_comp *g, gen_code *c, const lang_node *n, gen_rang
     rg->cut = 1;
     if (n->kind != N_FOR)
         return 0;
-    from = n->a;
-    to = n->a->next;
     if (gen_local_find(c, n->name, n->nlen) != 0)
         return gen_fail(g, n, "a let by this name is already in scope");
+    if (gen_is_walk(n))
+        return gen_walk_range(g, c, n, rg);
+    from = n->a;
+    to = n->a->next;
     if (gen_expr(g, c, from, &a) != 0 || gen_expr(g, c, to, &b) != 0)
         return -1;
     if (!gen_is_int(a.type) || !gen_is_int(b.type))
@@ -264,6 +415,8 @@ __attribute__((noinline)) static int gen_loop_rolled(gen_comp *g, gen_code *c, c
         c->locals = &rg->var;
     }
     gen_reg_free(c, rc);
+    if (rg->walk != 0 && gen_walk_elem(g, c, rg->walk) != 0)
+        return -1;
     if (n->kind != N_FOR && gen_branch(g, c, n->a, 0, out) != 0)       /* false: it ends */
         return -1;
     c->brk = out;
@@ -372,6 +525,8 @@ static int gen_loop_unrolled(gen_comp *g, gen_code *c, const lang_node *n, gen_r
             rg->var.k = rg->konst ? (int64_t)((uint64_t)rg->from + i) : 0;
             rg->var.next = scope;
             c->locals = &rg->var;
+            if (rg->walk != 0 && gen_walk_elem(g, c, rg->walk) != 0)
+                return -1;
         }
         c->brk = out;
         c->cont = nxt;
@@ -410,6 +565,21 @@ static int gen_loop_unrolled(gen_comp *g, gen_code *c, const lang_node *n, gen_r
     return 0;
 }
 
+/* Whether the VM repeats loop `n`, weighed in the code it compiles in, with
+   the names before it in scope: off the compiler's recursive path, so its
+   frame holds the weighing's root only while it weighs. */
+__attribute__((noinline)) static int gen_loop_repeats(gen_comp *g, gen_code *c, const lang_node *n)
+{
+    gen_weigh w;
+    uint64_t weight;
+
+    w.seen.first = w.seen.at = 0;
+    w.seen.up = 0;
+    w.g = g;
+    w.c = c;
+    return gen_loop_rolls(n, gen_loop_body(n, &w.seen), &weight, &w.seen);
+}
+
 __attribute__((noinline)) int gen_loop(gen_comp *g, gen_code *c, const lang_node *n)
 {
     uint32_t frame = c->frame;
@@ -420,7 +590,7 @@ __attribute__((noinline)) int gen_loop(gen_comp *g, gen_code *c, const lang_node
         return -1;
     /* past a few copies, the VM repeats it; a range of no copies, which
        gen_trips may not know of, is its body once wherever it is */
-    if (rg.trips != 0 && gen_loop_rolls(n, g->unroll, 0))
+    if (rg.trips != 0 && gen_loop_repeats(g, c, n))
         r = gen_loop_rolled(g, c, n, &rg);
     else
         r = gen_loop_unrolled(g, c, n, &rg);

@@ -62,6 +62,7 @@
 "f("
 "g("
 "for i in "
+"for x in a "
 "while "
 " max 4 "
 ".."
