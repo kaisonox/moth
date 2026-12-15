@@ -46,12 +46,14 @@ static const gen_weigh *gen_weigh_of(const gen_seen *s)
 
 /* The count of the array `a` a walk names, as the names in scope say: a
    let's, an array of the state's, or a field of the context's that takes an
-   index; 0 for any other. */
+   index; or a list's; 0 for any other. */
 static uint32_t gen_walk_count(gen_comp *g, gen_code *c, const lang_node *a)
 {
     gen_meaning m;
     uint32_t i, k = 0;
 
+    if (a->kind == N_LIST)
+        return (uint32_t)a->ival;
     if (a->kind == N_NAME) {
         switch (gen_name_of(g, c, a, &m)) {
         case GEN_NAME_LOCAL:
@@ -169,24 +171,88 @@ typedef struct gen_range {
     uint32_t start;             /* where the loop's code begins, its range's included */
     uint8_t konst;              /* the start is a constant */
     uint8_t cut;                /* the bound and not the range ends it, so its else may run */
+    uint8_t rolls;              /* the VM repeats it */
     struct gen_walk *walk;      /* a walk's element, or 0 */
 } gen_range;
 
 /* A walk's element: `x`, the name its body reads it by, and `read`, a[i] of
-   the walk's index, which each pass reads into x's slot as it starts. */
+   the walk's index, which each pass reads into x's slot as it starts. A
+   list's values are worked out before its first pass, into `k` where a copy
+   of an unrolled walk knows one, and else into `arr`, an array no name
+   reaches, where `ran` says so. */
 typedef struct gen_walk {
-    gen_local x;
-    lang_node idx, read;
+    gen_local x, arr;
+    lang_node idx, read, name;
+    int64_t *k;
+    uint8_t *ran;
 } gen_walk;
 
-/* The name of a walk's index: none a chunk can write. */
+/* The names of a walk's index and a list's array: none a chunk can write. */
 static const char gen_walk_index[] = "for x in";
+static const char gen_walk_list[] = "for x in [";
+
+/* A list's values, each worked out in turn before the walk's first pass,
+   their type x's, an s64 when every one is one and else a u64: a constant
+   kept for a copy to know, and any other, or every one where the VM repeats
+   the walk, stored into the list's array, 8 bytes each. */
+__attribute__((noinline)) static int gen_walk_values(gen_comp *g, gen_code *c, const lang_node *list,
+                                                     gen_walk *w, int rolls)
+{
+    uint32_t n = (uint32_t)list->ival, size = n * 8u, i;
+    const lang_node *e;
+    gen_val v;
+
+    if ((w->k = gen_new(g, list, n * (uint32_t)(sizeof(*w->k) + 1))) == 0)
+        return -1;
+    w->ran = (uint8_t *)(w->k + n);
+    w->x.type = MOTH_T_S64;
+    for (i = 0, e = list->a; e != 0; i++, e = e->next) {
+        if (gen_expr(g, c, e, &v) != 0)
+            return -1;
+        if (!gen_is_int(v.type))
+            return gen_fail_start(g, e, "a list walked holds integers");
+        if (v.type == MOTH_T_U64)
+            w->x.type = MOTH_T_U64;
+        w->k[i] = v.k;
+        w->ran[i] = rolls || !gen_konst(&v);
+        if (!w->ran[i])
+            continue;
+        if (w->arr.slot == 0) {
+            if (c->frame + size > MOTH_STACK)
+                return gen_fail_plain(g, list, "a program's values past its 512-byte stack");
+            c->frame += size;
+            if (c->frame > c->frame_max)
+                c->frame_max = c->frame;
+            w->arr.slot = -(int)c->frame;
+        }
+        if (gen_konst(&v) && gen_fits32(v.k)) {
+            if (gen_emit(g, c, GEN_INSN(ISA_ST | ISA_MEM | ISA_DW, GEN_FP, 0, w->arr.slot + (int)i * 8,
+                                        (int32_t)v.k)) != 0)
+                return -1;
+            continue;
+        }
+        if (gen_inreg(g, c, &v, e) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, v.reg, w->arr.slot + (int)i * 8, 0)) != 0)
+            return -1;
+        gen_free(c, &v);
+    }
+    w->arr.name = w->name.name = gen_walk_list;
+    w->arr.nlen = w->name.nlen = sizeof(gen_walk_list) - 1;
+    w->arr.type = MOTH_T_U8_ARRAY;
+    w->arr.count = n;
+    w->arr.elem = 8;
+    w->arr.esign = w->x.type == MOTH_T_S64;
+    w->name.kind = N_NAME;
+    w->name.line = list->line;
+    w->name.col = list->col;
+    return 0;
+}
 
 /* A walk's range: from 0 to its array's count, its index the loop's name,
    which the VM repeats from 0 and so is never past the count, and the
    element read into x's slot, which every copy shares. */
 __attribute__((noinline)) static int gen_walk_range(gen_comp *g, gen_code *c, const lang_node *n,
-                                                    gen_range *rg)
+                                                    gen_range *rg, int rolls)
 {
     const lang_node *a = n->a;
     gen_meaning m;
@@ -197,7 +263,7 @@ __attribute__((noinline)) static int gen_walk_range(gen_comp *g, gen_code *c, co
         if (a->kind == N_NAME && gen_name_of(g, c, a, &m) == GEN_NAME_OUTER && gen_array_width(m.l->type) != 0)
             return gen_fail(g, a, GEN_CAP_ARRAY);
         return gen_fail_start(g, a, "for x in walks an array: a let a: w[N], an array of the state, "
-                                    "or a field of the context that takes an index");
+                                    "a field of the context that takes an index, or a list, [a, b]");
     }
     if ((w = gen_new(g, n, sizeof(*w))) == 0)
         return -1;
@@ -212,25 +278,42 @@ __attribute__((noinline)) static int gen_walk_range(gen_comp *g, gen_code *c, co
     w->idx.name = gen_walk_index;
     w->idx.nlen = rg->var.nlen;
     w->read.kind = a->kind == N_DOT ? N_CALL : N_INDEX;     /* c.f(i), or a[i] */
-    w->read.a = (lang_node *)a;
+    w->read.a = a->kind == N_LIST ? &w->name : (lang_node *)a;
     w->read.b = &w->idx;
     w->idx.line = w->read.line = a->line;
     w->idx.col = w->read.col = a->col;
     w->x.name = n->name;
     w->x.nlen = n->nlen;
     w->x.fixed = 1;
-    if ((w->x.slot = gen_slot(g, c, n)) == 0)
+    if (a->kind == N_LIST && gen_walk_values(g, c, a, w, rolls) != 0)
+        return -1;
+    /* x has a slot of its own, but in a copy of an unrolled list's walk */
+    if ((a->kind != N_LIST || rolls) && (w->x.slot = gen_slot(g, c, n)) == 0)
         return -1;
     rg->walk = w;
     return 0;
 }
 
 /* A walk's element at the start of a pass, read into x's slot: the scope
-   holds the index for this pass, and then x. */
-static int gen_walk_elem(gen_comp *g, gen_code *c, gen_walk *w)
+   holds the index for this pass, `i`, and then x. In a copy of an unrolled
+   list's walk, x is the copy's value: a constant it knows, or where its
+   value was stored. */
+static int gen_walk_elem(gen_comp *g, gen_code *c, gen_walk *w, const gen_local *i)
 {
     gen_val v;
 
+    if (w->k != 0 && i->konst) {
+        w->x.konst = !w->ran[i->k];
+        w->x.k = w->k[i->k];
+        w->x.slot = w->ran[i->k] ? w->arr.slot + (int)i->k * 8 : 0;
+        w->x.next = c->locals;
+        c->locals = &w->x;
+        return 0;
+    }
+    if (w->k != 0) {
+        w->arr.next = c->locals;
+        c->locals = &w->arr;
+    }
     if (gen_expr(g, c, &w->read, &v) != 0 || gen_inreg(g, c, &v, &w->read) != 0 ||
         gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, v.reg, w->x.slot, 0)) != 0)
         return -1;
@@ -243,12 +326,13 @@ static int gen_walk_elem(gen_comp *g, gen_code *c, gen_walk *w)
 
 /* A for's range into `rg`: its ends worked out, and kept in slots where
    they are values. A while's is its max and a test. */
-static int gen_loop_range(gen_comp *g, gen_code *c, const lang_node *n, gen_range *rg)
+static int gen_loop_range(gen_comp *g, gen_code *c, const lang_node *n, gen_range *rg, int rolls)
 {
     const lang_node *from, *to;
     gen_val a, b;
 
     __builtin_memset(rg, 0, sizeof(*rg));
+    rg->rolls = (uint8_t)rolls;
     rg->start = c->n;
     rg->trips = n->ival;
     rg->cut = 1;
@@ -257,7 +341,7 @@ static int gen_loop_range(gen_comp *g, gen_code *c, const lang_node *n, gen_rang
     if (gen_local_find(c, n->name, n->nlen) != 0)
         return gen_fail(g, n, "a let by this name is already in scope");
     if (gen_is_walk(n))
-        return gen_walk_range(g, c, n, rg);
+        return gen_walk_range(g, c, n, rg, rolls);
     from = n->a;
     to = n->a->next;
     if (gen_expr(g, c, from, &a) != 0 || gen_expr(g, c, to, &b) != 0)
@@ -415,7 +499,7 @@ __attribute__((noinline)) static int gen_loop_rolled(gen_comp *g, gen_code *c, c
         c->locals = &rg->var;
     }
     gen_reg_free(c, rc);
-    if (rg->walk != 0 && gen_walk_elem(g, c, rg->walk) != 0)
+    if (rg->walk != 0 && gen_walk_elem(g, c, rg->walk, &rg->var) != 0)
         return -1;
     if (n->kind != N_FOR && gen_branch(g, c, n->a, 0, out) != 0)       /* false: it ends */
         return -1;
@@ -525,7 +609,7 @@ static int gen_loop_unrolled(gen_comp *g, gen_code *c, const lang_node *n, gen_r
             rg->var.k = rg->konst ? (int64_t)((uint64_t)rg->from + i) : 0;
             rg->var.next = scope;
             c->locals = &rg->var;
-            if (rg->walk != 0 && gen_walk_elem(g, c, rg->walk) != 0)
+            if (rg->walk != 0 && gen_walk_elem(g, c, rg->walk, &rg->var) != 0)
                 return -1;
         }
         c->brk = out;
@@ -586,11 +670,13 @@ __attribute__((noinline)) int gen_loop(gen_comp *g, gen_code *c, const lang_node
     gen_range rg;
     int r;
 
-    if (gen_loop_range(g, c, n, &rg) != 0)
+    /* past a few copies, the VM repeats it, as the names before it say, so
+       weighed before its range is worked out, which a list's walk needs; a
+       range of no copies, which gen_trips may not know of, is its body once
+       wherever it is */
+    if (gen_loop_range(g, c, n, &rg, gen_loop_repeats(g, c, n)) != 0)
         return -1;
-    /* past a few copies, the VM repeats it; a range of no copies, which
-       gen_trips may not know of, is its body once wherever it is */
-    if (rg.trips != 0 && gen_loop_repeats(g, c, n))
+    if (rg.trips != 0 && rg.rolls)
         r = gen_loop_rolled(g, c, n, &rg);
     else
         r = gen_loop_unrolled(g, c, n, &rg);

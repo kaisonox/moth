@@ -2529,6 +2529,63 @@ static void test_walk(void)
 #undef HEAVY
 }
 
+/* `for x in [a, b, c]`: the list worked out once, in order, before the
+   first pass; x each value in turn. Unrolled, a constant is a constant in
+   its copy; repeated by the VM, the values are an array it reads untested. */
+static void test_walk_list(void)
+{
+#define U1 "u += u * 3 + u * 5 + u * 7 + u * 11 + u * 13 + u * 17 + u * 19 + u * 23\n"
+#define U4 U1 U1 U1 U1
+    static const char *const both[] = {
+        "let t = 0\nlet u = 0\nlet z = 4\nfor x in [1, z, -3, z * 10] { t = t * 10 + x\n%s }\nreturn t",
+        /* worked out before the first pass: the body's writes come after */
+        "let t = 0\nlet u = 0\nfor x in [t + 1, t + 2] { t += x * 100\n%s }\nreturn t",
+        /* an index by x, proved where a copy knows it */
+        "let h: u64[8]\nlet u = 0\nfor f in [1, 5, 7] { h[f] += f\n%s }\nreturn h[1] + h[5] * 10 + h[7] * 100",
+        /* break, continue, and an else no pass reaches */
+        "let t = 0\nlet u = 0\nfor x in [3, 4, 5, 6] { if x == 4 { continue }\nif x == 6 { break }\nt = t * 10 + x\n%s } else { t = 1 }\nreturn t",
+        /* of s64, or of u64 when a value is one */
+        "let t = 0\nlet u = 0\nfor x in [-1, 2] { if x < 0 { t += 1 }\n%s }\nreturn t",
+        "let t = 0\nlet u = 0\nfor x in [-1, 2, 0xffffffffffffffff] { if x < 0 { t += 1 }\n%s }\nreturn t",
+        /* inside an unrolled loop, values its copy knows */
+        "let t = 0\nlet u = 0\nfor i in 0..3 max 3 { for x in [i, i * 10] { t = t * 10 + x\n%s } }\nreturn t",
+        /* a value 8 bytes wide, past what an instruction's 32 bits carry */
+        "let t = 0\nlet u = 0\nfor x in [0x123456789, 1] { t += x\n%s }\nreturn t",
+    };
+    static const int64_t want[] = { 1410, 300, 751, 35, 1, 0, 2040, 0x12345678a };
+    char src[1024];
+    uint64_t r;
+    uint32_t i;
+
+    for (i = 0; i < sizeof(both) / sizeof(both[0]); i++) {
+        snprintf(src, sizeof(src), both[i], "");
+        EVAL(src, (uint64_t)want[i]);
+        snprintf(src, sizeof(src), both[i], U4);
+        EVAL(src, (uint64_t)want[i]);
+        CHECK(repeats_of(src, &r, __LINE__) >= 1);
+    }
+    CHECK_EQ(repeats_of("let t = 0\nfor x in [1, 2, 3] { t += x }\nreturn t", &r, __LINE__), 0);
+    CHECK_EQ(r, 6);
+
+    /* unrolled over constants, x is each: the same code as writing them out */
+    CHECK_EQ(insns_of("let h: u64[8]\nfor f in [1, 5, 7] { h[f] += f }\nreturn h[5]", __LINE__),
+             insns_of("let h: u64[8]\nh[1] += 1\nh[5] += 5\nh[7] += 7\nreturn h[5]", __LINE__));
+    /* repeated, x is read with no test, as a walk over an array is */
+    CHECK_EQ(insns_of("let t = 0\nlet u = 0\nfor x in [1, 2, 3] { t += x\n" U4 "}\nreturn t", __LINE__),
+             insns_of("let a: u64[3] = [1, 2, 3]\nlet t = 0\nlet u = 0\nfor x in a { t += x\n" U4 "}\nreturn t",
+                      __LINE__));
+    /* a value an unrolled copy knows, past an array: a fault where it runs, as repeated */
+    FAULTS("let h: u64[4]\nfor f in [1, 9] { h[f] += 1 }\nreturn 0", MOTH_LANG_RANGE);
+    FAULTS("let h: u64[4]\nlet u = 0\nfor f in [1, 9] { h[f] += 1\n" U4 "}\nreturn 0", MOTH_LANG_RANGE);
+
+    REFUSE("for x in [1, true] { }", 1, 14, "a list walked holds integers");
+    REFUSE("for x in [1, 2] max 2 { }", 1, 17, "its count bounds it, with no max");
+    REFUSE("for x in [1, 2] { x = 3 }", 1, 19, "a loop's own name is read, not assigned");
+    REFUSE("let t = 0\nfor x in [1, 2] { t += 1 }\nreturn x", 3, 8, "no such name");
+#undef U4
+#undef U1
+}
+
 static void test_rolled(void)
 {
     const char *in_host =
@@ -3739,6 +3796,7 @@ int main(void)
     test_index_below();
     test_list_fill();
     test_walk();
+    test_walk_list();
     test_loop();
     test_ctx_index();
     test_ctx_widths();
