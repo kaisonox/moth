@@ -142,6 +142,12 @@ int gen_compile_fn(gen_comp *g, gen_code *outer, const moth_ctx_type *ctx, const
 
 /* ---- gen_expr.c --------------------------------------------------------- */
 
+/* Where the elements of an array lie: a let's on the stack, a field's in
+   the context, a name's of the state in its table. */
+enum { GEN_IN_STACK, GEN_IN_CTX, GEN_IN_STATE };
+
+int gen_index_check(gen_comp *g, gen_code *c, uint8_t in, uint32_t count, const lang_node *at,
+                    const lang_node *idx, gen_val *iv);
 int gen_touch_global(gen_comp *g, gen_code *c, const gen_sym *sym, int set, const lang_node *at);
 uint8_t gen_size_of(uint8_t elem);
 uint8_t gen_elem_load(const gen_local *l);

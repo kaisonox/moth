@@ -228,6 +228,30 @@ uint8_t gen_elem_load(const gen_local *l)
     return (uint8_t)(ISA_LDX | (l->esign && l->elem < 8 ? ISA_MEMSX : ISA_MEM) | gen_size_of(l->elem));
 }
 
+/* *iv, the value of `idx`, as an index of `count` elements that lie `in`
+   (GEN_IN_*): a constant inside them, which an address takes as an offset;
+   or a value in a register, which the run tests against the count, read as
+   unsigned, so a negative one is past it too. A constant past them is
+   refused at `at`, unless only a copy of an unrolled loop knows it: that
+   copy ends the run there, as the loop the VM repeats would, and *iv is 0,
+   the element no run reaches. Every array is indexed through it. */
+int gen_index_check(gen_comp *g, gen_code *c, uint8_t in, uint32_t count, const lang_node *at,
+                    const lang_node *idx, gen_val *iv)
+{
+    if (!gen_is_int(iv->type))
+        return gen_fail_plain(g, idx, "an index is an integer");
+    if (gen_konst(iv)) {
+        if ((uint64_t)iv->k < count)
+            return 0;
+        if (iv->known == GEN_AT_COMPILE)
+            return in == GEN_IN_CTX ? gen_fail(g, at, "an index outside the field's count")
+                                    : gen_fail_plain(g, at, "an index outside the array");
+        iv->k = 0;
+        return gen_fault_now(g, c, MOTH_LANG_RANGE, at);
+    }
+    return gen_inreg(g, c, iv, at) != 0 ? -1 : gen_range_check(g, c, iv->reg, count, at);
+}
+
 /* Why `n`, a[i], indexes no array of a let: one a literal would capture is
    not one it may. */
 __attribute__((noinline)) static int gen_index_refused(gen_comp *g, gen_code *c, const lang_node *n)
@@ -240,12 +264,8 @@ __attribute__((noinline)) static int gen_index_refused(gen_comp *g, gen_code *c,
 }
 
 /* Where `a[i]` is: `*reg` a register holding its address, or -1 and `*off`
-   an offset off the frame when the index is a constant. An index that is not
-   ends the run with MOTH_LANG_RANGE when it is past the last element; it is
-   read as unsigned, so a negative one is past it too. A constant one past it
-   is refused, unless it is a constant only in this copy of an unrolled loop:
-   that copy ends the run where it runs, as the loop the VM repeats would,
-   and one a test steps over does nothing. */
+   an offset off the frame when the index is a constant, read as
+   gen_index_check says. */
 __attribute__((noinline)) int gen_index_at(gen_comp *g, gen_code *c, const lang_node *n,
                                            const gen_local **out, int *reg, int *off)
 {
@@ -258,25 +278,14 @@ __attribute__((noinline)) int gen_index_at(gen_comp *g, gen_code *c, const lang_
         gen_array_width(l->type) == 0)
         return gen_index_refused(g, c, n);
     *out = l;
-    if (gen_expr(g, c, n->b, &iv) != 0)
+    if (gen_expr(g, c, n->b, &iv) != 0 ||
+        gen_index_check(g, c, GEN_IN_STACK, l->count, n, n->b, &iv) != 0)
         return -1;
-    if (!gen_is_int(iv.type))
-        return gen_fail_plain(g, n->b, "an index is an integer");
     if (gen_konst(&iv)) {
         *reg = -1;
-        if ((uint64_t)iv.k < l->count) {
-            *off = l->slot + (int)(iv.k * (int64_t)l->elem);
-            return 0;
-        }
-        if (iv.known == GEN_AT_COMPILE)
-            return gen_fail_plain(g, n, "an index outside the array");
-        *off = l->slot;                 /* the element no run reaches: the first */
-        return gen_fault_now(g, c, MOTH_LANG_RANGE, n);
+        *off = l->slot + (int)(iv.k * (int64_t)l->elem);
+        return 0;
     }
-    if (gen_inreg(g, c, &iv, n) != 0)
-        return -1;
-    if (gen_range_check(g, c, iv.reg, l->count, n) != 0)
-        return -1;
     /* r10 and the slot first: the load sees where the array is, and counts
        it in the frame a call of the program's own goes below */
     if ((r = gen_reg(g, c, n)) < 0 ||
@@ -304,26 +313,13 @@ __attribute__((noinline)) gen_sym *gen_state_array(gen_comp *g, gen_code *c, con
     return m.sym;
 }
 
-/* The index of `n`, an element of the array of the state `sym`, into *iv: a
-   constant, which a load proves, or a value in a register, tested against
-   the count as it runs. A constant one past the count is refused, unless
-   only this copy of an unrolled loop knows it, which ends the run where it
-   runs, as a[i] of a let does. */
+/* The index of `n`, an element of the array of the state `sym`, into *iv,
+   as gen_index_check reads it: a constant a load proves, or a value. */
 int gen_state_index(gen_comp *g, gen_code *c, const lang_node *n, const gen_sym *sym, gen_val *iv)
 {
     if (gen_expr(g, c, n->b, iv) != 0)
         return -1;
-    if (!gen_is_int(iv->type))
-        return gen_fail_plain(g, n->b, "an index is an integer");
-    if (gen_konst(iv)) {
-        if ((uint64_t)iv->k < sym->count)
-            return 0;
-        if (iv->known == GEN_AT_COMPILE)
-            return gen_fail_plain(g, n, "an index outside the array");
-        iv->k = 0;                      /* the element no run reaches: the first */
-        return gen_fault_now(g, c, MOTH_LANG_RANGE, n);
-    }
-    return gen_inreg(g, c, iv, n) != 0 ? -1 : gen_range_check(g, c, iv->reg, sym->count, n);
+    return gen_index_check(g, c, GEN_IN_STATE, sym->count, n, n->b, iv);
 }
 
 /* The address of element *iv of `sym`, this CPU's for a percpu one, into a
@@ -557,32 +553,20 @@ __attribute__((noinline)) int gen_ctx_index(gen_comp *g, gen_code *c, const lang
         return gen_fail(g, callee, "this field takes no index");
     if (n->b == 0 || n->b->next != 0)
         return gen_fail(g, callee, "an indexed field takes one index");
-    if (gen_expr(g, c, n->b, &iv) != 0)
+    if (gen_expr(g, c, n->b, &iv) != 0 ||
+        gen_index_check(g, c, GEN_IN_CTX, f->count, callee, n->b, &iv) != 0)
         return -1;
-    if (!gen_is_int(iv.type))
-        return gen_fail_plain(g, n->b, "an index is an integer");
     w = gen_field_width(f->type, &sg);
     v->known = GEN_AT_RUN;
-    /* a constant one is an offset, and the load proves the read; one past
-       the count is refused, unless only this copy of an unrolled loop
-       knows it, which ends the run where it runs, as a[i] does */
+    /* a constant one is an offset, and the load proves the read */
     if (gen_konst(&iv)) {
-        int64_t k = (uint64_t)iv.k < f->count ? iv.k : 0;
-
-        if (k != iv.k) {
-            if (iv.known == GEN_AT_COMPILE)
-                return gen_fail(g, callee, "an index outside the field's count");
-            if (gen_fault_now(g, c, MOTH_LANG_RANGE, callee) != 0)
-                return -1;
-        }
         if ((r = gen_reg(g, c, n)) < 0)
             return -1;
-        return gen_field_load(g, c, f, r, GEN_CTX, f->off + (int)w * (int)k, v);
+        return gen_field_load(g, c, f, r, GEN_CTX, f->off + (int)w * (int)iv.k, v);
     }
-    /* one that is a value is tested against the count, read as unsigned,
-       scaled by the width, and the read is checked where it lands as it runs */
-    if (gen_range_check(g, c, iv.reg, f->count, callee) != 0 ||
-        (w > 1 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_LSH, iv.reg, 0, 0,
+    /* one that is a value is scaled by the width, and the read is checked
+       where it lands as it runs */
+    if ((w > 1 && gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_LSH, iv.reg, 0, 0,
                                           w == 8 ? 3 : w == 4 ? 2 : 1)) != 0) ||
         gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_ADD, iv.reg, GEN_CTX, 0, 0)) != 0)
         return -1;
