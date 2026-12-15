@@ -90,7 +90,8 @@ enum {
     GEN_BUILTIN_STARTS,     /* starts(b, "…") */
     GEN_BUILTIN_SWAP,       /* swap(g, v) */
     GEN_BUILTIN_CAS,        /* cas(g, old, new) */
-    GEN_BUILTIN_CONV        /* u8(x) … s64(x) */
+    GEN_BUILTIN_CONV,       /* u8(x) … s64(x) */
+    GEN_BUILTIN_LOG2        /* log2(x) */
 };
 
 #define GEN_TOO_DEEP "functions and loops the VM runs, inside one another, past 8 deep"

@@ -369,6 +369,13 @@ in the low half of 64 bits reads `-100` as `0xffffff9c`, so `s32(e.v(0)) ==
 -100` is the comparison that holds; one declared `s32` reads `-100` (§10). A mask does not do it: `e.v(0) & 0xffffffff` is
 still `0xffffff9c`.
 
+`log2(e)` is the place of the highest bit of `e` that is 1, read as
+unsigned, a `u64`: `log2(1)` is 0, `log2(1000)` is 9, `log2(-1)` is 63. `log2(0)`
+is 0, as `log2(1)` is, so the first bucket of a power-of-two histogram,
+`h[log2(ns)] += 1` with `h: u64[64]`, counts both. A constant folds; any other
+value takes twenty instructions, a binary search over its bits, and a run
+takes no more than twenty steps of them.
+
 Signedness follows C: a comparison or a shift is unsigned when either side is.
 
 | Operation | Answers |
@@ -661,7 +668,6 @@ advance that this table should exist.
 | per-thread storage | a host that names a thread, and a key it gives the language |
 | an array captured, `let b: u8[16] = "…"` read in a literal | a chunk whose callback needs an array of the code around it, such as a name to compare a field with. The block holds eight values, 64 bytes, and the literal copies it onto its stack as it starts, two instructions each 8 bytes; an array would make it up to 256 bytes, and a `when` that compares a field with it would be a test of `MOTH_CAP` for each word the field is loaded in, as `c.comm == "bash"` is a test for each |
 | an array past 256 bytes, built from others, walked by `for x in`, or narrower than `u64` in the state | a chunk that needs it, against the 512-byte stack. Every width is built in a `let`, and `u64` and `s64` in the state, and indexing: a constant index is an offset and costs nothing, while one that is not costs 8 instructions — the test, the fault it jumps over, and working the address out — and 256 bytes is half of what one path of a program may hold |
-| `log2(x)`, the bucket of a power-of-two histogram | a chunk on a hot path where the bucket's cost matters. Written in the language it is a binary search of six `if`s, about 67 instructions, where an instruction of the VM's would be one: `h[log2(ns)] += 1` works today with that function in place of the built-in |
 | whether `x / 0` is worth an instruction on every division | the count of divisions by something not a constant in real chunks |
 | a percpu value read in a function | a use that needs this CPU's partial sum, and not the total |
 | a section that changes several globals as one, `atomic { … }` | an invariant over two globals a chunk cannot keep with `cas`. It would be a try-lock, a few instructions long, with no call inside, and a CPU that does not get it counted |

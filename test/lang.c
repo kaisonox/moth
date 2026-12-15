@@ -385,6 +385,42 @@ static void test_arith(void)
     EVAL("let a = 6; let b = 3; return a & b | a ^ b", 7);
 }
 
+/* log2: the place of the highest 1 bit, read as unsigned, and 0 for 0; the
+   same folded and computed, at each bit and on each side of it. */
+static void test_log2(void)
+{
+    char k[96], v[96];
+    uint64_t x, want;
+    int b, d, rc;
+
+    for (b = 0; b < 64; b++)
+        for (d = -1; d <= 1; d++) {
+            x = (1ull << b) + (uint64_t)(int64_t)d;
+            for (want = 0; (x >> want) > 1; want++)
+                ;
+            snprintf(k, sizeof(k), "log2(%llu)", (unsigned long long)x);
+            snprintf(v, sizeof(v), "let x = %llu; return log2(x)", (unsigned long long)x);
+            CHECK_EQ(eval_at(k, __LINE__, &rc), want);
+            CHECK_EQ(eval_at(v, __LINE__, &rc), want);
+            CHECK_EQ(rc, 0);
+        }
+    EVAL("log2(0)", 0);
+    EVAL("let x = 0; return log2(x)", 0);
+    EVAL("let x = -1; return log2(x)", 63);
+    EVAL("let x = 5; return log2(x) + log2(x * 4)", 6);
+
+    /* a histogram's buckets, the loop's name a constant in each unrolled
+       copy and a value where the VM repeats it */
+    EVAL("global lgh1: u64[8]\nfor i in 0..9 max 9 { lgh1[log2(i)] += 1 }\n"
+         "return lgh1[0] * 1000 + lgh1[1] * 100 + lgh1[2] * 10 + lgh1[3]", 2241);
+    EVAL("global lgh2: u64[8]\nlet n = 9\nfor i in 0..n max 300 { lgh2[log2(i)] += 1 }\n"
+         "return lgh2[0] * 1000 + lgh2[1] * 100 + lgh2[2] * 10 + lgh2[3]", 2241);
+
+    REFUSE("log2(true)", 1, 1, "log2 takes an integer");
+    REFUSE("log2(1, 2)", 1, 1, "log2 takes one value");
+    REFUSE("fn log2(x: u64) -> u64 { return x }", 0, 0, "one of the language's own functions");
+}
+
 /* `a op b` folded, both constants, against the same through two lets, which
    the instructions compute: the two must answer alike. `w` is "" for s64 or
    "u64" for unsigned. */
@@ -3443,6 +3479,7 @@ int main(void)
     test_expressions();
     test_precedence();
     test_arith();
+    test_log2();
     test_fold();
     test_insns_limit();
     test_conditions();

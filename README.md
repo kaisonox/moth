@@ -245,7 +245,7 @@ The language:
 
 | | |
 |---|---|
-| values | `s64` `u64` `bool` `handle`; `u8`…`s64()`; `let a: w[N]` of any width, indexed with `a[i]` and written with `a[i] = e` and `+=` and the rest |
+| values | `s64` `u64` `bool` `handle`; `u8`…`s64()`, `log2()`; `let a: w[N]` of any width, indexed with `a[i]` and written with `a[i] = e` and `+=` and the rest |
 | storage | `let`; `global` with `=` and `+=` `-=` `\|=` `&=` `^=` (a function may not both read one and set it with `=`); `swap(g, v)` and `cas(g, old, new)`; `percpu` with `+=` `-=` in a function, by an atomic, plainly in a state made with `MOTH_LANES_OWNED`, and read summed at top level; `global a: u64[N]` and `percpu h: u64[N]`, N slots read and written an element at a time as one name would be; a state cut into spaces, where a later chunk in one sees its names and a name declared again keeps its value, and a slot nothing holds any more, its names forgotten and its chunks freed, goes to a new name |
 | control | `if`/`else`, arithmetic, comparison, `&&` `\|\|`; `for i in a..b max N` and `while e max N`, unrolled when small and repeated by the VM when not, with `break`, `continue` and an `else` the bound falls into; `return`; a chunk that is one expression |
 | functions | `fn` with a name at top level, its parameters and result typed, called at top level or inside a function the host runs, inlined when it is small and has no loop, otherwise compiled once for each program and called |
@@ -257,7 +257,7 @@ Both:
 | | |
 |---|---|
 | exercised | host: every class, every refusal, every fault; the language's forms and refusals, under ASan and UBSan. libFuzzer: any bytes as a program, any bytes as a chunk |
-| not built | a hash map, and not meant to be: its helpers are the table, so a provider's own costs the same call and leaves `DESIGN.md` §4 alone — `LANGUAGE.md` §12 says why. Also a keyed percpu value, reading a percpu value in a function, walking a table or an array with `for`, an array built from others, or narrower than `u64` in the state, a `log2`, a function as a value, an array captured (`LANGUAGE.md` §14), `drop`. A function a later chunk can call is not meant to be either: a function is code each program copies, so the state holding one as a name to call would hand out versions where a global hands out a value — `LANGUAGE.md` §4 says why |
+| not built | a hash map, and not meant to be: its helpers are the table, so a provider's own costs the same call and leaves `DESIGN.md` §4 alone — `LANGUAGE.md` §12 says why. Also a keyed percpu value, reading a percpu value in a function, walking a table or an array with `for`, an array built from others, or narrower than `u64` in the state, a function as a value, an array captured (`LANGUAGE.md` §14), `drop`. A function a later chunk can call is not meant to be either: a function is code each program copies, so the state holding one as a name to call would hand out versions where a global hands out a value — `LANGUAGE.md` §4 says why |
 
 ## Not solved
 

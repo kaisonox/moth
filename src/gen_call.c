@@ -573,6 +573,7 @@ __attribute__((noinline)) int gen_builtin(const char *name, uint32_t len, int *b
         { "u32", GEN_BUILTIN_CONV, 32, 0 }, { "u64", GEN_BUILTIN_CONV, 64, 0 },
         { "s8", GEN_BUILTIN_CONV, 8, 1 }, { "s16", GEN_BUILTIN_CONV, 16, 1 },
         { "s32", GEN_BUILTIN_CONV, 32, 1 }, { "s64", GEN_BUILTIN_CONV, 64, 1 },
+        { "log2", GEN_BUILTIN_LOG2, 0, 0 },
     };
     uint32_t i;
 
@@ -619,6 +620,50 @@ static int gen_conversion(gen_comp *g, gen_code *c, const lang_node *n, int bits
     if (bits == 32)
         return gen_emit(g, c, GEN_INSN(ISA_ALU | ISA_X | ISA_MOV, v->reg, v->reg, 0, 0));
     return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_AND, v->reg, 0, 0, (1 << bits) - 1));
+}
+
+/* `log2(x)`: the place of the highest bit of x that is 1, read as unsigned,
+   and 0 for 0 as for 1. A constant folds. Any other is a binary search, the
+   value in its register shifted down as the answer grows: 32 bits, then 16,
+   8, 4, 2 and 1, twenty instructions, and a register for the answer. */
+__attribute__((noinline)) static int gen_log2(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+{
+    const lang_node *callee = n->a;
+    uint64_t x;
+    int64_t k;
+    int r, b;
+
+    if (n->b == 0 || n->b->next != 0)
+        return gen_fail(g, callee, "log2 takes one value");
+    if (gen_expr(g, c, n->b, v) != 0)
+        return -1;
+    if (!gen_is_int(v->type))
+        return gen_fail(g, callee, "log2 takes an integer");
+    v->type = MOTH_T_U64;
+    if (gen_konst(v)) {
+        for (x = (uint64_t)v->k, k = 0; x > 1; x >>= 1)
+            k++;
+        v->k = k;
+        return 0;
+    }
+    if (gen_inreg(g, c, v, n) != 0 || (r = gen_reg(g, c, n)) < 0)
+        return -1;
+    /* the high half, which no immediate reaches: r is it, and 0 if it is 0 */
+    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, r, v->reg, 0, 0)) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_RSH, r, 0, 0, 32)) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_K | ISA_JEQ, r, 0, 2, 0)) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, v->reg, r, 0, 0)) != 0 ||
+        gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, r, 0, 0, 32)) != 0)
+        return -1;
+    for (b = 16; b >= 1; b >>= 1)
+        if (gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_K | ISA_JLT, v->reg, 0, 2, 1 << b)) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_RSH, v->reg, 0, 0, b)) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_ADD, r, 0, 0, b)) != 0)
+            return -1;
+    gen_free(c, v);
+    v->known = GEN_AT_RUN;
+    v->reg = r;
+    return 0;
 }
 
 /* The block of what `f`, a literal's code, captured, written into slots of
@@ -772,6 +817,8 @@ int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
             return gen_cas(g, c, n, v);
         case GEN_BUILTIN_CONV:
             return gen_conversion(g, c, n, bits, sg, v);
+        case GEN_BUILTIN_LOG2:
+            return gen_log2(g, c, n, v);
         default:
             break;
         }
