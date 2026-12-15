@@ -899,9 +899,9 @@ static uint32_t gen_when_atom(moth_test *t, uint32_t *nt, int neg)
     uint32_t i;
 
     for (i = 0; i < *nt; i++) {
-        if (gen_when_same(&t[i], &t[*nt], t[i].cmp))
+        if (gen_when_same(&t[*nt], &t[i], t[i].cmp))
             break;
-        if (gen_when_same(&t[i], &t[*nt], gen_when_flip(t[i].cmp))) {
+        if (gen_when_same(&t[*nt], &t[i], gen_when_flip(t[i].cmp))) {
             neg = !neg;
             break;
         }

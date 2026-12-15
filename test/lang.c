@@ -1358,6 +1358,25 @@ static void test_when(void)
     WHEN(L("!(e.x & 2 != 0) || !(s32(e.v(0)) >= -100)"), &t, 0);
     WHEN(L("e.x == 3 || !(e.x == 3)"), &t, 1);  /* always: the host is given no test */
     WHEN(L("e.x == 3 || !(e.x == 3)"), &t9, 1);
+    /* one field and one constant, other comparisons: other tests, and only
+       the opposite is one test turned */
+    WHEN(L("e.x == 7 || e.x <= 7"), &t, 1);
+    WHEN(L("e.x == 7 || e.x > 7"), &t9, 1);
+    WHEN(L("e.x == 7 || e.x != 7"), &t, 1);
+    WHEN(L("e.x <= 7 || e.x > 7"), &t9, 1);
+    WHEN(L("e.x < 3 || e.x == 3"), &t, 1);
+    WHEN(L("e.x <= 3 && e.x >= 3 && e.x != 3"), &t, 0);
+    c = compile(L("(e.x == 7 || e.x != 7) && (e.x <= 7 || e.x > 7) && e.x >= 7 && e.s < 0"), &e);
+    CHECK(c != 0);
+    if (c != 0) {
+        w = moth_chunk_when(c, 1, &n);
+        CHECK_EQ(n, 2);                         /* the two clauses that always hold, dropped */
+        if (w != 0 && n == 2) {
+            CHECK_EQ(w[0].cmp, MOTH_GE);
+            CHECK_EQ(w[1].cmp, MOTH_LT | MOTH_SIGNED);
+        }
+        release(c);
+    }
 
     /* more clauses than 16 tests hold: the host is given the fewest tests
        that fit, which every context that passes the when passes too */
