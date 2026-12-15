@@ -2,7 +2,7 @@
 #ifndef MOTH_LANG_INTERNAL_H
 #define MOTH_LANG_INTERNAL_H
 
-#include "moth_lang.h"
+#include "moth.h"
 
 #define LANG_MAX_NEST       64      /* brackets open at once, in the lexer */
 #define LANG_MAX_EXPR       32      /* nested expressions */

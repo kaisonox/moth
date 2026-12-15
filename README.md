@@ -203,7 +203,9 @@ and `!` as in an `if`; the compiler hands the host the clauses they make,
 all of them when they fit in 16 tests, and otherwise the fewest-test ones,
 which the program then completes.
 
-[`include/moth_lang.h`](include/moth_lang.h) is the whole API.
+[`include/moth.h`](include/moth.h) is the whole API; it includes
+[`include/moth_vm.h`](include/moth_vm.h), the VM, which a host that loads
+programs of its own, written as BPF, includes alone.
 
 ## Embedding
 

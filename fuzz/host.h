@@ -6,7 +6,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* this tree's moth.h is the language; a BASE's from before is the VM, and
+   its language is moth_lang.h */
+#if __has_include("moth_vm.h")
+#include "moth.h"
+#else
 #include "moth_lang.h"
+#endif
 
 /* A BASE that named its moth_hostfn so, before MOTH_LANG_API. */
 #if !defined(MOTH_LANG_API) && defined(MOTH_HOSTFN)

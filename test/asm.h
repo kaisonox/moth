@@ -2,7 +2,7 @@
 #ifndef MOTH_TEST_ASM_H
 #define MOTH_TEST_ASM_H
 
-#include "moth.h"
+#include "moth_vm.h"
 #include "../src/isa.h"
 
 #define I(op_, d, s, o, k) \

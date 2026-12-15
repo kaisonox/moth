@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "moth_lang.h"
+#include "moth.h"
 #include "../src/isa.h"
 #include "../src/lang.h"
 

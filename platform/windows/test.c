@@ -9,7 +9,6 @@
    C89-compatible C so that MSVC compiles it as either C or C++, since an
    embedder may call moth from either. */
 #include "moth.h"
-#include "moth_lang.h"
 #include "../../src/isa.h"
 
 #include <stdio.h>

@@ -1,7 +1,7 @@
 /* The interpreter. A program reaches it only through moth_load, so every
    opcode, register and jump here is one the load accepted. What a run checks
    is where a load or a store lands. */
-#include "moth.h"
+#include "moth_vm.h"
 #include "isa.h"
 
 #define VM_S64_MIN  (-0x7fffffffffffffffLL - 1)

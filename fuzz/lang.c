@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "moth_lang.h"
+#include "moth.h"
 #include "../src/gen.h"
 
 #define FZ_KEEP 1

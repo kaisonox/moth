@@ -2,7 +2,7 @@
    No jump goes backward, and a loop is a LOOP and its NEXT, which the VM
    runs at most the LOOP's imm times, so every program ends and its longest
    path, each loop's pass taken as often as it may be, is its worst case. */
-#include "moth.h"
+#include "moth_vm.h"
 #include "isa.h"
 
 #define LOAD_FAIL(c, w)  return load_fail(e, (c), pc, (w))

@@ -16,7 +16,7 @@
 #include <string.h>
 #include <time.h>
 
-#include "moth_lang.h"
+#include "moth.h"
 #include "../src/lang.h"        /* moth_chunk_prog: the program measured */
 #include "../test/asm.h"
 

@@ -1,5 +1,5 @@
 /* Maps: arrays allocated whole when they are made, so a run never allocates. */
-#include "moth.h"
+#include "moth_vm.h"
 
 #define MAP_LINE        64              /* two lanes' copies never share a line */
 #define MAP_MAX_BYTES   (1ULL << 30)

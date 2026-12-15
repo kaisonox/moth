@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "moth.h"
+#include "moth_vm.h"
 #include "../src/isa.h"
 
 static void *fz_alloc(void *ud, size_t n) { (void)ud; return malloc(n); }

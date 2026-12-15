@@ -4,7 +4,7 @@
    key once and finds its entries by a binary search. Every other entry is
    tested on every event. An entry found is still tested whole: its key's
    clause said only that it may pass. */
-#include "moth_lang.h"
+#include "moth.h"
 #include "gen.h"
 
 typedef struct hook_key {

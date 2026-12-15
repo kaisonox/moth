@@ -8,7 +8,6 @@
    /NODEFAULTLIB /NOENTRY, and check the DLL imports nothing at all; test.c,
    given the DLL's path, loads it and calls its export. */
 #include "moth.h"
-#include "moth_lang.h"
 #include "../../src/isa.h"
 
 /* ---- what the VM asks for ------------------------------------------------
