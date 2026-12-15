@@ -1666,6 +1666,97 @@ static moth_test hook_t(uint16_t off, uint8_t cmp, uint64_t k)
    in an unrolled copy that knows it, else a test of MOTH_CAP that passes
    every context until moth_when_bind gives it the value the host function
    took; a host index tests it on every event until then. */
+static uint32_t insns_of(const char *src, int line);
+
+/* `e in [a, b, c]`: e == a || e == b || e == c, with e worked out once,
+   the values tested in order until one is e; in a when, the host's tests
+   are those of the ||s. */
+static void test_in(void)
+{
+    trec t, t9;
+    moth_lang_error e;
+    moth_chunk *c;
+    const moth_test *w;
+    uint32_t n;
+
+    EVAL("let x = 3\nreturn x in [1, 3, 5]", 1);
+    EVAL("let x = 4\nreturn x in [1, 3, 5]", 0);
+    EVAL("let x = 4\nreturn !(x in [1, 3, 5])", 1);
+    EVAL("return 3 in [1, 3]", 1);
+    EVAL("let t = 0\nfor i in 0..8 max 8 { if i in [1, 2, 6] { t += 1 } }\nreturn t", 3);
+    EVAL("let t = 0\nlet u = 0\nfor i in 0..8 max 8 { if i in [1, 2, 6] { t += 1 }\n"
+         "u += u * 3 + u * 5 + u * 7 + u * 11 + u * 13 + u * 17 + u * 19 + u * 23\n"
+         "u += u * 3 + u * 5 + u * 7 + u * 11 + u * 13 + u * 17 + u * 19 + u * 23\n"
+         "u += u * 3 + u * 5 + u * 7 + u * 11 + u * 13 + u * 17 + u * 19 + u * 23\n"
+         "u += u * 3 + u * 5 + u * 7 + u * 11 + u * 13 + u * 17 + u * 19 + u * 23\n}\nreturn t", 3);
+    /* a string's array, compared as == compares it */
+    EVAL("let b: u8[4] = \"PUT\"\nreturn b in [\"GET\", \"PUT\"]", 1);
+    EVAL("let b: u8[4] = \"PUX\"\nreturn b in [\"GET\", \"PUT\"]", 0);
+    /* the same as == in a comparison, below & and above && */
+    EVAL("let x = 6\nreturn x & 3 in [2] && x in [5, 6]", 1);
+    EVAL("let x = 6\nreturn x in [6] == true", 1);
+    /* e worked out once: a function that counts its calls is called once */
+    EVAL("global ic1: u64\nfn bump() -> u64 { ic1 += 1\nreturn ic1 + 10 }\nlet r = 0\nif bump() in [1, 2, 11] { r = 1 }\n"
+         "return ic1 * 10 + r", 11);
+    EVAL("global ic2: u64\nfn bump2() -> u64 { ic2 += 1\nreturn ic2 }\nlet r = 0\nif bump2() in [5, 6, 7] { r = 1 }\n"
+         "return ic2 * 10 + r", 10);
+    /* the values in order, until one is e: one past it is not worked out */
+    EVAL("global ic3: u64\nfn bump3() -> u64 { ic3 += 1\nreturn ic3 }\nlet x = 2\nlet r = x in [2, bump3()]\n"
+         "return ic3", 0);
+    /* the state's value, read once */
+    EVAL("global ig1: u64\nig1 = 5\nreturn ig1 in [4, 5]", 1);
+    /* a list as long as one may be, the ||s balanced */
+    {
+        char src[2048], *p = src;
+        uint32_t i;
+
+        p += sprintf(p, "let x = 255\nreturn x in [");
+        for (i = 0; i < 256; i++)
+            p += sprintf(p, "%s%u", i ? ", " : "", i);
+        sprintf(p, "]");
+        EVAL(src, 1);
+    }
+
+    /* where e reads the same each time, the code is that of the ||s */
+    CHECK_EQ(insns_of("let x = 2\nlet t = 0\nif x in [1, 5, 9] { t = 1 }\nreturn t", __LINE__),
+             insns_of("let x = 2\nlet t = 0\nif x == 1 || x == 5 || x == 9 { t = 1 }\nreturn t", __LINE__));
+    CHECK_EQ(insns_of("let x = 2\nlet t = 0\nif !(x in [1, 5, 9]) { t = 1 }\nreturn t", __LINE__),
+             insns_of("let x = 2\nlet t = 0\nif !(x == 1 || x == 5 || x == 9) { t = 1 }\nreturn t", __LINE__));
+    CHECK_EQ(insns_of("let x = 2\nreturn x in [1, 5, 9, 11]", __LINE__),
+             insns_of("let x = 2\nreturn x == 1 || x == 5 || x == 9 || x == 11", __LINE__));
+    /* and where it does not, no more than the ||s that work it out again */
+    CHECK(insns_of("let x = 2\nreturn x * 3 in [1, 5, 7, 9, 11]", __LINE__) <
+          insns_of("let x = 2\nreturn x * 3 == 1 || x * 3 == 5 || x * 3 == 7 || x * 3 == 9 || x * 3 == 11", __LINE__));
+    REFUSE("let x = 2\nreturn x in 2", 2, 13, "in takes a list: x in [a, b]");
+    REFUSE("let x = 2\nlet a = [2]\nreturn x in a", 3, 13, "in takes a list");
+    REFUSE("let x = 2\nreturn x in [1, true]", 2, 17, "do not compare");
+
+    /* in a when: the host's tests are those of the ||s */
+    memset(&t, 0, sizeof(t));
+    t.x = 3;
+    t.s = -5;
+    t9 = t;
+    t9.x = 9;
+#define L(cond) "host.later(1, fn(e) when " cond " { return 1 })"
+    WHEN(L("e.x in [1, 3, 5]"), &t, 1);
+    WHEN(L("e.x in [1, 3, 5]"), &t9, 0);
+    WHEN(L("!(e.x in [1, 3, 5])"), &t9, 1);
+    WHEN(L("e.x in [9] && e.s in [-5, 5]"), &t9, 1);
+    c = compile(L("e.x in [1, 3, 5]"), &e);
+    CHECK(c != 0);
+    if (c != 0) {
+        w = moth_chunk_when(c, 1, &n);
+        CHECK_EQ(n, 3);
+        if (w != 0 && n == 3) {
+            CHECK_EQ(w[0].k, 1);
+            CHECK_EQ(w[1].k, 3);
+            CHECK_EQ(w[2].k, 5);
+        }
+        release(c);
+    }
+#undef L
+}
+
 static void test_when_capture(void)
 {
     static const char two[] = "let a = -1\nlet p = 3\n"
@@ -3797,6 +3888,7 @@ int main(void)
     test_list_fill();
     test_walk();
     test_walk_list();
+    test_in();
     test_loop();
     test_ctx_index();
     test_ctx_widths();

@@ -197,8 +197,9 @@ stmt      = "let" NAME [ ":" type ] "=" expr
 params    = [ NAME [ ":" type ] { "," NAME [ ":" type ] } ]
 block     = "{" { stmt } "}"
 
-expr      = binary operators, loosest first: || && == != < <= > >= | ^ & << >> + - * / %
-            (== and != one level, < … >= the next, and so on), each left to right; no ?:, no ,
+expr      = binary operators, loosest first: || && == != in < <= > >= | ^ & << >> + - * / %
+            (== != in one level, < … >= the next, and so on), each left to right; no ?:, no ,;
+            in takes a list after it, e in [a, b]
 unary     = ( "-" | "!" | "~" ) unary | postfix
 postfix   = primary { "." NAME | "(" [ exprs ] ")" | "[" exprs "]" } [ "else" alt ]
 alt       = unary | "return" [ expr ] | "break" | "continue" | block
@@ -361,7 +362,7 @@ host reports, per function or per table.
 | `bool` | `true`, `false`. `if n` is refused; `if n != 0` is not |
 | `handle` | what a host function answers to name what it made. Compared with `==`; nothing else is done to it in the language |
 | `w[N]` | an array of N elements of width `w`, at most 256 bytes of them: `let a: u64[8]`, on one run's stack, zeros where it is declared. `a[i]` reads one and `a[i] = e` writes one, with `+=` and the rest; a store keeps the low bits of `w` and a load widens, signed as `w` is, so `s8[N]` holds −128 and reads it back. An index is an integer, and reading one the array does not hold ends the run. Its count is its length: `for x in a` walks it, the count the bound (§11). A `u8[N]` is the one a string and a host function take: `let b: u8[N] = "s"` and `b = "s"` fill it with `s` and a zero for every byte of it `s` leaves, so what it held is gone; `b == "s"` holds when `b` is `s` and then a 0, or `s` fills `b`; `starts(b, "s")` when `b` begins with `s`. A string longer than N is refused, and so is a value that is not a string, which only a host function writes |
-| `[a, b, c]` | a list: one value or more, at most 256, each evaluated in order. `let a: w[N] = [a, b]` and `a = [a, b]` fill an array with them, each kept to `w`, and a zero for every element past them, so nothing of what it held is left; a list longer than N is refused, and so is one assigned to an array it reads, which it changes as it runs. `let a = [a, b, c]` is an array of as many, at most 32, of `s64` when every value is one and of `u64` if not. Constants cost what zeros do, a store each 8 bytes or two of 4; any other value is a store of its own. `for x in [a, b]` walks one (§11); a list is indexed once it fills an array |
+| `[a, b, c]` | a list: one value or more, at most 256, each evaluated in order. `let a: w[N] = [a, b]` and `a = [a, b]` fill an array with them, each kept to `w`, and a zero for every element past them, so nothing of what it held is left; a list longer than N is refused, and so is one assigned to an array it reads, which it changes as it runs. `let a = [a, b, c]` is an array of as many, at most 32, of `s64` when every value is one and of `u64` if not. Constants cost what zeros do, a store each 8 bytes or two of 4; any other value is a store of its own. `for x in [a, b]` walks one (§11); `e in [a, b, c]` is `e == a \|\| e == b \|\| e == c` with `e` worked out once, each value tested in order until one is `e`, so a `when` gives the host the tests the `\|\|` would; a list is indexed once it fills an array |
 
 `u8(e)` … `s64(e)` convert: keep the low bits of the width, then extend, with
 the sign for `s*`. A host field declared `u64` that carries a 32-bit `int`
@@ -674,4 +675,3 @@ advance that this table should exist.
 | a section that changes several globals as one, `atomic { … }` | an invariant over two globals a chunk cannot keep with `cas`. It would be a try-lock, a few instructions long, with no call inside, and a CPU that does not get it counted |
 | a percpu value merged by max or min | a chunk that needs a largest value; a `cas` loop cannot be written without a backward jump |
 | a pair of values read consistent | a percpu record whose writer bumps a sequence count, read again by the host until it holds still |
-| `c.f in [a, b, c]` | chunks that write the same `\|\|` of `==` often: it would be that, written shorter |

@@ -973,6 +973,60 @@ __attribute__((noinline)) static gen_cnf *gen_when_string(gen_comp *g, gen_code 
     return f;
 }
 
+/* The clauses of `a` and `b` joined: of both where `both`, as && of two
+   is, and else each clause of one or'd with each of the other's, which
+   holds when either does, as || is. */
+static gen_cnf *gen_cnf_join(gen_comp *g, const lang_node *n, const gen_cnf *a, const gen_cnf *b, int both)
+{
+    gen_cnf *f;
+    uint32_t i, j, cap;
+
+    cap = both ? a->n + b->n : a->n * b->n;
+    cap = cap < GEN_WHEN_CLAUSES ? cap : GEN_WHEN_CLAUSES;
+    if ((f = gen_new(g, n, sizeof(*f) + cap * sizeof(f->c[0]))) == 0)
+        return 0;
+    f->cap = cap;
+    if (both) {
+        for (i = 0; i < a->n; i++)
+            gen_cnf_add(f, a->c[i]);
+        for (i = 0; i < b->n; i++)
+            gen_cnf_add(f, b->c[i]);
+    } else {
+        for (i = 0; i < a->n; i++)
+            for (j = 0; j < b->n; j++)
+                gen_cnf_add(f, a->c[i] | b->c[j]);
+    }
+    return f;
+}
+
+static gen_cnf *gen_when_cnf(gen_comp *g, gen_code *c, const lang_node *n, int neg,
+                             moth_test *t, uint32_t *nt);
+
+/* `e in [a, b, c]` in a when, as `e == a || e == b || e == c` is: each ==
+   one node, made again for each value. */
+__attribute__((noinline)) static gen_cnf *gen_when_in(gen_comp *g, gen_code *c, const lang_node *n, int neg,
+                                                      moth_test *t, uint32_t *nt)
+{
+    const lang_node *e;
+    gen_cnf *f = 0, *x;
+    lang_node eq;
+
+    __builtin_memset(&eq, 0, sizeof(eq));
+    eq.kind = N_BINARY;
+    eq.op = T_EQ;
+    eq.a = n->a;
+    for (e = n->b->a; e != 0; e = e->next) {
+        eq.b = (lang_node *)e;
+        eq.line = e->line;
+        eq.col = e->col;
+        if ((x = gen_when_cnf(g, c, &eq, neg, t, nt)) == 0)
+            return 0;
+        if ((f = f == 0 ? x : gen_cnf_join(g, n, f, x, neg)) == 0)    /* not (a || b) is not a and not b */
+            return 0;
+    }
+    return f;
+}
+
 /* `n`, or its opposite when `neg`, as clauses, each a test of t[] or its
    opposite: a test is made the next of t[], from *nt. && of two is the
    clauses of both; || is each clause of one or'd with each of the other's,
@@ -981,7 +1035,6 @@ static gen_cnf *gen_when_cnf(gen_comp *g, gen_code *c, const lang_node *n, int n
                              moth_test *t, uint32_t *nt)
 {
     gen_cnf *f, *a, *b;
-    uint32_t i, j, cap;
     int both;
 
     if (lang_too_deep(g->floor)) {
@@ -990,27 +1043,14 @@ static gen_cnf *gen_when_cnf(gen_comp *g, gen_code *c, const lang_node *n, int n
     }
     if (n->kind == N_UNARY && n->op == T_BANG)
         return gen_when_cnf(g, c, n->a, !neg, t, nt);
+    if (n->kind == N_BINARY && n->op == T_IN)
+        return gen_when_in(g, c, n, neg, t, nt);
     if (n->kind == N_BINARY && (n->op == T_ANDAND || n->op == T_OROR)) {
         if ((a = gen_when_cnf(g, c, n->a, neg, t, nt)) == 0 ||
             (b = gen_when_cnf(g, c, n->b, neg, t, nt)) == 0)
             return 0;
         both = (n->op == T_ANDAND) != neg;      /* not (a || b) is not a and not b */
-        cap = both ? a->n + b->n : a->n * b->n;
-        cap = cap < GEN_WHEN_CLAUSES ? cap : GEN_WHEN_CLAUSES;
-        if ((f = gen_new(g, n, sizeof(*f) + cap * sizeof(f->c[0]))) == 0)
-            return 0;
-        f->cap = cap;
-        if (both) {
-            for (i = 0; i < a->n; i++)
-                gen_cnf_add(f, a->c[i]);
-            for (i = 0; i < b->n; i++)
-                gen_cnf_add(f, b->c[i]);
-        } else {
-            for (i = 0; i < a->n; i++)
-                for (j = 0; j < b->n; j++)
-                    gen_cnf_add(f, a->c[i] | b->c[j]);
-        }
-        return f;
+        return gen_cnf_join(g, n, a, b, both);
     }
     if (gen_when_is_string(n))
         return gen_when_string(g, c, n, neg, t, nt);
@@ -1125,7 +1165,8 @@ int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     case N_STRING:
         return gen_fail_plain(g, n, "a string is compared with a u8 array, b == \"…\", or passed to starts");
     case N_LIST:
-        return gen_fail_plain(g, n, "a list fills an array, let a: u64[N] = [...], or is walked, for x in [...]");
+        return gen_fail_plain(g, n, "a list fills an array, let a: u64[N] = [...], is walked, for x in [...], "
+                                    "or follows in, x in [...]");
     case N_INDEX:
         return gen_index(g, c, n, v);
     case N_DOT: {
@@ -1168,7 +1209,7 @@ int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
             return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_NEG, v->reg, 0, 0, 0));
         return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_XOR, v->reg, 0, 0, -1));
     case N_BINARY:
-        if (n->op == T_ANDAND || n->op == T_OROR || gen_is_compare(n->op))
+        if (n->op == T_ANDAND || n->op == T_OROR || n->op == T_IN || gen_is_compare(n->op))
             return gen_bool_value(g, c, n, v);
         return gen_arith(g, c, n, v);
     default:
@@ -1313,6 +1354,86 @@ __attribute__((noinline)) static int gen_compare(gen_comp *g, gen_code *c, const
     return 0;
 }
 
+/* Whether `e` reads the same each time the code reads it, so `e in [..]`
+   may read it for each value: a constant, a name of this code or the code
+   around, or a field of the context; not the state, which another CPU
+   writes between. */
+static int gen_in_same(gen_comp *g, gen_code *c, const lang_node *e)
+{
+    switch (e->kind) {
+    case N_INT:
+    case N_BOOL:
+    case N_STRING:
+        return 1;
+    case N_NAME:
+        return gen_name_of(g, c, e, 0) != GEN_NAME_SYM;
+    case N_DOT:
+        return e->a->kind == N_NAME && gen_name_of(g, c, e->a, 0) == GEN_NAME_CTX;
+    default:
+        return 0;
+    }
+}
+
+/* The name of the value `e in [..]` tests, where e is worked out once: none
+   a chunk can write. */
+static const char gen_in_name[] = "in [";
+
+/* `e in [a, b, c]` as a branch, as `e == a || e == b || e == c` is: e
+   worked out once, into a let no name reaches where it does not read the
+   same each time, then each value tested in turn until one is e, each ==
+   one node, made again for each value. Where it jumps when none is e, a
+   value that is skips the rest, and the last that is not jumps. */
+__attribute__((noinline)) static int gen_in_branch(gen_comp *g, gen_code *c, const lang_node *n, int when,
+                                                   gen_label *l)
+{
+    gen_local *scope = c->locals, *t;
+    uint32_t frame = c->frame;
+    gen_label *skip = 0;
+    const lang_node *e;
+    lang_node eq;
+    gen_val v;
+    int r = 0;
+
+    __builtin_memset(&eq, 0, sizeof(eq));
+    eq.kind = N_BINARY;
+    eq.op = T_EQ;
+    eq.a = n->a;
+    if (!gen_in_same(g, c, n->a)) {
+        if (gen_expr(g, c, n->a, &v) != 0 ||
+            (t = gen_new(g, n, sizeof(*t) + sizeof(*eq.a))) == 0)
+            return -1;
+        eq.a = (lang_node *)(t + 1);
+        eq.a->kind = N_NAME;
+        eq.a->name = t->name = gen_in_name;
+        eq.a->nlen = t->nlen = sizeof(gen_in_name) - 1;
+        eq.a->line = n->a->line;
+        eq.a->col = n->a->col;
+        t->type = v.type;
+        t->fixed = 1;
+        t->konst = gen_konst(&v);
+        t->k = v.k;
+        if (!t->konst && ((t->slot = gen_slot(g, c, n)) == 0 || gen_inreg(g, c, &v, n->a) != 0 ||
+                          gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | ISA_DW, GEN_FP, v.reg, t->slot, 0)) != 0))
+            return -1;
+        gen_free(c, &v);
+        t->next = c->locals;
+        c->locals = t;
+    }
+    if (!when && (skip = gen_label_new(g)) == 0)
+        r = -1;
+    for (e = n->b->a; e != 0 && r == 0; e = e->next) {
+        eq.b = (lang_node *)e;
+        eq.line = e->line;
+        eq.col = e->col;
+        r = when || e->next != 0 ? gen_branch(g, c, &eq, 1, when ? l : skip) : gen_branch(g, c, &eq, 0, l);
+    }
+    if (r == 0 && skip != 0)
+        gen_place(c, skip);
+    c->locals = scope;
+    c->frame = frame;
+    return r;
+}
+
 /* Jumps to `l` when the condition is `when`, and falls through otherwise. */
 int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label *l)
 {
@@ -1323,6 +1444,8 @@ int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label
     g->line = n->line;
     if (n->kind == N_UNARY && n->op == T_BANG)
         return gen_branch(g, c, n->a, !when, l);
+    if (n->kind == N_BINARY && n->op == T_IN)
+        return gen_in_branch(g, c, n, when, l);
     if (n->kind == N_BINARY && (n->op == T_ANDAND || n->op == T_OROR)) {
         int both = n->op == T_ANDAND;   /* && falls through only when both hold */
 

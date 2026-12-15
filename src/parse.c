@@ -160,7 +160,7 @@ static int parse_prec(lang_tok t)
     switch (t) {
     case T_OROR: return 1;
     case T_ANDAND: return 2;
-    case T_EQ: case T_NE: return 3;
+    case T_EQ: case T_NE: case T_IN: return 3;
     case T_LT: case T_LE: case T_GT: case T_GE: return 4;
     case T_PIPE: return 5;      /* above the comparisons, unlike C: x & 1 == 1 is (x & 1) == 1 */
     case T_CARET: return 6;
@@ -498,6 +498,10 @@ static lang_node *parse_binary(lang_parser *ps, int minprec)
         ps->expr_depth--;
         if (n->b == 0 || parse_over(ps, n, n->a, n->b) == 0)
             return 0;
+        if (t == T_IN && n->b->kind != N_LIST) {
+            lang_fail(ps->e, n->b->line, n->b->col, "in takes a list: x in [a, b]", 0, 0);
+            return 0;
+        }
         lhs = n;
     }
     return lhs;

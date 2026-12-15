@@ -21,6 +21,11 @@ static int gen_mentions(const lang_node *n, const lang_node *name)
     case N_BINARY:
     case N_INDEX:
         return gen_mentions(n->a, name) || gen_mentions(n->b, name);
+    case N_LIST:
+        for (arg = n->a; arg != 0; arg = arg->next)
+            if (gen_mentions(arg, name))
+                return 1;
+        return 0;
     default:
         return 0;
     }
