@@ -206,6 +206,10 @@ static int gen_rolled_name(gen_comp *g, gen_code *c, const lang_node *n, gen_ran
         return -1;
     rg->var.konst = 0;
     rg->var.slot = islot;
+    /* from a start of 0 or more, each pass's name is less than the start
+       plus the passes, the most the LOOP makes */
+    if (rg->konst && rg->from >= 0 && (uint64_t)rg->from + rg->trips <= UINT16_MAX)
+        rg->var.below = (uint16_t)(rg->from + (int64_t)rg->trips);
     return 0;
 }
 

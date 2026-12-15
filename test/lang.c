@@ -2307,6 +2307,65 @@ static uint32_t repeats_of(const char *src, uint64_t *r, int line)
 
 /* A loop past a few copies: its body once, between a LOOP and a NEXT, which
    the VM repeats. Each answer is what the unrolled loop gives. */
+/* The instructions `src` compiles to, over every program; 0 if refused. */
+static uint32_t insns_of(const char *src, int line)
+{
+    moth_lang_error e;
+    moth_chunk *c = compile(src, &e);
+    uint32_t n;
+
+    checks++;
+    if (c == 0) {
+        fails++;
+        printf("%s:%d: refused at %u:%u %s\n", __FILE__, line, e.line, e.col, e.what);
+        return 0;
+    }
+    n = moth_chunk_insns(c);
+    release(c);
+    return n;
+}
+
+/* An index that is a loop's own name, where every pass's name is inside the
+   array, needs no test as it runs: from a constant start of 0 or more, each
+   pass's name is less than the start plus the passes. u64(i) is the same
+   value, but not the name, and is tested: three instructions more. */
+static void test_index_below(void)
+{
+    /* a body past what unrolls in 6 or 8 copies, so the VM repeats the loop */
+#define HEAVY "t += t * 3 + t * 5 + t * 7 + t * 11 + t * 13 + t * 17 + t * 19 + t * 23\n" \
+              "t += t * 3 + t * 5 + t * 7 + t * 11 + t * 13 + t * 17 + t * 19 + t * 23\n"
+    static const char *const fmt[] = {
+        "let a: u8[256]\nlet t = 0\nfor i in 0..256 max 256 { t += a[%s] }\nreturn t",
+        "global ib1: u64[8]\nlet t = 0\nlet n = 8\nfor i in 0..n max 8 { t += ib1[%s]\n" HEAVY "}\nreturn t",
+        "global ib2: u64\nhost.later(1, fn(e) { let t = 0\nfor i in 0..300 max 6 { ib2 += e.v(%s)\n" HEAVY "} })",
+        "let a: u8[256]\nlet t = 0\nfor i in 10..300 max 246 { t += a[%s] }\nreturn t",
+    };
+    static const char *const kept[] = {
+        /* a start below 0, or one that is a value: tested */
+        "let a: u8[256]\nlet t = 0\nfor i in -1..255 max 256 { t += a[%s] }\nreturn t",
+        "let a: u8[256]\nlet t = 0\nlet f = 0\nfor i in f..256 max 256 { t += a[%s] }\nreturn t",
+        /* passes past the array: tested, and the run that reaches it ends */
+        "let a: u8[256]\nlet t = 0\nfor i in 0..300 max 300 { t += a[%s] }\nreturn t",
+        "let a: u8[256]\nlet t = 0\nfor i in 11..300 max 246 { t += a[%s] }\nreturn t",
+    };
+    char name[256], conv[256];
+    uint32_t i;
+
+    for (i = 0; i < sizeof(fmt) / sizeof(fmt[0]); i++) {
+        snprintf(name, sizeof(name), fmt[i], "i");
+        snprintf(conv, sizeof(conv), fmt[i], "u64(i)");
+        CHECK_EQ(insns_of(conv, __LINE__) - insns_of(name, __LINE__), 3);
+    }
+    for (i = 0; i < sizeof(kept) / sizeof(kept[0]); i++) {
+        snprintf(name, sizeof(name), kept[i], "i");
+        snprintf(conv, sizeof(conv), kept[i], "u64(i)");
+        CHECK_EQ(insns_of(conv, __LINE__), insns_of(name, __LINE__));
+    }
+    EVAL("let a: u8[4]\na[3] = 7\nlet t = 0\nfor i in 0..4 max 300 { t += a[i] }\nreturn t", 7);
+    FAULTS_AT("let a: u8[4]\nlet t = 0\nfor i in 0..5 max 300 { t += a[i] }\nreturn t", MOTH_LANG_RANGE, 3, 31);
+#undef HEAVY
+}
+
 static void test_rolled(void)
 {
     const char *in_host =
@@ -3514,6 +3573,7 @@ int main(void)
     test_named_fn();
     test_own_calls();
     test_rolled();
+    test_index_below();
     test_loop();
     test_ctx_index();
     test_ctx_widths();

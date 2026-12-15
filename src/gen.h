@@ -22,6 +22,8 @@ typedef struct gen_local {
     uint8_t esign;              /* and whether a load of one extends its sign */
     uint8_t fixed;              /* a loop's own name: read, never assigned */
     uint8_t konst;              /* this copy of an unrolled loop knows it: `k` */
+    uint16_t below;             /* every value it holds, read as unsigned, is less: a loop's
+                                   name the VM repeats, from a constant start; 0 if not known */
     int64_t k;
     struct gen_local *next;
 } gen_local;

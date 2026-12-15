@@ -234,10 +234,14 @@ uint8_t gen_elem_load(const gen_local *l)
    unsigned, so a negative one is past it too. A constant past them is
    refused at `at`, unless only a copy of an unrolled loop knows it: that
    copy ends the run there, as the loop the VM repeats would, and *iv is 0,
-   the element no run reaches. Every array is indexed through it. */
+   the element no run reaches. A name that is never as large as the count,
+   a loop's own the VM repeats, is not tested. Every array is indexed
+   through it. */
 int gen_index_check(gen_comp *g, gen_code *c, uint8_t in, uint32_t count, const lang_node *at,
                     const lang_node *idx, gen_val *iv)
 {
+    gen_meaning m;
+
     if (!gen_is_int(iv->type))
         return gen_fail_plain(g, idx, "an index is an integer");
     if (gen_konst(iv)) {
@@ -249,6 +253,10 @@ int gen_index_check(gen_comp *g, gen_code *c, uint8_t in, uint32_t count, const 
         iv->k = 0;
         return gen_fault_now(g, c, MOTH_LANG_RANGE, at);
     }
+    /* a name every value of which lies inside, as a loop's own can: no test */
+    if (idx->kind == N_NAME && gen_name_of(g, c, idx, &m) == GEN_NAME_LOCAL &&
+        m.l->below != 0 && m.l->below <= count)
+        return 0;
     return gen_inreg(g, c, iv, at) != 0 ? -1 : gen_range_check(g, c, iv->reg, count, at);
 }
 
