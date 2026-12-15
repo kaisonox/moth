@@ -81,6 +81,7 @@ typedef enum lang_kind {
     N_INT, N_BOOL, N_STRING, N_NAME, N_UNARY, N_BINARY, N_CALL, N_DOT, N_FN,
     N_LET, N_GLOBAL, N_PERCPU, N_ASSIGN, N_IF, N_RETURN, N_EXPR, N_BLOCK,
     N_FOR, N_WHILE, N_BREAK, N_CONTINUE, N_INDEX,
+    N_LIST,                     /* [a, b, c]: its values from a, each the next of one before; ival the count */
 } lang_kind;
 
 typedef struct lang_node {

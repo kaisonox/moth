@@ -236,6 +236,114 @@ __attribute__((noinline)) static int gen_assign_atomic(gen_comp *g, gen_code *c,
     return gen_atomic_store(g, c, n, sym, &v);
 }
 
+/* The bytes of the array `l` a list left: element i the constant k[i]
+   where i is below n and was not stored as the list ran, `ran[i]`, and zero
+   past n, the bytes that round it up to 8 included. A word with no value
+   stored is one store, or two of four bytes; one around a value stored is a
+   store an element. */
+static int gen_array_rest(gen_comp *g, gen_code *c, const gen_local *l, const int64_t *k,
+                          const uint8_t *ran, uint32_t n)
+{
+    uint32_t size = (l->count * l->elem + 7u) & ~7u, per = 8u / l->elem, w, j, i;
+    uint64_t mask = l->elem == 8 ? ~0ull : (1ull << (8 * l->elem)) - 1, word, e;
+    int holes;
+
+    for (w = 0; w < size; w += 8) {
+        word = 0;
+        holes = 0;
+        for (j = 0; j < per; j++) {
+            i = w / l->elem + j;
+            if (i < n && ran[i])
+                holes = 1;
+            else if (i < n)
+                word |= ((uint64_t)k[i] & mask) << (8 * l->elem * j);
+        }
+        if (!holes && gen_fits32((int64_t)word)) {
+            if (gen_emit(g, c, GEN_INSN(ISA_ST | ISA_MEM | ISA_DW, GEN_FP, 0, l->slot + (int)w,
+                                        (int32_t)word)) != 0)
+                return -1;
+            continue;
+        }
+        if (!holes) {
+            for (j = 0; j < 2; j++)
+                if (gen_emit(g, c, GEN_INSN(ISA_ST | ISA_MEM | ISA_W, GEN_FP, 0, l->slot + (int)w + (int)j * 4,
+                                            (int32_t)(uint32_t)(word >> (32 * j)))) != 0)
+                    return -1;
+            continue;
+        }
+        /* a word with a value stored in it: its elements narrower than it */
+        for (j = 0; j < per; j++) {
+            i = w / l->elem + j;
+            if (i < n && ran[i])
+                continue;
+            e = (i < n ? (uint64_t)k[i] : 0) & mask;
+            if (gen_emit(g, c, GEN_INSN(ISA_ST | ISA_MEM | gen_size_of(l->elem), GEN_FP, 0,
+                                        l->slot + (int)(i * l->elem), (int32_t)(uint32_t)e)) != 0)
+                return -1;
+        }
+    }
+    return 0;
+}
+
+/* An array filled from a list, `[a, b, …]`, where it is declared or
+   assigned: each value evaluated in turn and kept to the array's width, one
+   not constant stored as it is made, and then the constants and a zero for
+   every element the list leaves, so the array holds the list and nothing of
+   what it held before. Into *type, where that is not 0, an s64 when every
+   value is one, else a u64. */
+__attribute__((noinline)) static int gen_array_list(gen_comp *g, gen_code *c, const gen_local *l,
+                                                    const lang_node *list, uint8_t *type)
+{
+    const lang_node *e;
+    uint8_t *ran;
+    int64_t *k;
+    uint32_t i;
+    gen_val v;
+
+    if (list->ival > l->count)
+        return gen_fail_plain(g, list, "a list longer than the array it fills");
+    if ((k = gen_new(g, list, (uint32_t)list->ival * (sizeof(*k) + 1))) == 0)
+        return -1;
+    ran = (uint8_t *)(k + list->ival);
+    if (type != 0)
+        *type = MOTH_T_S64;
+    for (i = 0, e = list->a; e != 0; i++, e = e->next) {
+        if (gen_expr(g, c, e, &v) != 0)
+            return -1;
+        if (!gen_is_int(v.type))
+            return gen_fail_start(g, e, "a list that fills an array holds integers");
+        if (v.type == MOTH_T_U64 && type != 0)
+            *type = MOTH_T_U64;
+        k[i] = v.k;
+        ran[i] = !gen_konst(&v);
+        if (!ran[i])
+            continue;
+        if (gen_inreg(g, c, &v, e) != 0 ||
+            gen_emit(g, c, GEN_INSN(ISA_STX | ISA_MEM | gen_size_of(l->elem), GEN_FP, v.reg,
+                                    l->slot + (int)(i * l->elem), 0)) != 0)
+            return -1;
+        gen_free(c, &v);
+    }
+    return gen_array_rest(g, c, l, k, ran, i);
+}
+
+/* Whether expression `n` names `name` anywhere a read of it may be, a
+   call's else and its block included, where gen_mentions looks only at the
+   values that make it: not inside a function literal, which reads no array
+   of the code around it. */
+static int gen_names(const lang_node *n, const char *name, uint32_t nlen)
+{
+    for (; n != 0; n = n->next) {
+        if (n->kind == N_FN)
+            continue;
+        if (n->kind == N_NAME && n->nlen == nlen && lang_same(n->name, name, nlen))
+            return 1;
+        if (gen_names(n->a, name, nlen) || gen_names(n->b, name, nlen) || gen_names(n->c, name, nlen))
+            return 1;
+    }
+    return 0;
+}
+
 /* A `u8[N]` filled from a string, where it is declared or assigned: the
    string's bytes, and a zero for every byte of the array it leaves, four
    bytes a store and a word of zeros in one. So the array holds the string
@@ -244,8 +352,10 @@ static int gen_array_fill(gen_comp *g, gen_code *c, const gen_local *l, const la
 {
     uint32_t size = (l->count * l->elem + 7u) & ~7u, i, j;
 
+    if (str->kind == N_LIST)
+        return gen_array_list(g, c, l, str, 0);
     if (str->kind != N_STRING)
-        return gen_fail_start(g, str, "a string fills an array: b = \"…\"");
+        return gen_fail_start(g, str, "a string or a list fills an array: b = \"…\", a = [1, 2]");
     if (l->elem != 1)
         return gen_fail_plain(g, str, "a string fills an array of u8");
     if (str->nlen > l->count)
@@ -329,8 +439,12 @@ __attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const 
     type = l != 0 ? l->type : sym->type;
     if (n->op != T_ASSIGN && !gen_is_int(type))
         return gen_fail(g, lv, "+= and the rest take an integer");
-    if (l != 0 && gen_array_width(type) != 0)
+    if (l != 0 && gen_array_width(type) != 0) {
+        if (n->b->kind == N_LIST && gen_names(n->b, lv->name, lv->nlen))
+            return gen_fail_start(g, n->b, "a list that fills an array reads it, which it changes: "
+                                           "read what it needs into a let first");
         return gen_array_fill(g, c, l, n->b);
+    }
 
     if (sym != 0 && gen_write_atomic(g, c, sym))      /* a global, here */
         return gen_assign_atomic(g, c, n, sym, type);
@@ -361,11 +475,21 @@ __attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const 
 /* `let b: u8[N]`: N elements, their bytes rounded up to 8, on the stack,
    zeroed: a slot given back by a call may hold what was spilled there. A
    string after `=` is what it holds instead. */
-static int gen_let_array(gen_comp *g, gen_code *c, const lang_node *n)
+/* A `let` of an array: `let a: w[N]`, zeros, or filled from a string or a
+   list; or `let a = [a, b, …]`, of u64 or s64 as its values are, and as
+   many as the list has. */
+__attribute__((noinline)) static int gen_let_array(gen_comp *g, gen_code *c, const lang_node *n)
 {
-    uint32_t size = ((uint32_t)n->ival * n->elem + 7u) & ~7u, i;
+    const lang_node *list = n->type == MOTH_T_VOID ? n->a : 0;
+    uint32_t count = list != 0 ? (uint32_t)list->ival : (uint32_t)n->ival;
+    uint32_t elem = list != 0 ? 8u : n->elem;
+    uint32_t size = (count * elem + 7u) & ~7u;
+    uint8_t type;
     gen_local *l;
 
+    if (size > LANG_MAX_BYTES)
+        return gen_fail_plain(g, list, "a list of more than 32 values is past what an array of u64 "
+                                       "holds: name a narrower one, let a: u8[N] = [...]");
     if (c->frame + size > MOTH_STACK)
         return gen_fail(g, n, "a program's values past its 512-byte stack");
     if ((l = gen_new(g, n, sizeof(*l))) == 0)
@@ -375,19 +499,20 @@ static int gen_let_array(gen_comp *g, gen_code *c, const lang_node *n)
         c->frame_max = c->frame;
     l->name = n->name;
     l->nlen = n->nlen;
-    l->type = n->type;
-    l->count = (uint32_t)n->ival;
-    l->elem = n->elem;
+    l->type = MOTH_T_U8_ARRAY;
+    l->count = count;
+    l->elem = (uint8_t)elem;
     l->esign = n->esign;
     l->slot = -(int)c->frame;
-    if (n->a != 0) {
+    if (list != 0) {
+        if (gen_array_list(g, c, l, list, &type) != 0)
+            return -1;
+        l->esign = type == MOTH_T_S64;
+    } else if (n->a != 0) {
         if (gen_array_fill(g, c, l, n->a) != 0)
             return -1;
-    } else {
-        for (i = 0; i < size; i += 8)
-            if (gen_emit(g, c, GEN_INSN(ISA_ST | ISA_MEM | ISA_DW, GEN_FP, 0,
-                                        l->slot + (int)i, 0)) != 0)
-                return -1;
+    } else if (gen_array_rest(g, c, l, 0, 0, 0) != 0) {
+        return -1;
     }
     l->next = c->locals;
     c->locals = l;
@@ -401,7 +526,7 @@ __attribute__((noinline)) static int gen_let(gen_comp *g, gen_code *c, const lan
 
     if (gen_local_find(c, n->name, n->nlen) != 0)
         return gen_fail(g, n, "a let by this name is already in scope");
-    if (gen_array_width(n->type) != 0)
+    if (gen_array_width(n->type) != 0 || (n->type == MOTH_T_VOID && n->a != 0 && n->a->kind == N_LIST))
         return gen_let_array(g, c, n);
     if (gen_expr(g, c, n->a, &v) != 0)
         return -1;

@@ -2366,6 +2366,79 @@ static void test_index_below(void)
 #undef HEAVY
 }
 
+/* An array filled from a list: each element the list's value kept to the
+   array's width, and zeros past the list, for every width, every count to
+   13, and values that are constants, values only a run knows, or both. */
+static void test_list_fill(void)
+{
+    static const char *const width[] = { "u8", "s8", "u16", "s16", "u32", "s32", "u64", "s64" };
+    static const uint32_t bytes[] = { 1, 1, 2, 2, 4, 4, 8, 8 };
+    static const uint32_t runs[] = { 0, 0x1fff, 0x0aaa, 0x1249 };    /* which values a run knows */
+    char src[2048], *p;
+    uint32_t w, n, len, r, i;
+    uint64_t want, el, mask;
+    int64_t k;
+
+    for (w = 0; w < 8; w++)
+        for (n = 1; n <= 13; n++) {
+            if (n * bytes[w] > 256)
+                continue;
+            mask = bytes[w] == 8 ? ~0ull : (1ull << (8 * bytes[w])) - 1;
+            for (len = 1; len <= n; len++)
+                for (r = 0; r < 4; r++) {
+                    p = src;
+                    p += sprintf(p, "let z = 0\nlet a: %s[%u] = [", width[w], n);
+                    for (i = 0; i < len; i++) {
+                        k = (int64_t)((i * 0x9e3779b97f4a7c15ull) ^ (w * 0x1234567ull)) >> (i % 7 * 8);
+                        if (i % 3 == 1)
+                            k = -k;
+                        p += sprintf(p, runs[r] >> i & 1 ? "%sz + %lld" : "%s%lld", i ? ", " : "", (long long)k);
+                    }
+                    p += sprintf(p, "]\nlet h = 0\nfor i in 0..%u max %u { h = h * 31 + a[i] }\nreturn h", n, n);
+                    want = 0;
+                    for (i = 0; i < n; i++) {
+                        k = (int64_t)((i * 0x9e3779b97f4a7c15ull) ^ (w * 0x1234567ull)) >> (i % 7 * 8);
+                        if (i % 3 == 1)
+                            k = -k;
+                        el = i < len ? (uint64_t)k & mask : 0;
+                        if (w % 2 == 1 && bytes[w] < 8 && el >> (8 * bytes[w] - 1))
+                            el |= ~mask;            /* a signed width reads its sign back */
+                        want = want * 31 + el;
+                    }
+                    EVAL(src, want);
+                }
+        }
+
+    /* constants cost what zeros do: a store a word, or two of four bytes */
+    CHECK_EQ(insns_of("let a: u64[4] = [1, -2, 3, 4]\nreturn a[3]", __LINE__),
+             insns_of("let a: u64[4]\nreturn a[3]", __LINE__));
+    CHECK_EQ(insns_of("let a: u8[16] = [1, 2, 3, 4, 5, 6, 7, 8, 9]\nreturn a[3]", __LINE__),
+             insns_of("let a: u8[16]\nreturn a[3]", __LINE__) + 1);
+    /* let a = [...]: of s64 or u64 as its values are, as many as it has */
+    EVAL("let a = [5, -6, 7]\nreturn a[1] < 0", 1);
+    EVAL("let a = [5, -6, 0xffffffffffffffff]\nreturn a[1] < 0", 0);
+    EVAL("let lf = 3\nlet a = [lf, lf * 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9]\n"
+         "return a[1] + a[31]", 15);
+    REFUSE("let a = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, "
+           "27, 28, 29, 30, 31, 32, 33]\nreturn 0", 1, 9, "name a narrower one, let a: u8[N] = [...]");
+    /* assigned: the list and zeros, nothing of what the array held */
+    EVAL("let a: u16[5] = [1, 2, 3, 4, 5]\nlet z = 0\na = [7, z + 8]\nreturn a[0] + a[1] * 10 + a[2] + a[3] + a[4]", 87);
+    EVAL("let b: u8[3] = \"xy\"\nb = [65, 66, 67]\nreturn b == \"ABC\"", 1);
+    /* each value evaluated in order, the first to the last */
+    EVAL("let t = 1\nlet a: u64[3] = [t, t + 1, t * 10]\nreturn a[0] + a[1] * 10 + a[2] * 100", 1021);
+    /* what is refused */
+    REFUSE("let a: u64[2] = [1, 2, 3]\nreturn 0", 1, 17, "a list longer than the array it fills");
+    REFUSE("let a: u64[2] = [1, true]\nreturn 0", 1, 21, "a list that fills an array holds integers");
+    REFUSE("let a = [\"s\"]\nreturn 0", 1, 10, "a string is compared with a u8 array");
+    REFUSE("let a = []\nreturn 0", 1, 10, "a list holds one value or more");
+    REFUSE("let a = [1 2]\nreturn 0", 1, 12, ", or ] in a list");
+    REFUSE("let a: u64[2] = [1, 2]\na = [a[1], a[0]]\nreturn 0", 2, 5, "read what it needs into a let first");
+    REFUSE("let a: u64[2] = [1, 2]\na = [1, starts(a, \"x\") == true]\nreturn 0", 2, 5, "reads it, which it changes");
+    REFUSE("let x: u64 = [1]\nreturn x", 1, 14, "a list fills an array");
+    REFUSE("return [1]", 1, 8, "a list fills an array");
+    REFUSE("global lf1: u64[2]\nlf1 = [1, 2]", 2, 1, "an element at a time");
+}
+
 /* `for x in a`: the elements of a let's array, the state's or a field's of
    the context in order, its count the bound; x is a[i] as pass i starts. */
 static void test_walk(void)
@@ -3505,9 +3578,9 @@ static void test_u8_array(void)
     REFUSE("let b: u8[4] = \"abcde\"", 1, 16, "longer than the array");
     REFUSE("let b: u8[4]\nb = \"abcde\"", 2, 5, "longer than the array");
     REFUSE("let b: u64[4] = \"ab\"", 1, 17, "an array of u8");
-    REFUSE("let b: u8[4] = 1", 1, 16, "a string fills an array");
-    REFUSE("let b: u8[4] = \"ab\" == \"ab\"", 1, 16, "a string fills an array");
-    REFUSE("let b: u8[4]\nlet p: u8[4]\nb = p", 3, 5, "a string fills an array");
+    REFUSE("let b: u8[4] = 1", 1, 16, "a string or a list fills an array");
+    REFUSE("let b: u8[4] = \"ab\" == \"ab\"", 1, 16, "a string or a list fills an array");
+    REFUSE("let b: u8[4]\nlet p: u8[4]\nb = p", 3, 5, "a string or a list fills an array");
     REFUSE("let b: u8[4]\nb += \"ab\"", 2, 1, "take an integer");
     REFUSE("global g: u8[4] = \"ab\"", 1, 11, "an array in the state is of u64 or s64");
 
@@ -3532,7 +3605,7 @@ static void test_u8_array(void)
     CHECK_EQ(value_of(c, "misses"), 1);
     release(c);
 
-    REFUSE("let b: u8[8] = 1", 1, 16, "a string fills an array");
+    REFUSE("let b: u8[8] = 1", 1, 16, "a string or a list fills an array");
     REFUSE("global b: u8[8]", 1, 11, "an array in the state is of u64 or s64");
     REFUSE("let b: u8[0]", 1, 11, "no more than 256 bytes");
     REFUSE("let b: u8[257]", 1, 11, "no more than 256 bytes");
@@ -3664,6 +3737,7 @@ int main(void)
     test_own_calls();
     test_rolled();
     test_index_below();
+    test_list_fill();
     test_walk();
     test_loop();
     test_ctx_index();

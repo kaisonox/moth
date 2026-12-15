@@ -63,6 +63,7 @@
 "g("
 "for i in "
 "for x in a "
+"= [1, 2, 3]"
 "while "
 " max 4 "
 ".."

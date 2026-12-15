@@ -1124,6 +1124,8 @@ int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
         return gen_name(g, c, n, v);
     case N_STRING:
         return gen_fail_plain(g, n, "a string is compared with a u8 array, b == \"…\", or passed to starts");
+    case N_LIST:
+        return gen_fail_plain(g, n, "a list fills an array, let a: u64[N] = [...], or is walked, for x in [...]");
     case N_INDEX:
         return gen_index(g, c, n, v);
     case N_DOT: {

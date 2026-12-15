@@ -254,6 +254,41 @@ __attribute__((noinline)) static lang_node *parse_fn(lang_parser *ps, int named)
     return fn->b != 0 ? fn : 0;
 }
 
+/* `[a, b, c]`: one value or more, as many as an array of u8 holds. */
+static lang_node *parse_list(lang_parser *ps)
+{
+    lang_node *n = parse_node(ps, N_LIST, PS_POS(ps)), **tail;
+    const lang_node *deepest = 0;
+
+    if (n == 0 || parse_next(ps) != 0)
+        return 0;
+    tail = &n->a;
+    while (PS_TOK(ps).t != T_RBRACK) {
+        lang_node *e;
+
+        if (n->ival == LANG_MAX_BYTES)
+            return parse_fail(ps, "a list of more than 256 values");
+        if ((e = parse_expr(ps)) == 0)
+            return 0;
+        *tail = e;
+        tail = &e->next;
+        n->ival++;
+        if (deepest == 0 || e->depth > deepest->depth)
+            deepest = e;
+        if (PS_TOK(ps).t == T_COMMA) {
+            if (parse_next(ps) != 0)
+                return 0;
+        } else if (PS_TOK(ps).t != T_RBRACK) {
+            return parse_fail(ps, ", or ] in a list");
+        }
+    }
+    if (n->ival == 0)
+        return parse_fail(ps, "a list holds one value or more");
+    if (parse_next(ps) != 0)
+        return 0;
+    return parse_over(ps, n, deepest, 0);
+}
+
 static lang_node *parse_primary(lang_parser *ps)
 {
     lang_pos at = PS_POS(ps);
@@ -298,7 +333,7 @@ static lang_node *parse_primary(lang_parser *ps)
         return parse_next(ps) == 0 ? n : 0;
     }
     case T_LBRACK:
-        return parse_fail(ps, "an array is not built");
+        return parse_list(ps);
     case T_AT:
     case T_DOLLAR:
         return parse_fail(ps, "a character that is no part of an expression");

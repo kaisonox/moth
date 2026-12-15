@@ -245,7 +245,7 @@ The language:
 
 | | |
 |---|---|
-| values | `s64` `u64` `bool` `handle`; `u8`…`s64()`, `log2()`; `let a: w[N]` of any width, indexed with `a[i]` and written with `a[i] = e` and `+=` and the rest |
+| values | `s64` `u64` `bool` `handle`; `u8`…`s64()`, `log2()`; `let a: w[N]` of any width, zeros or filled from a list, `= [1, x, 3]`, indexed with `a[i]` and written with `a[i] = e` and `+=` and the rest |
 | storage | `let`; `global` with `=` and `+=` `-=` `\|=` `&=` `^=` (a function may not both read one and set it with `=`); `swap(g, v)` and `cas(g, old, new)`; `percpu` with `+=` `-=` in a function, by an atomic, plainly in a state made with `MOTH_LANES_OWNED`, and read summed at top level; `global a: u64[N]` and `percpu h: u64[N]`, N slots read and written an element at a time as one name would be; a state cut into spaces, where a later chunk in one sees its names and a name declared again keeps its value, and a slot nothing holds any more, its names forgotten and its chunks freed, goes to a new name |
 | control | `if`/`else`, arithmetic, comparison, `&&` `\|\|`; `for i in a..b max N`, `for x in a` over an array, and `while e max N`, unrolled when small and repeated by the VM when not, with `break`, `continue` and an `else` the bound falls into; `return`; a chunk that is one expression |
 | functions | `fn` with a name at top level, its parameters and result typed, called at top level or inside a function the host runs, inlined when it is small and has no loop, otherwise compiled once for each program and called |
