@@ -292,7 +292,7 @@ store. A top level that sets a global functions add to is a reset, and the
 adds around it land on either side.
 
 **A percpu value is a copy per lane, each on a line of its own.** A
-*lane* is an index the host names in `x->cpu` as it starts a run, and a
+*lane* is an index the host names in `moth_input.lane` as it starts a run, and a
 lane past the copies the host asked for ends the run before its first
 instruction. A percpu add is one atomic, relaxed (`DESIGN.md` §3), an
 element of a percpu array's too, so two runs may hold one lane at once and

@@ -15,13 +15,13 @@
         return -(int)(f);               \
     } while (0)
 
-static inline uint8_t *vm_map_base(const moth_map *m, uint32_t cpu)
+static inline uint8_t *vm_map_base(const moth_map *m, uint32_t lane)
 {
-    return m->type == MOTH_MAP_PERCPU_ARRAY ? m->data + (uint64_t)cpu * m->stride : m->data;
+    return m->type == MOTH_MAP_PERCPU_ARRAY ? m->data + (uint64_t)lane * m->stride : m->data;
 }
 
 /* `sz` bytes at `a`, inside the stack, the context or the block (each read
-   only) or this CPU's view of a map; or 0. */
+   only) or this lane's view of a map; or 0. */
 static inline void *vm_at(const moth_exec *x, const uint8_t *stack, uint64_t a,
                           uint32_t sz, int write)
 {
@@ -45,7 +45,7 @@ static inline void *vm_at(const moth_exec *x, const uint8_t *stack, uint64_t a,
     for (i = 0; i < env->nmaps; i++) {
         const moth_map *m = env->maps[i];
 
-        o = a - (uint64_t)(uintptr_t)vm_map_base(m, x->cpu);
+        o = a - (uint64_t)(uintptr_t)vm_map_base(m, x->lane);
         if (o < m->len && sz <= m->len - o)
             return (void *)(uintptr_t)a;
     }
@@ -120,8 +120,8 @@ int moth_run(moth_exec *x, uint64_t *ret)
     x->fault_pc = 0;
     x->fault_addr = 0;
     for (i = 0; i < env->nmaps; i++)
-        if (env->maps[i]->type == MOTH_MAP_PERCPU_ARRAY && x->cpu >= env->maps[i]->ncpu)
-            VM_FAULT(MOTH_FAULT_CPU, x->cpu);
+        if (env->maps[i]->type == MOTH_MAP_PERCPU_ARRAY && x->lane >= env->maps[i]->nlanes)
+            VM_FAULT(MOTH_FAULT_LANE, x->lane);
     if (p->needs_ctx && x->ctx == 0)    /* a proved read would find nothing there */
         VM_FAULT(MOTH_FAULT_ADDR, 0);
     if (p->needs_cap && x->cap == 0)
@@ -471,7 +471,7 @@ next: {                                 /* the next pass, dst its count, or on *
 
 imm64:
     if (ISA_SRCREG(in) == ISA_PSEUDO_MAP_VALUE)
-        DST = (uint64_t)(uintptr_t)vm_map_base(env->maps[in->imm], x->cpu)
+        DST = (uint64_t)(uintptr_t)vm_map_base(env->maps[in->imm], x->lane)
               + (uint64_t)(int64_t)in[1].imm;
     else
         DST = (uint64_t)(uint32_t)in->imm | ((uint64_t)(uint32_t)in[1].imm << 32);

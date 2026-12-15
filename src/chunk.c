@@ -66,7 +66,7 @@ static uint64_t chunk_fault(moth_exec *x, uint64_t code, uint64_t a2, uint64_t a
     return 0;
 }
 
-/* Every CPU's copy of a percpu slot, each read whole, while functions may
+/* Every lane's copy of a percpu slot, each read whole, while functions may
    still be adding to them. */
 static uint64_t chunk_sum(moth_exec *x, uint64_t slot, uint64_t a2, uint64_t a3,
                           uint64_t a4, uint64_t a5)
@@ -74,7 +74,7 @@ static uint64_t chunk_sum(moth_exec *x, uint64_t slot, uint64_t a2, uint64_t a3,
     const moth_env *env = x->prog->env;
     const moth_map *m;
     uint64_t v = 0;
-    uint32_t cpu;
+    uint32_t lane;
 
     (void)a2; (void)a3; (void)a4; (void)a5;
     if (env->nmaps <= MOTH_K_PERCPU || slot >= env->maps[MOTH_K_PERCPU]->value_size / 8) {
@@ -82,8 +82,8 @@ static uint64_t chunk_sum(moth_exec *x, uint64_t slot, uint64_t a2, uint64_t a3,
         return 0;
     }
     m = env->maps[MOTH_K_PERCPU];
-    for (cpu = 0; cpu < m->ncpu; cpu++)
-        v += __atomic_load_n((const uint64_t *)moth_map_value(m, cpu, 0) + slot, __ATOMIC_RELAXED);
+    for (lane = 0; lane < m->nlanes; lane++)
+        v += __atomic_load_n((const uint64_t *)moth_map_value(m, lane, 0) + slot, __ATOMIC_RELAXED);
     return v;
 }
 
@@ -118,7 +118,7 @@ static int chunk_hostfn_ok(const moth_hostfn *f)
 
 static const moth_helper chunk_lang_helpers[] = {
     { LANG_H_FAULT, 1, chunk_fault, "fault" },
-    { LANG_H_SUM, 1, chunk_sum, "sum" },        /* its cost is the state's CPUs */
+    { LANG_H_SUM, 1, chunk_sum, "sum" },        /* its cost is the state's lanes */
 };
 #define CHUNK_NLANG (sizeof(chunk_lang_helpers) / sizeof(chunk_lang_helpers[0]))
 
@@ -252,12 +252,12 @@ int moth_state_new(moth_state **out, const moth_state_config *cfg, const moth_al
 {
     static const moth_provider none = { 0, 0, 0, 0 };
     const moth_provider *pv = cfg->provider != 0 ? cfg->provider : &none;
-    uint32_t nglobals = cfg->globals, npercpu = cfg->percpu, ncpu = cfg->lanes, flags = cfg->flags;
+    uint32_t nglobals = cfg->globals, npercpu = cfg->percpu, nlanes = cfg->lanes, flags = cfg->flags;
     moth_state *s;
     uint32_t i;
 
     *out = 0;
-    if (nglobals > LANG_MAX_SLOTS || npercpu > LANG_MAX_SLOTS || (npercpu != 0 && ncpu == 0) ||
+    if (nglobals > LANG_MAX_SLOTS || npercpu > LANG_MAX_SLOTS || (npercpu != 0 && nlanes == 0) ||
         (flags & ~MOTH_LANES_OWNED) != 0)
         return -1;
     for (i = 0; i < pv->nfns; i++)
@@ -275,8 +275,8 @@ int moth_state_new(moth_state **out, const moth_state_config *cfg, const moth_al
         goto fail;
     for (i = 0; i < CHUNK_NLANG; i++) {
         s->helpers[i] = chunk_lang_helpers[i];
-        if (s->helpers[i].id == LANG_H_SUM && ncpu > 1)
-            s->helpers[i].cost = ncpu;
+        if (s->helpers[i].id == LANG_H_SUM && nlanes > 1)
+            s->helpers[i].cost = nlanes;
     }
     for (i = 0; i < pv->nfns; i++) {
         s->helpers[CHUNK_NLANG + i].id = LANG_HOSTFN_ID(i);
@@ -295,7 +295,7 @@ int moth_state_new(moth_state **out, const moth_state_config *cfg, const moth_al
         goto fail;
     s->nmaps = 1;
     if (npercpu != 0) {
-        if (moth_map_init(&s->maps[MOTH_K_PERCPU], MOTH_MAP_PERCPU_ARRAY, 8 * npercpu, 1, ncpu, a) != 0)
+        if (moth_map_init(&s->maps[MOTH_K_PERCPU], MOTH_MAP_PERCPU_ARRAY, 8 * npercpu, 1, nlanes, a) != 0)
             goto fail;
         s->nmaps = GEN_NKINDS;
     }
@@ -327,14 +327,14 @@ void moth_state_free(moth_state *s, const moth_alloc *a)
     a->free(a->ud, s);
 }
 
-/* Slot `idx` of `kind` as a new name finds it: 0, on every CPU's copy. */
+/* Slot `idx` of `kind` as a new name finds it: 0, on every lane's copy. */
 static void chunk_clear(moth_state *s, uint8_t kind, uint32_t idx)
 {
     const moth_map *m = &s->maps[kind];
-    uint32_t cpu;
+    uint32_t lane;
 
-    for (cpu = 0; cpu < m->ncpu; cpu++)
-        __builtin_memset(m->data + (uint64_t)cpu * m->stride + 8u * idx, 0, 8);
+    for (lane = 0; lane < m->nlanes; lane++)
+        __builtin_memset(m->data + (uint64_t)lane * m->stride + 8u * idx, 0, 8);
 }
 
 /* The names a chunk declared that the state did not have, in the order of
@@ -546,7 +546,7 @@ static int chunk_run(const moth_chunk *c, uint32_t idx, const void *cap, const m
     x.prog = &c->progs[idx];
     x.ctx = in->ctx;
     x.cap = cap;
-    x.cpu = in->lane;
+    x.lane = in->lane;
     x.user = in->user;
     rc = moth_run(&x, &r->answer);
     r->steps = x.steps;
@@ -654,16 +654,16 @@ uint32_t moth_chunk_insns(const moth_chunk *c)
     return n;
 }
 
-/* Slot `slot` of `kind`, summed over every CPU for a percpu one, each copy
+/* Slot `slot` of `kind`, summed over every lane for a percpu one, each copy
    read whole while functions may still be writing it. */
 static uint64_t chunk_slot_value(const moth_state *s, uint8_t kind, uint32_t slot)
 {
     const moth_map *m = &s->maps[kind];
     uint64_t v = 0;
-    uint32_t cpu;
+    uint32_t lane;
 
-    for (cpu = 0; cpu < (kind == MOTH_K_PERCPU ? m->ncpu : 1); cpu++)
-        v += __atomic_load_n((const uint64_t *)moth_map_value(m, cpu, 0) + slot, __ATOMIC_RELAXED);
+    for (lane = 0; lane < (kind == MOTH_K_PERCPU ? m->nlanes : 1); lane++)
+        v += __atomic_load_n((const uint64_t *)moth_map_value(m, lane, 0) + slot, __ATOMIC_RELAXED);
     return v;
 }
 
@@ -682,6 +682,16 @@ int moth_state_name(const moth_state *s, uint32_t i, moth_name *out)
     out->count = cn->count;
     out->value = chunk_slot_value(s, cn->kind, cn->slot);
     return 0;
+}
+
+int moth_state_find(const moth_state *s, uint32_t space, const char *name, uint32_t len, moth_name *out)
+{
+    uint32_t i;
+
+    for (i = 0; i < s->nnames && i <= INT32_MAX; i++)
+        if (s->names[i].space == space && s->names[i].nlen == len && lang_same(s->names[i].name, name, len))
+            return moth_state_name(s, i, out) == 0 ? (int)i : -1;
+    return -1;
 }
 
 int moth_state_elem(const moth_state *s, uint32_t i, uint32_t elem, uint64_t *out)

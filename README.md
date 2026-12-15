@@ -56,7 +56,7 @@ Running the first chunk again replaces the callback and keeps `seen`,
 | **Race-free by declaration** | a callback that writes no `global` writes no memory another thread writes | where a name lives says how it may be written: `let` on the stack, `percpu` one copy per lane, `global` shared and written only by an atomic. Reading a `global` and setting it with `=` in one callback is refused |
 | **Checked before anything runs** | a call to the wrong place, a fallible call with no `else` or a field the context does not have is a compile error at its line and column | the host declares every name the language may reach, its types and where it may be called |
 
-A *lane* is the index of a percpu value's copy, `x->cpu`: a CPU, a worker
+A *lane* is the index of a percpu value's copy, `moth_input.lane`: a CPU, a worker
 thread, or a hash of a thread. Each copy has a cache line of its own, and a
 percpu add is one atomic, so a run may be preempted, moved to another CPU
 or share its lane with a nested hook and lose nothing; what the lanes save
@@ -211,9 +211,9 @@ which the program then completes.
 |---|---|
 | allocates | through `moth_alloc`, at map creation and at load. A run allocates nothing |
 | supplies | `memset` and `memcpy` |
-| holds the CPU | for the whole of a run that reaches a per-CPU map. moth reads `cpu` once and does not check it again |
+| holds the CPU | for the whole of a run that reaches a per-lane map. moth reads `lane` once and does not check it again |
 | keeps the env | alive for as long as any program loaded against it |
-| keeps the state | `moth_state_new`, from a `moth_state_config`, fixes its provider, globals, percpu values and lanes, and whether two runs may hold one lane at once. It outlives every chunk compiled against it. The host numbers its spaces and forgets one with `moth_state_forget`; compiles, forgetting, `moth_state_name` and `moth_state_elem` are the host's to serialize. A slot no name and no chunk holds goes to a new name once the table is full, so a host that loads and unloads units, each freeing its chunks and forgetting its space, does not run out. `moth_chunk_free` may run in any thread, at the same time as a compile, once no run is inside the chunk |
+| keeps the state | `moth_state_new`, from a `moth_state_config`, fixes its provider, globals, percpu values and lanes, and whether two runs may hold one lane at once. It outlives every chunk compiled against it. The host numbers its spaces and forgets one with `moth_state_forget`; compiles, forgetting, and reading names with `moth_state_find`, `moth_state_name` and `moth_state_elem` are the host's to serialize. A slot no name and no chunk holds goes to a new name once the table is full, so a host that loads and unloads units, each freeing its chunks and forgetting its space, does not run out. `moth_chunk_free` may run in any thread, at the same time as a compile, once no run is inside the chunk |
 | bounds a helper | its `cost` is what the load counts it as; nothing measures it |
 | bounds the compiler | `moth_lang_limits`: the bytes of its tree, of stack below `moth_compile`, the instructions in one program, 4096 unless it allows up to 32768, and the steps of a program's longest run, 2²⁰ unless it says. Each nesting is also counted |
 

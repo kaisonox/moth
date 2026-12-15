@@ -344,7 +344,7 @@ static int run_fn(const moth_chunk *c, uint32_t idx, const trec *ctx, uint32_t c
     memset(&x, 0, sizeof(x));
     x.prog = moth_chunk_prog(c, idx);
     x.ctx = ctx;
-    x.cpu = cpu;
+    x.lane = cpu;
     rc = moth_run(&x, r);
     CHECK(x.steps <= x.prog->cost);
     return rc;
@@ -354,12 +354,8 @@ static int run_fn(const moth_chunk *c, uint32_t idx, const trec *ctx, uint32_t c
 static uint64_t space_value(const moth_state *s, uint32_t space, const char *want)
 {
     moth_name nm;
-    uint32_t i;
 
-    for (i = 0; moth_state_name(s, i, &nm) == 0; i++)
-        if (nm.space == space && nm.len == strlen(want) && memcmp(nm.name, want, nm.len) == 0)
-            return nm.value;
-    return 0xbad;
+    return moth_state_find(s, space, want, (uint32_t)strlen(want), &nm) >= 0 ? nm.value : 0xbad;
 }
 
 #define state_value(s, want) space_value((s), 0, (want))
@@ -3151,6 +3147,12 @@ static void test_state(void)
           nm.kind == MOTH_K_GLOBAL && nm.type == MOTH_V_U64 && nm.value == 6);
     CHECK(moth_state_name(s, 2, &nm) == 0 && nm.len == 1 && nm.name[0] == 'p' &&
           nm.kind == MOTH_K_PERCPU && nm.value == 6);
+    /* found by its space and its whole name */
+    CHECK(moth_state_find(s, 0, "p", 1, &nm) == 2 && nm.kind == MOTH_K_PERCPU && nm.value == 6);
+    CHECK(moth_state_find(s, 0, "nn", 1, &nm) == 0 && nm.value == 6);
+    CHECK_EQ(moth_state_find(s, 0, "nn", 2, &nm), -1);
+    CHECK_EQ(moth_state_find(s, 1, "n", 1, &nm), -1);
+    CHECK_EQ(moth_state_find(s, 0, "q", 1, &nm), -1);
 
     /* a name meets itself as another kind or type */
     REFUSE_IN(s, "global n: s64", 1, 8, "another type");

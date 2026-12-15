@@ -100,7 +100,7 @@ static int fz_raw_run(const moth_chunk *c, uint32_t idx, const void *ctx, uint32
     x.prog = moth_chunk_prog(c, idx);
     x.ctx = ctx;
     x.cap = zero;
-    x.cpu = cpu;
+    x.lane = cpu;
     rc = moth_run(&x, &r->answer);
     r->steps = x.steps;
     r->fault = x.fault;

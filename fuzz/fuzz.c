@@ -64,7 +64,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         x.prog = &p;
         x.ctx = ctx;
         x.cap = data[0] & 0x80 ? 0 : cap;     /* a program that reads it ends at once without */
-        x.cpu = data[0] % 5;    /* 4 is past the per-CPU map's copies */
+        x.lane = data[0] % 5;    /* 4 is past the per-CPU map's copies */
         (void)moth_run(&x, &r0);
         if (x.steps > p.cost)   /* the cost is a bound on every run */
             abort();

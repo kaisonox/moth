@@ -53,7 +53,7 @@ static double time_runs(const moth_prog *p, const void *const *ctx, uint32_t nct
 
         for (i = 0; i < n; i++) {
             x.ctx = ctx[i % nctx];
-            x.cpu = (uint32_t)(i & 3);
+            x.lane = (uint32_t)(i & 3);
             if (moth_run(&x, &r) != 0) {
                 printf("a run faulted: %d at %u\n", (int)x.fault, x.fault_pc);
                 exit(1);
@@ -71,7 +71,7 @@ static double time_runs(const moth_prog *p, const void *const *ctx, uint32_t nct
 
         for (i = 0; i < n; i++) {
             x.ctx = ctx[i % nctx];
-            x.cpu = (uint32_t)(i & 3);
+            x.lane = (uint32_t)(i & 3);
             (void)moth_run(&x, &r);
             acc += r;
         }
@@ -385,7 +385,7 @@ static void *t_runs(void *arg)
         memset(&x, 0, sizeof(x));
         x.prog = j->prog;
         x.ctx = &pk;
-        x.cpu = j->lane;
+        x.lane = j->lane;
         if (moth_run(&x, &r) != 0)
             exit(1);
     }
@@ -419,7 +419,7 @@ static void threads_case(const char *name, const char *what, const char *src, ui
         pthread_barrier_init(&start, 0, (unsigned)n);
         for (i = 0; i < n; i++) {
             jb[i].prog = moth_chunk_prog(c, kept);
-            jb[i].cpu = cpus[i];
+            jb[i].lane = cpus[i];
             jb[i].lane = one_lane ? 0 : (uint32_t)i;
             jb[i].start = &start;
             if (pthread_create(&th[i], 0, t_runs, &jb[i]) != 0)

@@ -164,12 +164,9 @@ static uint64_t state_value(const moth_state *s, const char *name, uint32_t elem
 {
     moth_name n;
     uint64_t v;
-    uint32_t i;
+    int i = moth_state_find(s, 0, name, (uint32_t)strlen(name), &n);
 
-    for (i = 0; moth_state_name(s, i, &n) == 0; i++)
-        if (n.len == strlen(name) && memcmp(n.name, name, n.len) == 0)
-            return moth_state_elem(s, i, elem, &v) == 0 ? v : 0xbad;
-    return 0xbad;
+    return i >= 0 && moth_state_elem(s, (uint32_t)i, elem, &v) == 0 ? v : 0xbad;
 }
 
 static const char chunk_text[] =

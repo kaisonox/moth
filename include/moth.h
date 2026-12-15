@@ -31,17 +31,17 @@ typedef struct moth_alloc {
 } moth_alloc;
 
 typedef enum moth_map_type {
-    MOTH_MAP_ARRAY        = 1,  /* one copy, every CPU writes it */
-    MOTH_MAP_PERCPU_ARRAY = 2,  /* one copy per CPU; a run sees its own */
+    MOTH_MAP_ARRAY        = 1,  /* one copy, every run writes it */
+    MOTH_MAP_PERCPU_ARRAY = 2,  /* one copy per lane, as a CPU has one; a run sees its lane's */
 } moth_map_type;
 
 typedef struct moth_map {
     uint32_t type;
     uint32_t value_size;
     uint32_t max_entries;
-    uint32_t ncpu;
+    uint32_t nlanes;            /* its copies: 1 for MOTH_MAP_ARRAY */
     uint64_t len;               /* bytes one run can reach */
-    uint64_t stride;            /* bytes between two CPUs' copies */
+    uint64_t stride;            /* bytes between two lanes' copies */
     uint8_t *data;
 } moth_map;
 
@@ -83,11 +83,11 @@ typedef struct moth_env {
 /* ---- maps ---------------------------------------------------------------- */
 
 int moth_map_init(moth_map *m, moth_map_type type, uint32_t value_size,
-                  uint32_t max_entries, uint32_t ncpu, const moth_alloc *a);
+                  uint32_t max_entries, uint32_t nlanes, const moth_alloc *a);
 void moth_map_fini(moth_map *m, const moth_alloc *a);
-/* The value a program on `cpu` sees at `idx`, or 0. `cpu` is ignored for an
-   array every CPU shares. */
-void *moth_map_value(const moth_map *m, uint32_t cpu, uint32_t idx);
+/* The value a program on `lane` sees at `idx`, or 0. `lane` is ignored for
+   an array every run shares. */
+void *moth_map_value(const moth_map *m, uint32_t lane, uint32_t idx);
 
 /* ---- load ---------------------------------------------------------------- */
 
@@ -137,7 +137,7 @@ typedef enum moth_fault {
     MOTH_FAULT_NONE = 0,
     MOTH_FAULT_ADDR,    /* a load or store outside the stack, ctx and maps */
     MOTH_FAULT_ALIGN,   /* an atomic on an address its size does not divide */
-    MOTH_FAULT_CPU,     /* a per-CPU map with no copy for this CPU */
+    MOTH_FAULT_LANE,    /* a per-lane map with no copy for the run's lane */
     MOTH_FAULT_HELPER,  /* a helper set it; `addr` is the helper's */
     MOTH_FAULT_INSN,    /* an instruction the load should have refused: a bug here */
 } moth_fault;
@@ -146,8 +146,8 @@ typedef struct moth_exec {
     const moth_prog *prog;
     const void *ctx;
     const void *cap;            /* the block, the env's cap_size bytes, read-only; or 0 */
-    uint32_t cpu;               /* which lane's copy of a per-CPU map: one run's at a time
-                                   where the program writes it other than by an atomic */
+    uint32_t lane;              /* which copy of a per-lane map: one run's at a time where
+                                   the program writes it other than by an atomic */
     void *user;                 /* the embedder's, for helpers */
     moth_fault fault;
     uint32_t fault_pc;

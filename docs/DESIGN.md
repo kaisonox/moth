@@ -89,13 +89,13 @@ but for `r1`, `r2` and `r10`.
 
 ## 4. Maps
 
-| Type | Copies | A run on `cpu` sees |
+| Type | Copies | A run on `lane` sees |
 |---|---|---|
-| `MOTH_MAP_ARRAY` | one | all of it; every CPU writes the same bytes |
-| `MOTH_MAP_PERCPU_ARRAY` | one per CPU, 64-byte aligned apart | its own copy only |
+| `MOTH_MAP_ARRAY` | one | all of it; every run writes the same bytes |
+| `MOTH_MAP_PERCPU_ARRAY` | one per lane, as a CPU has one, 64-byte aligned apart | its lane's copy only |
 
-A per-CPU copy is exact only if the run is not moved to another CPU while it
-holds a pointer into it. That is the embedder's to guarantee. moth reads `cpu`
+A lane's copy is written plainly only if no other run holds the lane while
+this one holds a pointer into it, as a CPU with preemption off. That is the embedder's to guarantee. moth reads `lane`
 once, at entry.
 
 `LD_IMM64` with `src_reg` 6 is `map_val(map_by_idx(imm)) + next_imm`, on this
@@ -176,7 +176,7 @@ A language that wants a division by zero to fault emits the test itself.
 |---|---|
 | `MOTH_FAULT_ADDR` | an access outside every region |
 | `MOTH_FAULT_ALIGN` | an atomic on an address its size does not divide |
-| `MOTH_FAULT_CPU` | a per-CPU map with no copy for this `cpu` |
+| `MOTH_FAULT_LANE` | a per-lane map with no copy for this `lane` |
 | `MOTH_FAULT_HELPER` | a helper set `x->fault` |
 | `MOTH_FAULT_INSN` | an instruction the load should have refused. A bug in moth |
 

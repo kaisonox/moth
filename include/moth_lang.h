@@ -153,8 +153,9 @@ typedef struct moth_lang_error {
    names are the host's to serialize; moth_chunk_free is not, and may run
    at the same time as any of them, in any thread.
 
-   A percpu value has a copy for each lane, each on a line of its own: an index the host names in x->cpu. A percpu add is an atomic,
-   so two runs may hold one lane at once, a thread moved to another CPU or a
+   A percpu value has a copy for each lane, each on a line of its own: the
+   lane the host names in moth_input. A percpu add is an atomic, so two
+   runs may hold one lane at once, a thread moved to another CPU or a
    hook nested in another, and no add is lost: the lane the host picks
    decides only how often two CPUs write one line. With MOTH_LANES_OWNED in
    `flags` the host holds each lane alone for the length of a run, as a CPU
@@ -194,8 +195,8 @@ typedef enum moth_kind {
                                    in a state made with MOTH_LANES_OWNED */
 } moth_kind;
 
-/* A name in the state, and its value: a percpu value summed over every CPU's
-   copy. `name` is the state's, `len` bytes, not terminated. */
+/* A name in the state, and its value: a percpu value summed over every
+   lane's copy. `name` is the state's, `len` bytes, not terminated. */
 typedef struct moth_name {
     const char *name;
     uint32_t len;
@@ -209,7 +210,11 @@ typedef struct moth_name {
 /* 0 and the i-th name, in the order they entered the state, or -1 past the last. */
 int moth_state_name(const moth_state *s, uint32_t i, moth_name *out);
 
-/* 0 and element `elem` of the i-th name's array, summed over every CPU for a
+/* The index of the name `name`, `len` bytes, of `space`, and the name in
+   *out; or -1 for none. */
+int moth_state_find(const moth_state *s, uint32_t space, const char *name, uint32_t len, moth_name *out);
+
+/* 0 and element `elem` of the i-th name's array, summed over every lane for a
    percpu one; or -1 past its last name or element. Element 0 of a name that
    is not an array is its value. */
 int moth_state_elem(const moth_state *s, uint32_t i, uint32_t elem, uint64_t *out);

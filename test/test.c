@@ -76,7 +76,7 @@ static int run_(const moth_insn *c, uint32_t n, uint32_t cpu, uint64_t *r0, moth
     x.prog = &p;
     x.ctx = ctx;
     x.cap = cap;
-    x.cpu = cpu;
+    x.lane = cpu;
     *r0 = 0;
     rc = moth_run(&x, r0);
     if (x.steps > p.cost) {     /* every run, whichever way it ends */
@@ -259,7 +259,7 @@ static void test_maps(void)
     CHECK_EQ(*(uint64_t *)moth_map_value(&pcpu, 0, 0), 5);
     CHECK_EQ(*(uint64_t *)moth_map_value(&pcpu, 1, 0), 0);
     CHECK(moth_map_value(&pcpu, 4, 0) == 0);
-    CHECK_EQ(run_(count, sizeof(count) / sizeof(count[0]), 4, &r0, &x, __LINE__), -MOTH_FAULT_CPU);
+    CHECK_EQ(run_(count, sizeof(count) / sizeof(count[0]), 4, &r0, &x, __LINE__), -MOTH_FAULT_LANE);
 
     /* one CPU's view does not reach the next CPU's copy */
     CHECK_EQ(FAULT(x, LDMAP(2, 1, 0), ALU64_K(ISA_ADD, 2, 64), ST(ISA_DW, 2, 0, 1)), -MOTH_FAULT_ADDR);
@@ -914,7 +914,7 @@ static void test_steps(void)
              -MOTH_FAULT_ADDR);
     CHECK_EQ(x.steps, 2);
     /* a CPU past the per-CPU map's copies: nothing ran */
-    CHECK_EQ(run_(PROG(MOV64_K(0, 0), EXIT()), 9, &r0, &x, __LINE__), -MOTH_FAULT_CPU);
+    CHECK_EQ(run_(PROG(MOV64_K(0, 0), EXIT()), 9, &r0, &x, __LINE__), -MOTH_FAULT_LANE);
     CHECK_EQ(x.steps, 0);
 }
 
