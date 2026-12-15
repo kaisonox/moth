@@ -297,7 +297,7 @@ static fz_end fz_end_of(const moth_chunk *c, uint32_t idx, int rc, const moth_re
     e.lang = e.ok ? MOTH_LANG_NONE : r->lang;
     e.line = r->line;
     e.col = r->col;
-    if (e.ok && moth_chunk_result(c, idx) != MOTH_T_VOID)
+    if (e.ok && moth_chunk_result(c, idx) != MOTH_V_VOID)
         e.answer = r->answer;
     return e;
 }

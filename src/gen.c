@@ -301,7 +301,7 @@ static int gen_path_eq(const lang_node *n, const char *z, uint32_t zlen)
     return gen_path_eq(n->a, z, seg - 1);
 }
 
-__attribute__((noinline)) const moth_libfn *gen_libfn_find(gen_comp *g, const lang_node *callee)
+__attribute__((noinline)) const moth_hostfn *gen_hostfn_find(gen_comp *g, const lang_node *callee)
 {
     uint32_t i, len;
 
@@ -319,12 +319,12 @@ __attribute__((noinline)) const moth_libfn *gen_libfn_find(gen_comp *g, const la
 /* An array type's element width in bytes, or 0. */
 uint32_t gen_array_width(uint8_t t)
 {
-    return t == MOTH_T_U8_ARRAY ? 1 : 0;
+    return t == MOTH_P_U8_ARRAY ? 1 : 0;
 }
 
 int gen_is_int(uint8_t t)
 {
-    return t == MOTH_T_S64 || t == MOTH_T_U64;
+    return t == MOTH_V_S64 || t == MOTH_V_U64;
 }
 
 int gen_compatible(uint8_t to, uint8_t from)
@@ -334,7 +334,7 @@ int gen_compatible(uint8_t to, uint8_t from)
 
 uint8_t gen_arith_type(uint8_t a, uint8_t b)
 {
-    return a == MOTH_T_U64 || b == MOTH_T_U64 ? MOTH_T_U64 : MOTH_T_S64;
+    return a == MOTH_V_U64 || b == MOTH_V_U64 ? MOTH_V_U64 : MOTH_V_S64;
 }
 
 /* ---- programs ------------------------------------------------------------- */
@@ -610,9 +610,9 @@ int gen_chunk(gen_comp *g, const lang_node *chunk)
     g->nprogs = 1;
     /* a chunk that is one expression answers it */
     if (only != 0 && only->next == 0 && only->kind == N_EXPR) {
-        const moth_libfn *fn = only->a->kind == N_CALL ? gen_libfn_find(g, only->a->a) : 0;
+        const moth_hostfn *fn = only->a->kind == N_CALL ? gen_hostfn_find(g, only->a->a) : 0;
 
-        if (fn == 0 || fn->result != MOTH_T_VOID) {
+        if (fn == 0 || fn->result != MOTH_V_VOID) {
             if (gen_return(g, &c, only->a, only->a) != 0 || gen_end(g, &c) != 0 || gen_link(g, &c, 0) != 0)
                 goto fail;
             g->progs[0] = c;

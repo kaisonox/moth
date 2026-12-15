@@ -165,6 +165,12 @@ int moth_chunk_where(const moth_chunk *c, const moth_exec *x, uint32_t *line, ui
 
 /* ---- the language's own helpers ------------------------------------------- */
 
+/* The parameters of a host function: those before its first MOTH_V_VOID. */
+uint32_t lang_hostfn_params(const moth_hostfn *f);
+
+/* The helper id of the provider's host function i. */
+#define LANG_HOSTFN_ID(i)   ((int32_t)(i) + 1)
+
 #define LANG_H_FAULT    (MOTH_LANG_HELPERS + 1)     /* r1: a moth_lang_fault */
 #define LANG_H_SUM      (MOTH_LANG_HELPERS + 2)     /* r1: a percpu slot; r0: its sum */
 #define LANG_FAULT_TAG  0x6d6f7468ull               /* "moth", the top half of fault_addr */

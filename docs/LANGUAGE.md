@@ -444,8 +444,8 @@ provider when the chunk is compiled.
 
 | The provider declares | Each with | So the compiler can |
 |---|---|---|
-| **host functions** | name, which may hold dots; parameter and result types — a function among them — the errors it may return, cost, and where it may be called | type-check `host.later(1, fn(e) {…})`, demand `else`, refuse a call in the wrong place |
-| **context types** | the fields of the record a function it takes is run with: name, offset, type, and a count for an indexed one. A field's type is its width and sign, `u8` … `u64` and `s8` … `s64`, and whether it is stored big-endian | compile `e.x`, `e.v(1)` and `e.v(i)`; refuse `e.z` |
+| **host functions** | one `moth_hostfn` each: name, which may hold dots; its C function; parameter types (`MOTH_V_` values, or `MOTH_P_FN` and `MOTH_P_U8_ARRAY`) and a result type; cost; and flags: where it may be called, `MOTH_AT_TOP` and `MOTH_AT_FN`, and whether it may have no answer, `MOTH_FAILS`. moth numbers their helpers | type-check `host.later(1, fn(e) {…})`, demand `else`, refuse a call in the wrong place |
+| **context types** | the fields of the record a function it takes is run with: name, offset, type, and a count for an indexed one. A field's type is its width and sign, `MOTH_W_U8` … `MOTH_W_U64` and `MOTH_W_S8` … `MOTH_W_S64`, and whether it is stored big-endian, `MOTH_BE` | compile `e.x`, `e.v(1)` and `e.v(i)`; refuse `e.z` |
 | **constants** | name, value | `SIZES`, `EFAULT` |
 
 **A host function's name is one name, dots and all.** There is no library
@@ -521,8 +521,8 @@ order they are written:
 
 typedef struct moth_test {
     uint16_t off;           /* where the field, or its element, lies in the context */
-    uint8_t type;           /* the field's: MOTH_T_U8 … MOTH_T_S64, | MOTH_BE */
-    uint8_t conv;           /* 0, or the conversion it is read through: MOTH_T_U8 … MOTH_T_S64 */
+    uint8_t type;           /* the field's: MOTH_W_U8 … MOTH_V_S64, | MOTH_BE */
+    uint8_t conv;           /* 0, or the conversion it is read through: MOTH_W_U8 … MOTH_V_S64 */
     uint8_t cmp;            /* MOTH_EQ … MOTH_GE, | MOTH_SIGNED, | MOTH_OR */
     uint64_t mask;          /* and'd with the value before it is compared; ~0 for none */
     uint64_t k;             /* what it is compared with */

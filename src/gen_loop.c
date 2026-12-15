@@ -205,14 +205,14 @@ __attribute__((noinline)) static int gen_walk_values(gen_comp *g, gen_code *c, c
     if ((w->k = gen_new(g, list, n * (uint32_t)(sizeof(*w->k) + 1))) == 0)
         return -1;
     w->ran = (uint8_t *)(w->k + n);
-    w->x.type = MOTH_T_S64;
+    w->x.type = MOTH_V_S64;
     for (i = 0, e = list->a; e != 0; i++, e = e->next) {
         if (gen_expr(g, c, e, &v) != 0)
             return -1;
         if (!gen_is_int(v.type))
             return gen_fail_start(g, e, "a list walked holds integers");
-        if (v.type == MOTH_T_U64)
-            w->x.type = MOTH_T_U64;
+        if (v.type == MOTH_V_U64)
+            w->x.type = MOTH_V_U64;
         w->k[i] = v.k;
         w->ran[i] = rolls || !gen_konst(&v);
         if (!w->ran[i])
@@ -238,10 +238,10 @@ __attribute__((noinline)) static int gen_walk_values(gen_comp *g, gen_code *c, c
     }
     w->arr.name = w->name.name = gen_walk_list;
     w->arr.nlen = w->name.nlen = sizeof(gen_walk_list) - 1;
-    w->arr.type = MOTH_T_U8_ARRAY;
+    w->arr.type = MOTH_P_U8_ARRAY;
     w->arr.count = n;
     w->arr.elem = 8;
-    w->arr.esign = w->x.type == MOTH_T_S64;
+    w->arr.esign = w->x.type == MOTH_V_S64;
     w->name.kind = N_NAME;
     w->name.line = list->line;
     w->name.col = list->col;
@@ -272,7 +272,7 @@ __attribute__((noinline)) static int gen_walk_range(gen_comp *g, gen_code *c, co
     rg->cut = 0;                /* its count ends it, never its bound: an else is stepped over */
     rg->var.name = gen_walk_index;
     rg->var.nlen = sizeof(gen_walk_index) - 1;
-    rg->var.type = MOTH_T_U64;
+    rg->var.type = MOTH_V_U64;
     rg->var.fixed = 1;
     w->idx.kind = N_NAME;
     w->idx.name = gen_walk_index;
@@ -404,7 +404,7 @@ __attribute__((noinline)) static int gen_rolled_count(gen_comp *g, gen_code *c, 
         if ((ra = gen_reg(g, c, n)) < 0 ||
             gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, rc, GEN_FP, rg->ilim, 0)) != 0 ||
             gen_range_start(g, c, rg, ra) != 0 ||
-            gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_X | (rg->var.type == MOTH_T_S64 ? ISA_JSGT : ISA_JGT),
+            gen_emit(g, c, GEN_INSN(ISA_JMP | ISA_X | (rg->var.type == MOTH_V_S64 ? ISA_JSGT : ISA_JGT),
                                     rc, ra, 1, 0)) != 0 ||
             gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, rc, ra, 0, 0)) != 0 ||
             gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_SUB, rc, ra, 0, 0)) != 0)
@@ -548,7 +548,7 @@ static int gen_copy_test(gen_comp *g, gen_code *c, const lang_node *n, const gen
         /* this copy's name is a constant: the limit needs a register, and
            the name one too where an instruction's 32 bits do not hold it */
         int64_t at = (int64_t)((uint64_t)rg->from + i);
-        uint8_t le = rg->var.type == MOTH_T_S64 ? ISA_JSLE : ISA_JLE;
+        uint8_t le = rg->var.type == MOTH_V_S64 ? ISA_JSLE : ISA_JLE;
         int rk = -1;
 
         if ((r = gen_reg(g, c, n)) < 0 ||
@@ -572,7 +572,7 @@ static int gen_copy_test(gen_comp *g, gen_code *c, const lang_node *n, const gen
             gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, r, GEN_FP, rg->ivar, 0)) != 0 ||
             gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, rl, GEN_FP, rg->ilim, 0)) != 0 ||
             gen_jump(g, c, ISA_JMP | ISA_X |
-                     (rg->var.type == MOTH_T_S64 ? ISA_JSGE : ISA_JGE), r, rl, 0, out) != 0)
+                     (rg->var.type == MOTH_V_S64 ? ISA_JSGE : ISA_JGE), r, rl, 0, out) != 0)
             return -1;
         gen_reg_free(c, r);
         gen_reg_free(c, rl);

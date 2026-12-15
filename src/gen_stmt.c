@@ -311,14 +311,14 @@ __attribute__((noinline)) static int gen_array_list(gen_comp *g, gen_code *c, co
         return -1;
     ran = (uint8_t *)(k + list->ival);
     if (type != 0)
-        *type = MOTH_T_S64;
+        *type = MOTH_V_S64;
     for (i = 0, e = list->a; e != 0; i++, e = e->next) {
         if (gen_expr(g, c, e, &v) != 0)
             return -1;
         if (!gen_is_int(v.type))
             return gen_fail_start(g, e, "a list that fills an array holds integers");
-        if (v.type == MOTH_T_U64 && type != 0)
-            *type = MOTH_T_U64;
+        if (v.type == MOTH_V_U64 && type != 0)
+            *type = MOTH_V_U64;
         k[i] = v.k;
         ran[i] = !gen_konst(&v);
         if (!ran[i])
@@ -485,7 +485,7 @@ __attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const 
    many as the list has. */
 __attribute__((noinline)) static int gen_let_array(gen_comp *g, gen_code *c, const lang_node *n)
 {
-    const lang_node *list = n->type == MOTH_T_VOID ? n->a : 0;
+    const lang_node *list = n->type == MOTH_V_VOID ? n->a : 0;
     uint32_t count = list != 0 ? (uint32_t)list->ival : (uint32_t)n->ival;
     uint32_t elem = list != 0 ? 8u : n->elem;
     uint32_t size = (count * elem + 7u) & ~7u;
@@ -504,7 +504,7 @@ __attribute__((noinline)) static int gen_let_array(gen_comp *g, gen_code *c, con
         c->frame_max = c->frame;
     l->name = n->name;
     l->nlen = n->nlen;
-    l->type = MOTH_T_U8_ARRAY;
+    l->type = MOTH_P_U8_ARRAY;
     l->count = count;
     l->elem = (uint8_t)elem;
     l->esign = n->esign;
@@ -512,7 +512,7 @@ __attribute__((noinline)) static int gen_let_array(gen_comp *g, gen_code *c, con
     if (list != 0) {
         if (gen_array_list(g, c, l, list, &type) != 0)
             return -1;
-        l->esign = type == MOTH_T_S64;
+        l->esign = type == MOTH_V_S64;
     } else if (n->a != 0) {
         if (gen_array_fill(g, c, l, n->a) != 0)
             return -1;
@@ -531,19 +531,19 @@ __attribute__((noinline)) static int gen_let(gen_comp *g, gen_code *c, const lan
 
     if (gen_local_find(c, n->name, n->nlen) != 0)
         return gen_fail(g, n, "a let by this name is already in scope");
-    if (gen_array_width(n->type) != 0 || (n->type == MOTH_T_VOID && n->a != 0 && n->a->kind == N_LIST))
+    if (gen_array_width(n->type) != 0 || (n->type == MOTH_V_VOID && n->a != 0 && n->a->kind == N_LIST))
         return gen_let_array(g, c, n);
     if (gen_expr(g, c, n->a, &v) != 0)
         return -1;
-    if (v.type == MOTH_T_VOID)
+    if (v.type == MOTH_V_VOID)
         return gen_fail(g, n, "a let needs a value");
-    if (n->type != MOTH_T_VOID && !gen_compatible(n->type, v.type))
+    if (n->type != MOTH_V_VOID && !gen_compatible(n->type, v.type))
         return gen_fail(g, n, "a value of another type than the let says");
     if ((l = gen_new(g, n, sizeof(*l))) == 0)
         return -1;
     l->name = n->name;
     l->nlen = n->nlen;
-    l->type = n->type != MOTH_T_VOID ? n->type : v.type;
+    l->type = n->type != MOTH_V_VOID ? n->type : v.type;
     if ((l->slot = gen_slot(g, c, n)) == 0)
         return -1;
     if (gen_inreg(g, c, &v, n) != 0 ||
@@ -632,8 +632,8 @@ __attribute__((noinline)) static int gen_global_decl(gen_comp *g, gen_code *c, c
 {
     gen_sym *sym;
     gen_val v;
-    uint32_t count = n->type == MOTH_T_U8_ARRAY ? (uint32_t)n->ival : 0;
-    uint8_t type = count != 0 ? (n->esign ? MOTH_T_S64 : MOTH_T_U64) : n->type;
+    uint32_t count = n->type == MOTH_P_U8_ARRAY ? (uint32_t)n->ival : 0;
+    uint8_t type = count != 0 ? (n->esign ? MOTH_V_S64 : MOTH_V_U64) : n->type;
 
     if (gen_name_check(g, n, MOTH_K_GLOBAL) != 0)
         return -1;
@@ -641,16 +641,16 @@ __attribute__((noinline)) static int gen_global_decl(gen_comp *g, gen_code *c, c
     if (n->a != 0) {
         if (gen_expr(g, c, n->a, &v) != 0)
             return -1;
-        if (v.type == MOTH_T_VOID)
+        if (v.type == MOTH_V_VOID)
             return gen_fail(g, n, "a global needs a value");
-        if (type != MOTH_T_VOID && !gen_compatible(type, v.type))
+        if (type != MOTH_V_VOID && !gen_compatible(type, v.type))
             return gen_fail(g, n, "a value of another type than the global says");
-        if (type == MOTH_T_VOID)
+        if (type == MOTH_V_VOID)
             type = v.type;
     }
     if ((sym = gen_sym_of(g, n->name, n->nlen, MOTH_K_GLOBAL)) != 0) {
         if (sym->count != count ||
-            (sym->type != type && !(n->type == MOTH_T_VOID && gen_compatible(sym->type, type))))
+            (sym->type != type && !(n->type == MOTH_V_VOID && gen_compatible(sym->type, type))))
             return gen_fail(g, n, "the state has this global with another type");
     } else if ((sym = gen_sym_new(g, n, MOTH_K_GLOBAL, type, count)) == 0) {
         return -1;
@@ -681,7 +681,7 @@ __attribute__((noinline)) static int gen_fn_decl(gen_comp *g, const lang_node *n
                               "which a call by the name reaches first");
     if (gen_const_find(g, n->name, n->nlen) != 0)
         return gen_fail(g, n, "a declaration by the name of a constant");
-    if (gen_libfn_find(g, &as_name) != 0)
+    if (gen_hostfn_find(g, &as_name) != 0)
         return gen_fail(g, n, "a declaration by the name of a host function");
     if (gen_sym_find(g, n->name, n->nlen) != 0)
         return gen_fail(g, n, "a declaration by the name of a value in the state");
@@ -709,8 +709,8 @@ __attribute__((noinline)) static int gen_fn_decl(gen_comp *g, const lang_node *n
 __attribute__((noinline)) static int gen_percpu_decl(gen_comp *g, const lang_node *n)
 {
     gen_sym *sym;
-    uint32_t count = n->type == MOTH_T_U8_ARRAY ? (uint32_t)n->ival : 0;
-    uint8_t type = count != 0 ? (n->esign ? MOTH_T_S64 : MOTH_T_U64) : n->type;
+    uint32_t count = n->type == MOTH_P_U8_ARRAY ? (uint32_t)n->ival : 0;
+    uint8_t type = count != 0 ? (n->esign ? MOTH_V_S64 : MOTH_V_U64) : n->type;
 
     if (gen_name_check(g, n, MOTH_K_PERCPU) != 0)
         return -1;
@@ -730,7 +730,7 @@ int gen_return(gen_comp *g, gen_code *c, const lang_node *at, const lang_node *e
     gen_val v;
 
     if (e == 0) {
-        if (c->answer != MOTH_T_VOID)
+        if (c->answer != MOTH_V_VOID)
             return gen_fail_plain(g, at, "a return with no value where another returns one");
         c->returns_void = 1;
         if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_MOV, 0, 0, 0, 0)) != 0)
@@ -739,10 +739,10 @@ int gen_return(gen_comp *g, gen_code *c, const lang_node *at, const lang_node *e
     }
     if (gen_expr(g, c, e, &v) != 0)
         return -1;
-    if (v.type == MOTH_T_VOID || c->returns_void ||
-        (c->answer != MOTH_T_VOID && !gen_compatible(c->answer, v.type)))
+    if (v.type == MOTH_V_VOID || c->returns_void ||
+        (c->answer != MOTH_V_VOID && !gen_compatible(c->answer, v.type)))
         return gen_fail_plain(g, at, "a return of another type than this function's other returns");
-    if (c->answer == MOTH_T_VOID)
+    if (c->answer == MOTH_V_VOID)
         c->answer = v.type;
     if (gen_konst(&v)) {
         if (gen_mov_k(g, c, 0, v.k) != 0)

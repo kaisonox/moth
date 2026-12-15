@@ -6,24 +6,36 @@
 
 #include "moth.h"
 
+#define MOTH_HOSTFN     1       /* a provider is one table of moth_hostfn */
+
 /* ---- what the embedder provides ------------------------------------------ */
 
+/* A type, named for where it may stand: MOTH_V_ a value, which a host
+   function takes and answers and a name holds; MOTH_P_ a parameter of a
+   host function only; MOTH_W_ the width and sign of a field, or of an
+   element of an array, read as a value. One numbering holds them all: a
+   field of 8 bytes is read as the value it holds, so MOTH_W_U64 and
+   MOTH_W_S64 are MOTH_V_U64 and MOTH_V_S64. */
 typedef enum moth_type {
-    MOTH_T_VOID = 0,
-    MOTH_T_S64,
-    MOTH_T_U64,
-    MOTH_T_BOOL,
-    MOTH_T_HANDLE,      /* what a host function answers to name something it made */
-    MOTH_T_FN,          /* a parameter only: a function literal, compiled to a program */
-    MOTH_T_U8_ARRAY,    /* a parameter only: a `let b: u8[N]` by name, in two registers:
-                           its address, then N. The helper writes at most N elements there */
-    MOTH_T_U8,          /* a field only: so many bytes, read as a u64 */
-    MOTH_T_U16,
-    MOTH_T_U32,
-    MOTH_T_S8,          /* a field only: so many bytes, its sign extended, read as an s64 */
-    MOTH_T_S16,
-    MOTH_T_S32,
+    MOTH_V_VOID = 0,    /* no value: a host function that answers nothing; ends `params` */
+    MOTH_V_S64,
+    MOTH_V_U64,
+    MOTH_V_BOOL,
+    MOTH_V_HANDLE,      /* what a host function answers to name something it made */
+    MOTH_P_FN,          /* a function literal, compiled to a program: two registers, which
+                           the helper hands to moth_fn_keep */
+    MOTH_P_U8_ARRAY,    /* a `let b: u8[N]` by name, in two registers: its address, then
+                           N. The helper writes at most N elements there */
+    MOTH_W_U8,          /* so many bytes, read as a u64 */
+    MOTH_W_U16,
+    MOTH_W_U32,
+    MOTH_W_S8,          /* so many bytes, its sign extended, read as an s64 */
+    MOTH_W_S16,
+    MOTH_W_S32,
 } moth_type;
+
+#define MOTH_W_U64      MOTH_V_U64
+#define MOTH_W_S64      MOTH_V_S64
 
 /* Or'd into a field's type: the field is stored big-endian, in network
    order, and read as the number it holds. */
@@ -38,7 +50,7 @@ typedef struct moth_field {
     const char *name;
     uint16_t off;
     uint8_t count;
-    uint8_t type;               /* MOTH_T_U8 … MOTH_T_U64 or MOTH_T_S8 … MOTH_T_S64,
+    uint8_t type;               /* MOTH_W_U8 … MOTH_W_U64 or MOTH_W_S8 … MOTH_W_S64,
                                    | MOTH_BE when it is stored big-endian */
 } moth_field;
 
@@ -50,31 +62,46 @@ typedef struct moth_ctx_type {
     uint32_t size;
 } moth_ctx_type;
 
-#define MOTH_AT_TOP     1       /* may be called at top level */
-#define MOTH_AT_FN      2       /* may be called inside a function the host runs */
+#define MOTH_AT_TOP     1u      /* may be called at top level */
+#define MOTH_AT_FN      2u      /* may be called inside a function the host runs */
+#define MOTH_FAILS      4u      /* may have no answer: a call says what happens then, with `else` */
 
-/* A host function. It is a helper, and each parameter a register; a FN
-   parameter takes two, `prog` and `cap`, which the helper hands as they are
-   to moth_fn_keep to keep the function, its literal compiled: the block of
-   what it captured lies on the stack of the call, and moth_fn_keep copies
-   it. That function's one parameter is a `ctx`, or it has none when `ctx`
-   is 0.
+/* A host function: its C function, called with each parameter in a
+   register, as a helper is. A MOTH_P_FN or MOTH_P_U8_ARRAY parameter takes
+   two. moth numbers the helpers itself, so a provider is one table of these.
+   Each is best written with designated initializers:
 
-   One that `fails` takes at most 4 parameters, and the register after the
+       { .name = "net.on_packet", .fn = on_packet, .cost = 10,
+         .params = { MOTH_P_FN }, .result = MOTH_V_HANDLE,
+         .flags = MOTH_AT_TOP, .ctx = &packet }
+
+   A function a MOTH_P_FN parameter takes has one parameter, a `ctx`, or
+   none when `ctx` is 0. Its two registers, `prog` and `cap`, go as they are
+   to moth_fn_keep, which keeps it: the block of what it captured lies on the
+   stack of the call, and moth_fn_keep copies it.
+
+   One of MOTH_FAILS takes at most 4 parameters, and the register after the
    last of them, left-out ones included, holds the address of 8 bytes that
-   hold 0: the helper writes a nonzero error there when it has no answer,
-   and the call's `else` runs with it as `err`. */
-typedef struct moth_libfn {
+   hold 0: the helper writes a nonzero error there with moth_fail when it has
+   no answer, and the call's `else` runs with it as `err`. */
+typedef struct moth_hostfn {
     const char *name;           /* may be dotted: "ev.on" */
-    int32_t helper;             /* the provider helper's id */
-    uint8_t nparams;
+    moth_helper_fn fn;
+    uint32_t cost;              /* steps a call counts as, for the worst case */
+    uint32_t flags;             /* MOTH_AT_TOP, MOTH_AT_FN, MOTH_FAILS */
+    uint8_t params[5];          /* moth_type, up to the first MOTH_V_VOID */
     uint8_t nopt;               /* how many trailing parameters may be left out */
-    uint8_t param[5];           /* moth_type */
-    uint8_t result;             /* moth_type */
-    uint8_t where;              /* MOTH_AT_* */
+    uint8_t result;             /* moth_type: a MOTH_V_ */
     const moth_ctx_type *ctx;
-    uint8_t fails;              /* 1: a call must say what happens without an answer: `else` */
-} moth_libfn;
+} moth_hostfn;
+
+/* In the helper of a host function of MOTH_FAILS: the call has no answer,
+   and `err`, nonzero, is why. `err_at` is the register after its last
+   parameter. */
+static inline void moth_fail(uint64_t err_at, uint64_t err)
+{
+    *(uint64_t *)(uintptr_t)err_at = err;
+}
 
 typedef struct moth_const {
     const char *name;
@@ -84,11 +111,10 @@ typedef struct moth_const {
 /* Helper ids from MOTH_LANG_HELPERS up are the language's own. */
 #define MOTH_LANG_HELPERS   0x70000000
 
+/* What the host gives the chunks of a state: its functions, and constants. */
 typedef struct moth_provider {
-    const moth_libfn *fns;
+    const moth_hostfn *fns;
     uint32_t nfns;
-    const moth_helper *helpers;
-    uint32_t nhelpers;
     const moth_const *consts;
     uint32_t nconsts;
 } moth_provider;
@@ -206,8 +232,8 @@ typedef struct moth_result {
     uint64_t fault_addr;
 } moth_result;
 
-/* Runs the top level, once, with `user` the embedder's, which a provider
-   helper reads in x->user. 0, or -fault; how it ended into *r. */
+/* Runs the top level, once, with `user` the embedder's, which a
+   host function reads in x->user. 0, or -fault; how it ended into *r. */
 int moth_chunk_run(moth_chunk *c, void *user, moth_result *r);
 
 uint32_t moth_chunk_insns(const moth_chunk *c);         /* over every program */
@@ -237,8 +263,8 @@ uint32_t moth_chunk_insns(const moth_chunk *c);         /* over every program */
 
 typedef struct moth_test {
     uint16_t off;               /* where the field, or its element, lies in the context */
-    uint8_t type;               /* the field's: MOTH_T_U8 … MOTH_T_S64, | MOTH_BE */
-    uint8_t conv;               /* 0, or the conversion it is read through: MOTH_T_U8 … MOTH_T_S64 */
+    uint8_t type;               /* the field's: MOTH_W_U8 … MOTH_W_S64, | MOTH_BE */
+    uint8_t conv;               /* 0, or the conversion it is read through: MOTH_W_U8 … MOTH_W_S64 */
     uint8_t cmp;                /* MOTH_EQ … MOTH_GE, | MOTH_SIGNED, | MOTH_OR, | MOTH_CAP */
     uint64_t mask;              /* and'd with the value before it is compared; ~0 for none */
     uint64_t k;                 /* what it is compared with */
@@ -263,7 +289,7 @@ int moth_fn_keep(moth_fn **out, const moth_exec *x, uint64_t prog, uint64_t cap,
 /* What a run is given: the context, of the type the host function declared,
    or 0 for a function that takes none; its lane, which is one run's at a
    time only in a state made with MOTH_LANES_OWNED; and the embedder's
-   `user`, which a provider helper reads in x->user. */
+   `user`, which a host function reads in x->user. */
 typedef struct moth_input {
     const void *ctx;
     uint32_t lane;

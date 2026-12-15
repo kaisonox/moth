@@ -87,6 +87,35 @@ static uint64_t chunk_sum(moth_exec *x, uint64_t slot, uint64_t a2, uint64_t a3,
     return v;
 }
 
+uint32_t lang_hostfn_params(const moth_hostfn *f)
+{
+    uint32_t n = 0;
+
+    while (n < 5 && f->params[n] != MOTH_V_VOID)
+        n++;
+    return n;
+}
+
+/* A host function the state can number and a compile can call: named, with
+   its C function, flags it knows, a value or a parameter's kind for each of
+   its parameters, a value for its result, and no more parameters left out
+   than it has. */
+static int chunk_hostfn_ok(const moth_hostfn *f)
+{
+    uint32_t p, n = lang_hostfn_params(f);
+
+    if (f->name == 0 || f->fn == 0 || (f->flags & ~(MOTH_AT_TOP | MOTH_AT_FN | MOTH_FAILS)) != 0 ||
+        f->nopt > n || f->result > MOTH_V_HANDLE)
+        return 0;
+    for (p = 0; p < n; p++)
+        if (f->params[p] > MOTH_P_U8_ARRAY)
+            return 0;
+    for (; p < 5; p++)
+        if (f->params[p] != MOTH_V_VOID)
+            return 0;
+    return 1;
+}
+
 static const moth_helper chunk_lang_helpers[] = {
     { LANG_H_FAULT, 1, chunk_fault, "fault" },
     { LANG_H_SUM, 1, chunk_sum, "sum" },        /* its cost is the state's CPUs */
@@ -229,6 +258,9 @@ int moth_state_new(moth_state **out, const moth_provider *pv, uint32_t nglobals,
     if (nglobals > LANG_MAX_SLOTS || npercpu > LANG_MAX_SLOTS || (npercpu != 0 && ncpu == 0) ||
         (flags & ~MOTH_LANES_OWNED) != 0)
         return -1;
+    for (i = 0; i < pv->nfns; i++)
+        if (!chunk_hostfn_ok(&pv->fns[i]))
+            return -1;
     if ((s = a->alloc(a->ud, sizeof(*s))) == 0)
         return -1;
     __builtin_memset(s, 0, sizeof(*s));
@@ -236,7 +268,7 @@ int moth_state_new(moth_state **out, const moth_provider *pv, uint32_t nglobals,
     s->flags = flags;
     s->cap[MOTH_K_GLOBAL] = nglobals;
     s->cap[MOTH_K_PERCPU] = npercpu;
-    s->nhelpers = (uint32_t)CHUNK_NLANG + pv->nhelpers;
+    s->nhelpers = (uint32_t)CHUNK_NLANG + pv->nfns;
     if ((s->helpers = a->alloc(a->ud, s->nhelpers * sizeof(*s->helpers))) == 0)
         goto fail;
     for (i = 0; i < CHUNK_NLANG; i++) {
@@ -244,8 +276,12 @@ int moth_state_new(moth_state **out, const moth_provider *pv, uint32_t nglobals,
         if (s->helpers[i].id == LANG_H_SUM && ncpu > 1)
             s->helpers[i].cost = ncpu;
     }
-    for (i = 0; i < pv->nhelpers; i++)
-        s->helpers[CHUNK_NLANG + i] = pv->helpers[i];
+    for (i = 0; i < pv->nfns; i++) {
+        s->helpers[CHUNK_NLANG + i].id = LANG_HOSTFN_ID(i);
+        s->helpers[CHUNK_NLANG + i].cost = pv->fns[i].cost;
+        s->helpers[CHUNK_NLANG + i].fn = pv->fns[i].fn;
+        s->helpers[CHUNK_NLANG + i].name = pv->fns[i].name;
+    }
     if (nglobals + npercpu != 0) {
         if ((s->names = a->alloc(a->ud, (nglobals + npercpu) * sizeof(*s->names))) == 0 ||
             (s->refs = a->alloc(a->ud, (nglobals + npercpu) * sizeof(*s->refs))) == 0)
@@ -589,7 +625,7 @@ void moth_fn_free(moth_fn *f, const moth_alloc *a)
 
 moth_type moth_chunk_result(const moth_chunk *c, uint32_t idx)
 {
-    return idx < c->nprogs ? (moth_type)c->result[idx] : MOTH_T_VOID;
+    return idx < c->nprogs ? (moth_type)c->result[idx] : MOTH_V_VOID;
 }
 
 const moth_prog *moth_chunk_prog(const moth_chunk *c, uint32_t idx)

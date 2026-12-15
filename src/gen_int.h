@@ -129,7 +129,7 @@ gen_fn *gen_fn_find(gen_comp *g, const char *s, uint32_t n);
 const moth_const *gen_const_find(gen_comp *g, const char *s, uint32_t n);
 int gen_is_ctx(const gen_code *c, const lang_node *n);
 int gen_name_of(gen_comp *g, gen_code *c, const lang_node *n, gen_meaning *m);
-const moth_libfn *gen_libfn_find(gen_comp *g, const lang_node *callee);
+const moth_hostfn *gen_hostfn_find(gen_comp *g, const lang_node *callee);
 uint32_t gen_array_width(uint8_t t);
 int gen_is_int(uint8_t t);
 int gen_compatible(uint8_t to, uint8_t from);

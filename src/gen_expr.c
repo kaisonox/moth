@@ -141,7 +141,7 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
                                       "reading one in a function is not built");
             slot.known = GEN_AT_COMPILE;
             slot.k = sym->idx;
-            slot.type = MOTH_T_U64;
+            slot.type = MOTH_V_U64;
             return gen_call_helper(g, c, LANG_H_SUM, &slot, 1, sym->type, v, n, 0);
         }
         if (gen_touch_global(g, c, sym, 0, n) != 0)
@@ -154,7 +154,7 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
     case GEN_NAME_CONST:
         v->known = GEN_AT_COMPILE;
         v->k = m.k->value;
-        v->type = MOTH_T_S64;
+        v->type = MOTH_V_S64;
         v->reg = GEN_NOREG;
         return 0;
     case GEN_NAME_HIDDEN:
@@ -169,7 +169,7 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
 __attribute__((noinline)) static int gen_fold(const lang_node *n, gen_val *a, const gen_val *b)
 {
     uint64_t x = (uint64_t)a->k, y = (uint64_t)b->k, r;
-    int sg = a->type == MOTH_T_S64;
+    int sg = a->type == MOTH_V_S64;
 
     switch (n->op) {
     case T_PLUS: r = x + y; break;
@@ -366,7 +366,7 @@ __attribute__((noinline)) static int gen_state_read(gen_comp *g, gen_code *c, co
             iv.k += sym->idx;
         else if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_ADD, iv.reg, 0, 0, (int32_t)sym->idx)) != 0)
             return -1;
-        iv.type = MOTH_T_U64;
+        iv.type = MOTH_V_U64;
         return gen_call_helper(g, c, LANG_H_SUM, &iv, 1, sym->type, v, n, 0);
     }
     if (gen_state_addr(g, c, n, sym, &iv, &r) != 0 ||
@@ -397,7 +397,7 @@ __attribute__((noinline)) static int gen_index(gen_comp *g, gen_code *c, const l
         return -1;
     v->known = GEN_AT_RUN;
     v->reg = dst;
-    v->type = l->esign ? MOTH_T_S64 : MOTH_T_U64;
+    v->type = l->esign ? MOTH_V_S64 : MOTH_V_U64;
     return 0;
 }
 
@@ -422,7 +422,7 @@ static int gen_arith(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     if (!gen_is_int(v->type) || !gen_is_int(b.type))
         return gen_fail_plain(g, n, "arithmetic on something not an integer");
     v->type = (n->op == T_SHL || n->op == T_SHR) ? v->type : gen_arith_type(v->type, b.type);
-    sg = v->type == MOTH_T_S64;
+    sg = v->type == MOTH_V_S64;
     /* a divisor of 0 that only this copy of an unrolled loop knows ends the
        run where it runs, as the loop the VM repeats would; any other is refused */
     if ((n->op == T_SLASH || n->op == T_PERCENT) && gen_konst(&b) && b.k == 0) {
@@ -475,7 +475,7 @@ int gen_bool_value(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     gen_place(c, l);
     v->reg = r;
     v->known = GEN_AT_RUN;
-    v->type = MOTH_T_BOOL;
+    v->type = MOTH_V_BOOL;
     return 0;
 }
 
@@ -483,14 +483,14 @@ uint32_t gen_field_width(uint8_t type, int *sg)
 {
     uint8_t t = (uint8_t)(type & ~MOTH_BE);
 
-    *sg = t == MOTH_T_S8 || t == MOTH_T_S16 || t == MOTH_T_S32 || t == MOTH_T_S64;
-    if (t == MOTH_T_U8 || t == MOTH_T_S8)
+    *sg = t == MOTH_W_S8 || t == MOTH_W_S16 || t == MOTH_W_S32 || t == MOTH_V_S64;
+    if (t == MOTH_W_U8 || t == MOTH_W_S8)
         return 1;
-    if (t == MOTH_T_U16 || t == MOTH_T_S16)
+    if (t == MOTH_W_U16 || t == MOTH_W_S16)
         return 2;
-    if (t == MOTH_T_U32 || t == MOTH_T_S32)
+    if (t == MOTH_W_U32 || t == MOTH_W_S32)
         return 4;
-    return t == MOTH_T_U64 || t == MOTH_T_S64 ? 8 : 0;
+    return t == MOTH_V_U64 || t == MOTH_V_S64 ? 8 : 0;
 }
 
 /* The field of the context `n`, a dot, names; or 0, refused. A field is
@@ -534,7 +534,7 @@ __attribute__((noinline)) static int gen_field_load(gen_comp *g, gen_code *c, co
     uint32_t w = gen_field_width(f->type, &sg);
     int swap = (f->type & MOTH_BE) && w > 1, sx = sg && w < 8;
 
-    v->type = sg ? MOTH_T_S64 : MOTH_T_U64;
+    v->type = sg ? MOTH_V_S64 : MOTH_V_U64;
     v->reg = dst;
     if (gen_emit(g, c, GEN_INSN(ISA_LDX | (sx && !swap ? ISA_MEMSX : ISA_MEM) | gen_size_of((uint8_t)w),
                                 dst, base, off, 0)) != 0)
@@ -655,7 +655,7 @@ static int gen_bytes_of(gen_comp *g, gen_code *c, const lang_node *n, const char
     if (n->kind == N_DOT && n->a->kind == N_NAME && gen_name_of(g, c, n->a, 0) == GEN_NAME_CTX) {
         if ((f = gen_ctx_field(g, c, n)) == 0)
             return -1;
-        if ((f->type & ~MOTH_BE) != MOTH_T_U8 || f->count == 0)
+        if ((f->type & ~MOTH_BE) != MOTH_W_U8 || f->count == 0)
             return gen_fail(g, n, "a string is compared with a field of u8 that takes an index");
         b->base = GEN_CTX;
         b->off = f->off;
@@ -681,8 +681,8 @@ static int gen_bytes_of(gen_comp *g, gen_code *c, const lang_node *n, const char
 typedef struct gen_wside {
     const moth_field *f;
     uint32_t off;               /* the field's, or its element's */
-    uint8_t conv;               /* 0, or MOTH_T_U8 … MOTH_T_S64 */
-    uint8_t type;               /* what a body makes of it: MOTH_T_S64 or MOTH_T_U64 */
+    uint8_t conv;               /* 0, or MOTH_W_U8 … MOTH_V_S64 */
+    uint8_t type;               /* what a body makes of it: MOTH_V_S64 or MOTH_V_U64 */
     uint64_t mask;
 } gen_wside;
 
@@ -736,12 +736,12 @@ __attribute__((noinline)) static int gen_when_k(gen_comp *g, gen_code *c, const 
 static uint8_t gen_conv_type(int bits, int sg)
 {
     if (bits == 8)
-        return sg ? MOTH_T_S8 : MOTH_T_U8;
+        return sg ? MOTH_W_S8 : MOTH_W_U8;
     if (bits == 16)
-        return sg ? MOTH_T_S16 : MOTH_T_U16;
+        return sg ? MOTH_W_S16 : MOTH_W_U16;
     if (bits == 32)
-        return sg ? MOTH_T_S32 : MOTH_T_U32;
-    return sg ? MOTH_T_S64 : MOTH_T_U64;
+        return sg ? MOTH_W_S32 : MOTH_W_U32;
+    return sg ? MOTH_V_S64 : MOTH_V_U64;
 }
 
 /* `n` as a field of the context, `c.f` or `c.f(K)`, read through at most one
@@ -786,7 +786,7 @@ static int gen_when_read(gen_comp *g, gen_code *c, const lang_node *n, gen_wside
         w->off = f->off;
     }
     w->f = f;
-    w->type = (w->conv != 0 ? sg : fsg) ? MOTH_T_S64 : MOTH_T_U64;
+    w->type = (w->conv != 0 ? sg : fsg) ? MOTH_V_S64 : MOTH_V_U64;
     return 1;
 }
 
@@ -841,7 +841,7 @@ __attribute__((noinline)) static int gen_when_test(gen_comp *g, gen_code *c, con
     t->type = w.f->type;
     t->conv = w.conv;
     t->cmp = flip ? ops[i].flip : ops[i].cmp;
-    if (gen_arith_type(w.type, k.type) == MOTH_T_S64)
+    if (gen_arith_type(w.type, k.type) == MOTH_V_S64)
         t->cmp |= MOTH_SIGNED;
     if (k.known == GEN_AT_TAKE)
         t->cmp |= MOTH_CAP;
@@ -920,7 +920,7 @@ static int gen_when_is_string(const lang_node *n)
 __attribute__((noinline)) static gen_cnf *gen_when_string(gen_comp *g, gen_code *c, const lang_node *n,
                                                           int neg, moth_test *t, uint32_t *nt)
 {
-    static const uint8_t type[] = { 0, MOTH_T_U8, MOTH_T_U16, 0, MOTH_T_U32, 0, 0, 0, MOTH_T_U64 };
+    static const uint8_t type[] = { 0, MOTH_W_U8, MOTH_W_U16, 0, MOTH_W_U32, 0, 0, 0, MOTH_V_U64 };
     const lang_node *b, *str;
     gen_bytes by;
     gen_piece pc;
@@ -1153,12 +1153,12 @@ int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     case N_INT:
         v->known = GEN_AT_COMPILE;
         v->k = (int64_t)n->ival;
-        v->type = n->ival >> 63 ? MOTH_T_U64 : MOTH_T_S64;
+        v->type = n->ival >> 63 ? MOTH_V_U64 : MOTH_V_S64;
         return 0;
     case N_BOOL:
         v->known = GEN_AT_COMPILE;
         v->k = (int64_t)n->ival;
-        v->type = MOTH_T_BOOL;
+        v->type = MOTH_V_BOOL;
         return 0;
     case N_NAME:
         return gen_name(g, c, n, v);
@@ -1188,7 +1188,7 @@ int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     case N_CALL:
         if (gen_call(g, c, n, v) != 0)
             return -1;
-        if (v->type == MOTH_T_VOID)
+        if (v->type == MOTH_V_VOID)
             return gen_fail_start(g, n, "this call answers nothing");
         return 0;
     case N_FN:
@@ -1226,7 +1226,7 @@ const gen_local *gen_array_arg(gen_comp *g, gen_code *c, const lang_node *n, con
         return gen_fail_start(g, n, what), (const gen_local *)0;
     switch (gen_name_of(g, c, n, &m)) {
     case GEN_NAME_LOCAL:
-        if (m.l->type != MOTH_T_U8_ARRAY)
+        if (m.l->type != MOTH_P_U8_ARRAY)
             break;
         return m.l;
     case GEN_NAME_OUTER:
@@ -1301,8 +1301,8 @@ __attribute__((noinline)) static int gen_compare(gen_comp *g, gen_code *c, const
     if (gen_expr(g, c, n->a, &a) != 0 || gen_expr(g, c, n->b, &b) != 0)
         return -1;
     if (gen_is_int(a.type) && gen_is_int(b.type)) {
-        sg = gen_arith_type(a.type, b.type) == MOTH_T_S64;
-    } else if (a.type == b.type && (op == T_EQ || op == T_NE) && a.type != MOTH_T_VOID) {
+        sg = gen_arith_type(a.type, b.type) == MOTH_V_S64;
+    } else if (a.type == b.type && (op == T_EQ || op == T_NE) && a.type != MOTH_V_VOID) {
         sg = 0;
     } else {
         return gen_fail_plain(g, n, "a comparison of two things that do not compare");
@@ -1488,7 +1488,7 @@ int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label
         return gen_compare(g, c, n, when, l);
     if (gen_expr(g, c, n, &a) != 0)
         return -1;
-    if (a.type != MOTH_T_BOOL)
+    if (a.type != MOTH_V_BOOL)
         return gen_fail_start(g, n, "a condition is a bool: write x != 0");
     if (gen_konst(&a))
         return (a.k != 0) == when ? gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, l) : 0;

@@ -114,28 +114,26 @@ struct packet {             /* the host's own: moth reads it where it lies */
 
 static const moth_field packet_fields[] = {
     /* name, offset, count, type */
-    { "len",   0, 0, MOTH_T_U16 },
-    { "proto", 2, 0, MOTH_T_U8 },
-    { "port",  4, 0, MOTH_T_U16 | MOTH_BE },
+    { "len",   0, 0, MOTH_W_U16 },
+    { "proto", 2, 0, MOTH_W_U8 },
+    { "port",  4, 0, MOTH_W_U16 | MOTH_BE },
 };
 static const moth_ctx_type packet = { packet_fields, 3, sizeof(struct packet) };
 
-static const moth_libfn fns[] = {
-    /* name, helper id, nparams, nopt, params, result, where, ctx, fails */
-    { "net.on_packet", 1, 1, 0, { MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, &packet, 0 },
-    { "net.quota", 2, 1, 0, { MOTH_T_U64 }, MOTH_T_U64, MOTH_AT_FN, 0, 1 },
-};
-static const moth_helper helpers[] = {
-    /* id, cost, fn, name */
-    { 1, 10, on_packet, "net.on_packet" },
-    { 2, 4, quota, "net.quota" },
+static const moth_hostfn fns[] = {
+    { .name = "net.on_packet", .fn = on_packet, .cost = 10, .params = { MOTH_P_FN },
+      .result = MOTH_V_HANDLE, .flags = MOTH_AT_TOP, .ctx = &packet },
+    { .name = "net.quota", .fn = quota, .cost = 4, .params = { MOTH_V_U64 },
+      .result = MOTH_V_U64, .flags = MOTH_AT_FN | MOTH_FAILS },
 };
 static const moth_const consts[] = { { "TCP", 6 } };
-static const moth_provider net = { fns, 2, helpers, 2, consts, 1 };
+static const moth_provider net = { fns, 2, consts, 1 };
 ```
 
 A host function is a C function of up to five 64-bit arguments, as a BPF
-helper is. One that can fail takes at most four, and reports its error
+helper is; moth numbers them itself. A type is named for where it stands:
+`MOTH_V_` a value, `MOTH_P_` a parameter's kind, `MOTH_W_` a field's width.
+One that can fail, `MOTH_FAILS`, takes at most four, and reports its error
 through the register after them:
 
 ```c
@@ -143,7 +141,7 @@ static uint64_t quota(moth_exec *x, uint64_t port, uint64_t err,
                       uint64_t a3, uint64_t a4, uint64_t a5)
 {
     if (port >= 1024) {
-        *(uint64_t *)(uintptr_t)err = EPERM;    /* the call's else runs, with err */
+        moth_fail(err, EPERM);                  /* the call's else runs, with err */
         return 0;
     }
     return 1500;

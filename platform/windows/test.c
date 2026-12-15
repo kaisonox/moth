@@ -132,9 +132,9 @@ static moth_load_err load(moth_prog *p, const moth_insn *insns, uint32_t n,
 
 /* What the chunk's function reads: the trace event above, as fields. */
 static const moth_field event_fields[] = {
-    { "api", 0, 0, MOTH_T_U32 },
-    { "length", 4, 0, MOTH_T_U32 },
-    { "buffer", 8, 0, MOTH_T_U64 }
+    { "api", 0, 0, MOTH_W_U32 },
+    { "length", 4, 0, MOTH_W_U32 },
+    { "buffer", 8, 0, MOTH_W_U64 }
 };
 static const moth_ctx_type event_type = { event_fields, 3, (uint32_t)sizeof(struct event) };
 
@@ -152,11 +152,11 @@ static uint64_t h_on(moth_exec *x, uint64_t prog, uint64_t cap, uint64_t a3,
     return 1;
 }
 
-static const moth_libfn lang_fns[] = {
-    { "host.on", 10, 1, 0, { MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, &event_type, 0 }
+static const moth_hostfn lang_fns[] = {
+    { .name = "host.on", .fn = h_on, .cost = 1, .params = { MOTH_P_FN },
+      .result = MOTH_V_HANDLE, .flags = MOTH_AT_TOP, .ctx = &event_type }
 };
-static const moth_helper lang_helpers[] = { { 10, 1, h_on, "host.on" } };
-static const moth_provider provider = { lang_fns, 1, lang_helpers, 1, 0, 0 };
+static const moth_provider provider = { lang_fns, 1, 0, 0 };
 
 /* The value of element `elem` of the state's name `name`, summed over the
    lanes for a percpu one; 0xbad when it has no such name. */

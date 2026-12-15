@@ -8,6 +8,24 @@
 
 #include "moth_lang.h"
 
+/* make same-code builds this against a BASE whose provider is a table of
+   moth_libfn and one of moth_helper, whose types are MOTH_T_: the names
+   here are this tree's, given their old meaning there. */
+#ifndef MOTH_HOSTFN
+#define MOTH_V_U64          MOTH_T_U64
+#define MOTH_V_HANDLE       MOTH_T_HANDLE
+#define MOTH_P_FN           MOTH_T_FN
+#define MOTH_P_U8_ARRAY     MOTH_T_U8_ARRAY
+#define MOTH_W_U8           MOTH_T_U8
+#define MOTH_W_U16          MOTH_T_U16
+#define MOTH_W_U32          MOTH_T_U32
+#define MOTH_W_S8           MOTH_T_S8
+#define MOTH_W_S16          MOTH_T_S16
+#define MOTH_W_S32          MOTH_T_S32
+#define MOTH_W_U64          MOTH_T_U64
+#define MOTH_W_S64          MOTH_T_S64
+#endif
+
 static void *fz_alloc(void *ud, size_t n) { (void)ud; return malloc(n); }
 static void fz_free(void *ud, void *p) { (void)ud; free(p); }
 static const moth_alloc A = { fz_alloc, fz_free, 0 };
@@ -69,29 +87,47 @@ static uint64_t fz_cstr(moth_exec *x, uint64_t i, uint64_t at, uint64_t n, uint6
 }
 
 static const moth_field fields[] = {
-    { "x", 0, 0, MOTH_T_U64 },
-    { "v", 8, 6, MOTH_T_U64 },
-    { "s", 56, 0, MOTH_T_S64 },
+    { "x", 0, 0, MOTH_W_U64 },
+    { "v", 8, 6, MOTH_W_U64 },
+    { "s", 56, 0, MOTH_W_S64 },
     /* bytes, a name's and one that ends where the record does */
-    { "n", 8, 16, MOTH_T_U8 },
-    { "t", 59, 5, MOTH_T_U8 },
+    { "n", 8, 16, MOTH_W_U8 },
+    { "t", 59, 5, MOTH_W_U8 },
 #ifdef MOTH_BE
     /* narrow ones over the same bytes, at offsets no width divides; left
        out for a library that has none, which make same-code may build */
-    { "b", 1, 7, MOTH_T_S8 },
-    { "h", 8, 6, MOTH_T_U16 | MOTH_BE },
-    { "w", 21, 0, MOTH_T_S32 | MOTH_BE },
-    { "q", 57, 0, MOTH_T_U32 },
+    { "b", 1, 7, MOTH_W_S8 },
+    { "h", 8, 6, MOTH_W_U16 | MOTH_BE },
+    { "w", 21, 0, MOTH_W_S32 | MOTH_BE },
+    { "q", 57, 0, MOTH_W_U32 },
 #endif
 };
 static const moth_ctx_type ctx_type = { fields, sizeof(fields) / sizeof(fields[0]), 64 };
+static const moth_const consts[] = { { "K", 56 } };
+#ifdef MOTH_HOSTFN
+/* In the order of the helper ids the table before moth_hostfn gave them,
+   which moth now gives by place, so the code made is the same. */
+static const moth_hostfn fns[] = {
+    { .name = "host.later", .fn = fz_later, .cost = 10, .params = { MOTH_V_U64, MOTH_P_FN },
+      .result = MOTH_V_HANDLE, .flags = MOTH_AT_TOP, .ctx = &ctx_type },
+    { .name = "host.add3", .fn = fz_add3, .cost = 1, .params = { MOTH_V_U64, MOTH_V_U64, MOTH_V_U64 },
+      .result = MOTH_V_U64, .flags = MOTH_AT_TOP | MOTH_AT_FN },
+    { .name = "host.idle", .fn = fz_idle, .cost = 10, .params = { MOTH_P_FN },
+      .result = MOTH_V_HANDLE, .flags = MOTH_AT_TOP },
+    { .name = "host.read", .fn = fz_read, .cost = 2, .params = { MOTH_V_U64 },
+      .result = MOTH_V_U64, .flags = MOTH_AT_TOP | MOTH_AT_FN | MOTH_FAILS },
+    { .name = "host.cstr", .fn = fz_cstr, .cost = 4, .params = { MOTH_V_U64, MOTH_P_U8_ARRAY },
+      .result = MOTH_V_U64, .flags = MOTH_AT_TOP | MOTH_AT_FN | MOTH_FAILS },
+};
+static const moth_provider pv = { fns, 5, consts, 1 };
+#else
 static const moth_libfn fns[] = {
-    { "host.later", 1, 2, 0, { MOTH_T_U64, MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, &ctx_type, 0 },
-    { "host.idle", 3, 1, 0, { MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, 0, 0 },
-    { "host.add3", 2, 3, 0, { MOTH_T_U64, MOTH_T_U64, MOTH_T_U64 }, MOTH_T_U64,
+    { "host.later", 1, 2, 0, { MOTH_V_U64, MOTH_P_FN }, MOTH_V_HANDLE, MOTH_AT_TOP, &ctx_type, 0 },
+    { "host.idle", 3, 1, 0, { MOTH_P_FN }, MOTH_V_HANDLE, MOTH_AT_TOP, 0, 0 },
+    { "host.add3", 2, 3, 0, { MOTH_V_U64, MOTH_V_U64, MOTH_V_U64 }, MOTH_V_U64,
       MOTH_AT_TOP | MOTH_AT_FN, 0, 0 },
-    { "host.read", 4, 1, 0, { MOTH_T_U64 }, MOTH_T_U64, MOTH_AT_TOP | MOTH_AT_FN, 0, 1 },
-    { "host.cstr", 5, 2, 0, { MOTH_T_U64, MOTH_T_U8_ARRAY }, MOTH_T_U64, MOTH_AT_TOP | MOTH_AT_FN, 0, 1 },
+    { "host.read", 4, 1, 0, { MOTH_V_U64 }, MOTH_V_U64, MOTH_AT_TOP | MOTH_AT_FN, 0, 1 },
+    { "host.cstr", 5, 2, 0, { MOTH_V_U64, MOTH_P_U8_ARRAY }, MOTH_V_U64, MOTH_AT_TOP | MOTH_AT_FN, 0, 1 },
 };
 static const moth_helper helpers[] = {
     { 1, 10, fz_later, "host.later" },
@@ -100,7 +136,7 @@ static const moth_helper helpers[] = {
     { 4, 2, fz_read, "host.read" },
     { 5, 4, fz_cstr, "host.cstr" },
 };
-static const moth_const consts[] = { { "K", 56 } };
 static const moth_provider pv = { fns, 5, helpers, 5, consts, 1 };
+#endif
 
 #endif

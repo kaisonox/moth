@@ -95,35 +95,35 @@ static uint64_t t_add3(moth_exec *x, uint64_t a, uint64_t b, uint64_t c, uint64_
 }
 
 static const moth_field rec_fields[] = {
-    { "x", 0, 0, MOTH_T_U64 },
-    { "v", 8, 6, MOTH_T_U64 },
-    { "s", 56, 0, MOTH_T_S64 },
+    { "x", 0, 0, MOTH_W_U64 },
+    { "v", 8, 6, MOTH_W_U64 },
+    { "s", 56, 0, MOTH_W_S64 },
     /* bytes over the same record, as a name a host's record carries */
-    { "name", 8, 16, MOTH_T_U8 },
-    { "tag", 24, 5, MOTH_T_U8 },                /* fewer than a word */
-    { "label", 44, 12, MOTH_T_U8 },             /* a word and a half */
-    { "tail", 59, 5, MOTH_T_U8 },               /* its last byte the record's */
-    { "x8", 0, 0, MOTH_T_U8 },                  /* one byte, no index */
+    { "name", 8, 16, MOTH_W_U8 },
+    { "tag", 24, 5, MOTH_W_U8 },                /* fewer than a word */
+    { "label", 44, 12, MOTH_W_U8 },             /* a word and a half */
+    { "tail", 59, 5, MOTH_W_U8 },               /* its last byte the record's */
+    { "x8", 0, 0, MOTH_W_U8 },                  /* one byte, no index */
 };
 static const moth_ctx_type rec = { rec_fields, 8, sizeof(trec) };
 
 /* A record as a host's own struct lays it out, 40 bytes: narrow fields, at
    offsets no width divides, some big-endian. */
 static const moth_field net_fields[] = {
-    { "u8", 0, 0, MOTH_T_U8 },
-    { "s8", 1, 0, MOTH_T_S8 },
-    { "port", 2, 0, MOTH_T_U16 | MOTH_BE },
-    { "s16", 4, 0, MOTH_T_S16 },
-    { "w", 6, 3, MOTH_T_U16 },                  /* 6, 8, 10 */
-    { "s32", 12, 0, MOTH_T_S32 },
-    { "u32", 17, 0, MOTH_T_U32 },               /* at an odd offset */
-    { "b32", 21, 0, MOTH_T_S32 | MOTH_BE },
-    { "b64", 25, 0, MOTH_T_U64 | MOTH_BE },
-    { "bs", 33, 3, MOTH_T_S8 | MOTH_BE },       /* a byte has no order: 33, 34, 35 */
-    { "end", 36, 0, MOTH_T_U32 },               /* its last byte the record's */
-    { "past", 38, 0, MOTH_T_U32 },              /* two bytes past the record */
-    { "wpast", 36, 3, MOTH_T_U16 },             /* its last element past it */
-    { "bad", 0, 0, MOTH_T_HANDLE },             /* a type no field has */
+    { "u8", 0, 0, MOTH_W_U8 },
+    { "s8", 1, 0, MOTH_W_S8 },
+    { "port", 2, 0, MOTH_W_U16 | MOTH_BE },
+    { "s16", 4, 0, MOTH_W_S16 },
+    { "w", 6, 3, MOTH_W_U16 },                  /* 6, 8, 10 */
+    { "s32", 12, 0, MOTH_W_S32 },
+    { "u32", 17, 0, MOTH_W_U32 },               /* at an odd offset */
+    { "b32", 21, 0, MOTH_W_S32 | MOTH_BE },
+    { "b64", 25, 0, MOTH_W_U64 | MOTH_BE },
+    { "bs", 33, 3, MOTH_W_S8 | MOTH_BE },       /* a byte has no order: 33, 34, 35 */
+    { "end", 36, 0, MOTH_W_U32 },               /* its last byte the record's */
+    { "past", 38, 0, MOTH_W_U32 },              /* two bytes past the record */
+    { "wpast", 36, 3, MOTH_W_U16 },             /* its last element past it */
+    { "bad", 0, 0, MOTH_V_HANDLE },             /* a type no field has */
 };
 static const moth_ctx_type net = { net_fields, 14, 40 };
 
@@ -133,7 +133,7 @@ static const uint64_t mem[8] = { 10, 11, 12, 13, 14, 15, 16, 17 };
 static uint64_t t_read(moth_exec *x, uint64_t a, uint64_t err, uint64_t a3, uint64_t a4, uint64_t a5)
 {
     if (a >= 8) {
-        *(uint64_t *)(uintptr_t)err = 14;
+        moth_fail(err, 14);
         return 0;
     }
     return mem[a];
@@ -143,7 +143,7 @@ static uint64_t t_read(moth_exec *x, uint64_t a, uint64_t err, uint64_t a3, uint
 static uint64_t t_check(moth_exec *x, uint64_t v, uint64_t bad, uint64_t err, uint64_t a4, uint64_t a5)
 {
     if ((v & 1) || bad)
-        *(uint64_t *)(uintptr_t)err = v | 0x100;
+        moth_fail(err, v | 0x100);
     return 0;
 }
 
@@ -157,7 +157,7 @@ static uint64_t t_cstr(moth_exec *x, uint64_t i, uint64_t at, uint64_t n, uint64
     size_t len;
 
     if (i >= 3) {
-        *(uint64_t *)(uintptr_t)err = 2;
+        moth_fail(err, 2);
         return 0;
     }
     len = strlen(strs[i]);
@@ -169,31 +169,32 @@ static uint64_t t_cstr(moth_exec *x, uint64_t i, uint64_t at, uint64_t n, uint64
     return len;
 }
 
-static const moth_libfn fns[] = {
-    { "host.later", 100, 2, 0, { MOTH_T_U64, MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, &rec, 0 },
-    { "host.idle", 101, 1, 0, { MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, 0, 0 },
-    { "host.put", 102, 1, 0, { MOTH_T_U64 }, MOTH_T_VOID, MOTH_AT_TOP | MOTH_AT_FN, 0, 0 },
-    { "host.add3", 103, 3, 0, { MOTH_T_U64, MOTH_T_U64, MOTH_T_U64 }, MOTH_T_U64,
-      MOTH_AT_TOP | MOTH_AT_FN, 0, 0 },
-    { "host.read", 104, 1, 0, { MOTH_T_U64 }, MOTH_T_U64, MOTH_AT_TOP | MOTH_AT_FN, 0, 1 },
-    { "host.check", 105, 2, 1, { MOTH_T_U64, MOTH_T_U64 }, MOTH_T_VOID, MOTH_AT_TOP | MOTH_AT_FN, 0, 1 },
-    { "host.cstr", 106, 2, 0, { MOTH_T_U64, MOTH_T_U8_ARRAY }, MOTH_T_U64, MOTH_AT_TOP | MOTH_AT_FN, 0, 1 },
-    { "host.two", 106, 3, 0, { MOTH_T_U8_ARRAY, MOTH_T_U8_ARRAY, MOTH_T_U64 }, MOTH_T_U64, MOTH_AT_TOP, 0, 1 },
-    { "host.wide", 103, 5, 0, { MOTH_T_U64, MOTH_T_U64, MOTH_T_U64, MOTH_T_U64, MOTH_T_U64 },
-      MOTH_T_U64, MOTH_AT_TOP, 0, 1 },
-    { "host.net", 100, 2, 0, { MOTH_T_U64, MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, &net, 0 },
-};
-static const moth_helper helpers[] = {
-    { 100, 10, t_later, "host.later" },
-    { 101, 10, t_idle, "host.idle" },
-    { 102, 5, t_put, "host.put" },
-    { 103, 1, t_add3, "host.add3" },
-    { 104, 2, t_read, "host.read" },
-    { 105, 1, t_check, "host.check" },
-    { 106, 4, t_cstr, "host.cstr" },
+#define ANYWHERE (MOTH_AT_TOP | MOTH_AT_FN)
+
+static const moth_hostfn fns[] = {
+    { .name = "host.later", .fn = t_later, .cost = 10, .params = { MOTH_V_U64, MOTH_P_FN },
+      .result = MOTH_V_HANDLE, .flags = MOTH_AT_TOP, .ctx = &rec },
+    { .name = "host.idle", .fn = t_idle, .cost = 10, .params = { MOTH_P_FN },
+      .result = MOTH_V_HANDLE, .flags = MOTH_AT_TOP },
+    { .name = "host.put", .fn = t_put, .cost = 5, .params = { MOTH_V_U64 }, .flags = ANYWHERE },
+    { .name = "host.add3", .fn = t_add3, .cost = 1, .params = { MOTH_V_U64, MOTH_V_U64, MOTH_V_U64 },
+      .result = MOTH_V_U64, .flags = ANYWHERE },
+    { .name = "host.read", .fn = t_read, .cost = 2, .params = { MOTH_V_U64 },
+      .result = MOTH_V_U64, .flags = ANYWHERE | MOTH_FAILS },
+    { .name = "host.check", .fn = t_check, .cost = 1, .params = { MOTH_V_U64, MOTH_V_U64 }, .nopt = 1,
+      .flags = ANYWHERE | MOTH_FAILS },
+    { .name = "host.cstr", .fn = t_cstr, .cost = 4, .params = { MOTH_V_U64, MOTH_P_U8_ARRAY },
+      .result = MOTH_V_U64, .flags = ANYWHERE | MOTH_FAILS },
+    { .name = "host.two", .fn = t_cstr, .cost = 4, .params = { MOTH_P_U8_ARRAY, MOTH_P_U8_ARRAY, MOTH_V_U64 },
+      .result = MOTH_V_U64, .flags = MOTH_AT_TOP | MOTH_FAILS },
+    { .name = "host.wide", .fn = t_add3, .cost = 1,
+      .params = { MOTH_V_U64, MOTH_V_U64, MOTH_V_U64, MOTH_V_U64, MOTH_V_U64 },
+      .result = MOTH_V_U64, .flags = MOTH_AT_TOP | MOTH_FAILS },
+    { .name = "host.net", .fn = t_later, .cost = 10, .params = { MOTH_V_U64, MOTH_P_FN },
+      .result = MOTH_V_HANDLE, .flags = MOTH_AT_TOP, .ctx = &net },
 };
 static const moth_const consts[] = { { "K", 56 }, { "BIG", -5000000000LL } };
-static const moth_provider pv = { fns, 10, helpers, 7, consts, 2 };
+static const moth_provider pv = { fns, 10, consts, 2 };
 static const moth_lang_limits lim = { 0, 0, 0, 0 };
 
 /* ---- harness -------------------------------------------------------------- */
@@ -598,7 +599,7 @@ static void test_globals(void)
     if (c == 0)
         return;
     CHECK_EQ(top_run(c, 0, &r), 0);
-    CHECK_EQ(moth_chunk_result(c, 0), MOTH_T_VOID);
+    CHECK_EQ(moth_chunk_result(c, 0), MOTH_V_VOID);
     CHECK_EQ(value_of(c, "n"), 4);
     CHECK_EQ(value_of(c, "m"), 15);
     release(c);
@@ -646,8 +647,8 @@ static void test_functions(void)
     CHECK_EQ(u.kept[3][1], 4);
     CHECK_EQ(value_of(c, "h"), 1);
     CHECK_EQ(value_of(c, "k"), 2);
-    CHECK_EQ(moth_chunk_result(c, 1), MOTH_T_VOID);
-    CHECK_EQ(moth_chunk_result(c, 3), MOTH_T_BOOL);
+    CHECK_EQ(moth_chunk_result(c, 1), MOTH_V_VOID);
+    CHECK_EQ(moth_chunk_result(c, 3), MOTH_V_BOOL);
 
     memset(&ctx, 0, sizeof(ctx));
     ctx.x = 56;
@@ -1466,7 +1467,7 @@ static void test_when(void)
         CHECK_EQ(n, 4);
         if (w != 0 && n == 4) {
             CHECK_EQ(w[0].off, 0);
-            CHECK_EQ(w[0].type, MOTH_T_U64);
+            CHECK_EQ(w[0].type, MOTH_V_U64);
             CHECK_EQ(w[0].conv, 0);
             CHECK_EQ(w[0].cmp, MOTH_EQ | MOTH_OR);
             CHECK_EQ(w[0].mask, ~0ULL);
@@ -1475,12 +1476,12 @@ static void test_when(void)
             CHECK_EQ(w[1].cmp, MOTH_LT);
             CHECK_EQ(w[1].k, 7);
             CHECK_EQ(w[2].off, 56);
-            CHECK_EQ(w[2].type, MOTH_T_S64);
-            CHECK_EQ(w[2].conv, MOTH_T_S32);
+            CHECK_EQ(w[2].type, MOTH_V_S64);
+            CHECK_EQ(w[2].conv, MOTH_W_S32);
             CHECK_EQ(w[2].cmp, MOTH_GE | MOTH_SIGNED);
             CHECK_EQ(w[2].k, (uint64_t)-3);
             CHECK_EQ(w[3].off, 16);
-            CHECK_EQ(w[3].conv, MOTH_T_U16);
+            CHECK_EQ(w[3].conv, MOTH_W_U16);
             CHECK_EQ(w[3].cmp, MOTH_EQ);
             CHECK_EQ(w[3].mask, 0xf0);
             CHECK_EQ(w[3].k, 0x20);
@@ -1514,7 +1515,7 @@ static void test_when(void)
             CHECK_EQ(w[1].cmp, MOTH_EQ);
             CHECK_EQ(w[2].k, 1);
             CHECK_EQ(w[2].cmp, MOTH_EQ | MOTH_OR);
-            CHECK_EQ(w[3].conv, MOTH_T_S32);
+            CHECK_EQ(w[3].conv, MOTH_W_S32);
             CHECK_EQ(w[3].cmp, MOTH_GE | MOTH_SIGNED);
             CHECK_EQ(w[3].k, (uint64_t)-3);
         }
@@ -1623,7 +1624,7 @@ static void test_ctx_bytes(void)
         CHECK_EQ(n, 3);
         if (w != 0 && n == 3) {
             CHECK_EQ(w[0].off, 44);
-            CHECK_EQ(w[0].type, MOTH_T_U64);
+            CHECK_EQ(w[0].type, MOTH_V_U64);
             CHECK_EQ(w[0].mask, ~0ULL);
             CHECK_EQ(w[0].k, 0x6f77206f6c6c6568ULL);     /* "hello wo" */
             CHECK_EQ(w[1].off, 48);
@@ -1643,10 +1644,10 @@ static void test_ctx_bytes(void)
         CHECK_EQ(n, 2);
         if (w != 0 && n == 2) {
             CHECK_EQ(w[0].off, 59);
-            CHECK_EQ(w[0].type, MOTH_T_U32);
+            CHECK_EQ(w[0].type, MOTH_W_U32);
             CHECK_EQ(w[0].cmp, MOTH_NE | MOTH_OR);
             CHECK_EQ(w[1].off, 63);
-            CHECK_EQ(w[1].type, MOTH_T_U8);
+            CHECK_EQ(w[1].type, MOTH_W_U8);
             CHECK_EQ(w[1].cmp, MOTH_NE);
         }
         release(c);
@@ -1670,7 +1671,7 @@ static moth_test hook_t(uint16_t off, uint8_t cmp, uint64_t k)
 
     memset(&t, 0, sizeof(t));
     t.off = off;
-    t.type = (cmp & MOTH_SIGNED) ? MOTH_T_S64 : MOTH_T_U64;
+    t.type = (cmp & MOTH_SIGNED) ? MOTH_V_S64 : MOTH_V_U64;
     t.cmp = cmp;
     t.mask = ~0ULL;
     t.k = k;
@@ -3147,7 +3148,7 @@ static void test_state(void)
     CHECK_EQ(RUN_IN(s, "global n: u64 = n + 1\nreturn n"), 6);
     CHECK_EQ(state_names(s), 3);
     CHECK(moth_state_name(s, 0, &nm) == 0 && nm.len == 1 && nm.name[0] == 'n' && nm.space == 0 &&
-          nm.kind == MOTH_K_GLOBAL && nm.type == MOTH_T_U64 && nm.value == 6);
+          nm.kind == MOTH_K_GLOBAL && nm.type == MOTH_V_U64 && nm.value == 6);
     CHECK(moth_state_name(s, 2, &nm) == 0 && nm.len == 1 && nm.name[0] == 'p' &&
           nm.kind == MOTH_K_PERCPU && nm.value == 6);
 
@@ -3249,7 +3250,7 @@ static void test_state_arrays(void)
     CHECK_EQ(state_names(s), 3);
     /* the globals entered first, then the percpu value */
     CHECK(moth_state_name(s, 2, &nm) == 0 && nm.kind == MOTH_K_PERCPU && nm.count == 8 &&
-          nm.type == MOTH_T_U64 && nm.value == 3);      /* 0, 8, 16 */
+          nm.type == MOTH_V_U64 && nm.value == 3);      /* 0, 8, 16 */
     CHECK(moth_state_elem(s, 2, 3, &v) == 0 && v == 3);
     CHECK(moth_state_elem(s, 2, 8, &v) != 0);
     CHECK(moth_state_name(s, 0, &nm) == 0 && nm.kind == MOTH_K_GLOBAL && nm.count == 4);
@@ -3642,7 +3643,7 @@ static void test_else(void)
     CHECK_EQ(value_of(c, "total"), 12 + 15);
     CHECK_EQ(value_of(c, "misses"), 1);
     CHECK_EQ(value_of(c, "last"), 20);
-    CHECK_EQ(moth_chunk_result(c, 2), MOTH_T_U64);
+    CHECK_EQ(moth_chunk_result(c, 2), MOTH_V_U64);
     ctx.x = 9;
     CHECK_EQ(run_fn(c, 2, &ctx, 0, &r), 0);
     CHECK_EQ(r, 0);
@@ -3902,10 +3903,51 @@ static void test_fn_keep(void)
         CHECK_EQ(moth_fn_run(f, &in, &r), 0);
         CHECK_EQ(r.answer, 7);
         CHECK_EQ(value_of(c, "fk1"), 7);
-        CHECK_EQ(moth_fn_result(f), MOTH_T_U64);     /* host.add3 answers a u64 */
+        CHECK_EQ(moth_fn_result(f), MOTH_V_U64);     /* host.add3 answers a u64 */
         moth_fn_free(f, &A);
     }
     release(c);
+}
+
+/* A state takes only a provider whose every host function it can number
+   and a compile can call. */
+static void test_hostfn_table(void)
+{
+    static const moth_hostfn bad[] = {
+        { .name = "h.a", .fn = t_add3, .params = { MOTH_V_U64 }, .flags = 8 },          /* a flag */
+        { .name = "h.b", .fn = t_add3, .params = { MOTH_V_U64 }, .nopt = 2, .flags = 1 },
+        { .name = "h.c", .params = { MOTH_V_U64 }, .flags = 1 },                     /* no fn */
+        { .fn = t_add3, .params = { MOTH_V_U64 }, .flags = 1 },                      /* no name */
+        { .name = "h.e", .fn = t_add3, .params = { MOTH_V_U64, 0, MOTH_V_U64 }, .flags = 1 },
+        { .name = "h.f", .fn = t_add3, .params = { MOTH_W_U8 }, .flags = 1 },
+        { .name = "h.g", .fn = t_add3, .result = MOTH_P_FN, .flags = 1 },
+    };
+    static const moth_hostfn good[] = {
+        { .name = "h.ok", .fn = t_add3, .cost = 1, .params = { MOTH_V_U64, MOTH_V_U64, MOTH_V_U64 },
+          .nopt = 3, .result = MOTH_V_U64, .flags = MOTH_AT_TOP },
+    };
+    moth_provider p = { 0, 1, 0, 0 };
+    moth_state *s;
+    uint32_t i;
+
+    for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        p.fns = &bad[i];
+        CHECK_EQ(moth_state_new(&s, &p, 1, 0, 1, 0, &A), -1);
+    }
+    p.fns = good;
+    CHECK_EQ(moth_state_new(&s, &p, 1, 0, 1, 0, &A), 0);
+    if (s != 0) {
+        moth_lang_error e;
+        moth_result r;
+        moth_chunk *c;
+
+        CHECK_EQ(moth_compile(&c, s, 0, "return h.ok(1, 2)", 17, 0, &A, &e), 0);
+        if (c != 0) {
+            CHECK(moth_chunk_run(c, 0, &r) == 0 && r.answer == 3);
+            moth_chunk_free(c, &A);
+        }
+        moth_state_free(s, &A);
+    }
 }
 
 int main(void)
@@ -3921,6 +3963,7 @@ int main(void)
     test_division_fault();
     test_fault_where();
     test_fn_keep();
+    test_hostfn_table();
     test_globals();
     test_functions();
     test_swap_cas();

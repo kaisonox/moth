@@ -114,7 +114,7 @@ __attribute__((noinline)) static int parse_array(lang_parser *ps, const lang_tok
         return -1;
     }
     n->ival = PS_TOK(ps).ival;
-    n->type = MOTH_T_U8_ARRAY;          /* an array; `elem` says of what */
+    n->type = MOTH_P_U8_ARRAY;          /* an array; `elem` says of what */
     if (parse_next(ps) != 0)
         return -1;
     return parse_expect(ps, T_RBRACK, "] after w[N");
@@ -136,18 +136,18 @@ __attribute__((noinline)) static int parse_type(lang_parser *ps, lang_node *n)
         if (PS_TOK(ps).t == T_LBRACK)
             return parse_array(ps, &t, n);
         if (lang_eq(t.s, t.len, "u64"))
-            *type = MOTH_T_U64;
+            *type = MOTH_V_U64;
         else if (lang_eq(t.s, t.len, "s64"))
-            *type = MOTH_T_S64;
+            *type = MOTH_V_S64;
         else
             return lang_fail(ps->e, t.line, t.col, "u8 … s32 are widths at a store: a value is a u64 or "
                                                    "an s64, and u8[N] an array", 0, 0);
         return 0;
     }
     if (lang_eq(t.s, t.len, "bool"))
-        *type = MOTH_T_BOOL;
+        *type = MOTH_V_BOOL;
     else if (lang_eq(t.s, t.len, "handle"))
-        *type = MOTH_T_HANDLE;
+        *type = MOTH_V_HANDLE;
     else {
         parse_fail(ps, "a type this compiler builds: u64, s64, bool, handle or u8[N]");
         return -1;
@@ -214,7 +214,7 @@ __attribute__((noinline)) static lang_node *parse_fn(lang_parser *ps, int named)
                 return parse_fail(ps, "a literal's parameter takes its type from the host function: write fn(e)");
             if (parse_next(ps) != 0 || parse_type(ps, p) != 0)
                 return 0;
-            if (p->type == MOTH_T_U8_ARRAY)
+            if (p->type == MOTH_P_U8_ARRAY)
                 return parse_fail(ps, "a parameter is one word: an array goes to a host function");
         } else if (named) {
             return parse_fail(ps, "a parameter of a function with a name says its type: n: u64");
@@ -233,7 +233,7 @@ __attribute__((noinline)) static lang_node *parse_fn(lang_parser *ps, int named)
             return parse_fail(ps, "a literal answers the host one word: write no -> type");
         if (parse_next(ps) != 0 || parse_type(ps, fn) != 0)
             return 0;
-        if (fn->type == MOTH_T_U8_ARRAY)
+        if (fn->type == MOTH_P_U8_ARRAY)
             return parse_fail(ps, "a function answers one word");
     }
     /* `when` and a test of the context: the literal's, held in c */
@@ -591,15 +591,15 @@ __attribute__((noinline)) static lang_node *parse_decl(lang_parser *ps, lang_kin
         if (parse_next(ps) != 0 || parse_type(ps, n) != 0)
             return 0;
     }
-    if (n->type == MOTH_T_U8_ARRAY && kind != N_LET) {
+    if (n->type == MOTH_P_U8_ARRAY && kind != N_LET) {
         if (PS_TOK(ps).t == T_ASSIGN)
             return parse_fail(ps, "an array in the state starts at 0, every element");
         return n;
     }
-    if (n->type == MOTH_T_U8_ARRAY && PS_TOK(ps).t != T_ASSIGN)
+    if (n->type == MOTH_P_U8_ARRAY && PS_TOK(ps).t != T_ASSIGN)
         return n;
     if (kind == N_PERCPU) {
-        if (n->type != MOTH_T_U64 && n->type != MOTH_T_S64)
+        if (n->type != MOTH_V_U64 && n->type != MOTH_V_S64)
             return parse_fail(ps, "a percpu value is a u64 or an s64: percpu n: u64");
         if (PS_TOK(ps).t == T_ASSIGN)
             return parse_fail(ps, "a percpu value starts at 0 on every CPU");
@@ -609,7 +609,7 @@ __attribute__((noinline)) static lang_node *parse_decl(lang_parser *ps, lang_kin
         parse_skip_nl(ps, &ok);
         if (!ok || (n->a = parse_expr(ps)) == 0)
             return 0;
-    } else if (kind == N_LET || n->type == MOTH_T_VOID) {
+    } else if (kind == N_LET || n->type == MOTH_V_VOID) {
         return parse_fail(ps, kind == N_LET ? "= after let's name" : ": type or = after global's name");
     }
     return n;

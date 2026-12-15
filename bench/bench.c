@@ -225,10 +225,10 @@ static void vm_cases(void)
 struct packet { uint64_t len, proto, port, v[6]; };
 
 static const moth_field packet_fields[] = {
-    { "len",   0,  0, MOTH_T_U64 },
-    { "proto", 8,  0, MOTH_T_U64 },
-    { "port",  16, 0, MOTH_T_U64 },
-    { "v",     24, 6, MOTH_T_U64 },
+    { "len",   0,  0, MOTH_W_U64 },
+    { "proto", 8,  0, MOTH_W_U64 },
+    { "port",  16, 0, MOTH_W_U64 },
+    { "v",     24, 6, MOTH_W_U64 },
 };
 static const moth_ctx_type packet = { packet_fields, 4, sizeof(struct packet) };
 
@@ -248,22 +248,20 @@ static uint64_t b_on_packet(moth_exec *x, uint64_t prog, uint64_t cap, uint64_t 
 static uint64_t b_quota(moth_exec *x, uint64_t port, uint64_t err, uint64_t a3, uint64_t a4, uint64_t a5)
 {
     if (port == 0) {
-        *(uint64_t *)(uintptr_t)err = 1;
+        moth_fail(err, 1);
         return 0;
     }
     return 1200;
 }
 
-static const moth_libfn fns[] = {
-    { "net.on_packet", 1, 1, 0, { MOTH_T_FN }, MOTH_T_HANDLE, MOTH_AT_TOP, &packet, 0 },
-    { "net.quota", 2, 1, 0, { MOTH_T_U64 }, MOTH_T_U64, MOTH_AT_FN, 0, 1 },
-};
-static const moth_helper lang_helpers[] = {
-    { 1, 10, b_on_packet, "net.on_packet" },
-    { 2, 4, b_quota, "net.quota" },
+static const moth_hostfn fns[] = {
+    { .name = "net.on_packet", .fn = b_on_packet, .cost = 10, .params = { MOTH_P_FN },
+      .result = MOTH_V_HANDLE, .flags = MOTH_AT_TOP, .ctx = &packet },
+    { .name = "net.quota", .fn = b_quota, .cost = 4, .params = { MOTH_V_U64 },
+      .result = MOTH_V_U64, .flags = MOTH_AT_FN | MOTH_FAILS },
 };
 static const moth_const consts[] = { { "TCP", 6 } };
-static const moth_provider net = { fns, 2, lang_helpers, 2, consts, 1 };
+static const moth_provider net = { fns, 2, consts, 1 };
 
 /* The README's chunk. */
 static const char hook_src[] =
@@ -532,7 +530,7 @@ static void hook_cases(void)
     for (i = 0; i < 1000; i++) {
         memset(t[i], 0, sizeof(t[i]));
         t[i][0].off = 16;               /* p.port == 1000 + i */
-        t[i][0].type = MOTH_T_U64;
+        t[i][0].type = MOTH_V_U64;
         t[i][0].cmp = MOTH_EQ;
         t[i][0].mask = ~0ULL;
         t[i][0].k = 1000 + i;
