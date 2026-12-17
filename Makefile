@@ -99,17 +99,21 @@ examples: $(BUILD)/examples/net
 # examples/linux: a module, built by the kernel's own Kbuild, with the
 # kernel's compiler and flags, from a directory of links to its sources and
 # the library's, so that no object lands in the tree. KBUILD_FLAGS goes to
-# Kbuild as it is: LLVM=1 for a kernel clang built.
+# Kbuild as it is: LLVM=1 for a kernel clang built. It alone chooses the
+# kernel's compiler: the CC and LLVM of this make, and an LLVM in the
+# environment, such as CI's version of clang, do not reach Kbuild, which takes
+# any LLVM but empty to mean clang.
 KDIR         ?= /lib/modules/$(shell uname -r)/build
 KBUILD_FLAGS ?=
 LINUX_DIR    := $(abspath $(BUILD)/linux)
 
+linux: MAKEOVERRIDES =
 linux: $(SRCS) $(HDRS) examples/linux/Kbuild examples/linux/net.c $(wildcard examples/linux/include/*.h)
 	@mkdir -p $(LINUX_DIR)/moth
 	ln -sfn $(abspath examples/linux/Kbuild) $(abspath examples/linux/net.c) \
 	    $(abspath examples/linux/include) $(LINUX_DIR)/
 	ln -sf $(abspath $(SRCS)) $(LINUX_DIR)/moth/
-	$(MAKE) -C $(KDIR) M=$(LINUX_DIR) MAKEOVERRIDES= $(KBUILD_FLAGS) \
+	env -u LLVM $(MAKE) -C $(KDIR) M=$(LINUX_DIR) $(KBUILD_FLAGS) \
 	    MOTH=$(abspath .) MOTH_OBJS="$(notdir $(SRCS:.c=.o))" modules
 
 # The files that name their license: every one of C, the build's and CI's.
