@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* The embedder a host with no C runtime is: an injected DLL, or a kernel
    module. It supplies memset and memcpy, allocates from an arena it owns
    rather than a heap, and loads and runs a program, and compiles and runs a

@@ -207,6 +207,10 @@ which the program then completes.
 [`include/moth_vm.h`](include/moth_vm.h), the VM, which a host that loads
 programs of its own, written as BPF, includes alone.
 
+The host above is whole, built and run, in
+[`examples/host/net.c`](examples/host/net.c), and as a Linux kernel module
+in [`examples/linux`](examples/linux): `make examples` and `make linux`.
+
 ## Embedding
 
 | The embedder | |
@@ -229,7 +233,7 @@ lands, for the ones the load could not prove. The VM is
 [`docs/DESIGN.md`](docs/DESIGN.md). The language, including what is
 specified and not yet built, is [`docs/LANGUAGE.md`](docs/LANGUAGE.md).
 
-Freestanding C99. GPL-2.0.
+Freestanding C99. GPL-2.0-only.
 
 ## State
 
@@ -277,9 +281,25 @@ make cross     # aarch64, -mgeneral-regs-only -ffixed-x18, no libc
 make fuzz      # libFuzzer on programs, FUZZ_SECONDS=60
 make fuzz-lang # libFuzzer on text
 make bench     # time per run and per step, -O2, no sanitizer; taskset picks the threads' CPUs
+make examples  # examples/host, README's host, under ASan and UBSan; it checks its answers
+make linux     # examples/linux, a kernel module, by Kbuild against KDIR (this kernel's)
+make spdx      # every source, build and CI file names its license
 ```
 
 `make cross` fails if the object needs anything but `memset` and `memcpy`.
+
+### Linux
+
+`examples/linux` builds the library's sources, unchanged, into a module with
+the kernel's own Kbuild, compiler and flags: gcc for a distribution's kernel,
+or `make linux KBUILD_FLAGS=LLVM=1` for one clang built. The kernel builds
+with `-nostdinc`, so `examples/linux/include` gives `<stdint.h>` and
+`<stddef.h>` from the kernel's headers. On x86, `vm.c` is built with
+`MOTH_JUMP_TABLE` defined as `__annotate_jump_table`, so that objtool reads
+the table `moth_run` dispatches through, as it reads the one of the kernel's
+own BPF interpreter. The module compiles README's chunk when it is loaded,
+runs its callback on a few packets, each on its CPU with preemption off, and
+prints what it saw.
 
 ### Windows
 
@@ -316,3 +336,9 @@ a host built by `cl.exe` links these in unchanged. `-Compiler cl` is there to
 see the refusal rather than take it on trust. Which compiler builds the library
 is the whole of what Windows asks for: no `#ifdef _MSC_VER`, and no second
 dispatch loop to keep in step with the first.
+
+## Security
+
+A way for text or a program to break what a run is promised is a
+vulnerability: [`SECURITY.md`](SECURITY.md) says what counts and how to
+report it privately.

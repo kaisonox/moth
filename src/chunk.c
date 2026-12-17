@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* The state chunks compile against: its names and the tables that hold their
    values. A compiled chunk: its programs, and the envs they are loaded against. */
 #include "lang.h"

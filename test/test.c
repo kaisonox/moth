@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* The host tests: every instruction class, every load refusal, every fault. */
 #include <stdio.h>
 #include <stdlib.h>

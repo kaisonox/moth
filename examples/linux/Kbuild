@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The module moth_net, of net.c and the library's sources, which make linux links
+# into moth/ under the build directory, beside this file. MOTH is the top of
+# the tree, and MOTH_OBJS the library's objects; make linux passes both.
+obj-m := moth_net.o
+moth_net-y := net.o $(addprefix moth/,$(MOTH_OBJS))
+
+# include/ first, for <stdint.h> and <stddef.h>; then moth's own headers.
+ccflags-y := -I$(src)/include -I$(MOTH)/include -I$(MOTH)/src
+
+# The table moth_run dispatches through, marked as the kernel's own BPF
+# interpreter marks its: where objtool reads a jump table, so that it can
+# follow moth_run's computed gotos.
+CFLAGS_moth/vm.o := -include linux/compiler.h -DMOTH_JUMP_TABLE=__annotate_jump_table

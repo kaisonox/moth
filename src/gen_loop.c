@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* The code generator's loops, unrolled or repeated by the VM. gen_int.h says
    how its files divide. */
 #include "gen_int.h"

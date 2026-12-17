@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* moth's VM: a subset of the BPF ISA (RFC 9669), checked when it is loaded
    and run with no heap. A host that compiles text includes moth.h, the
    language, which includes this; one that loads programs of its own, which

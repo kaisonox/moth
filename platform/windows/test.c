@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* Windows host test: the library, built freestanding for the MSVC ABI, and
    run as a Windows embedder runs it. It runs the paths such an embedder
    depends on and nothing else: test/test.c covers the ISA and test/lang.c

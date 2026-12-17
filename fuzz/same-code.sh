@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # Whether this tree's compiler makes the same code as BASE's for every chunk
 # it is given: the fuzzer's corpus and the seeds, each compiled the three
 # ways fuzz/dump.c compiles it. A refactor must leave every one the same.

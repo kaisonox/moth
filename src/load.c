@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* The load: every check a run relies on, so that a run checks only addresses.
    No jump goes backward, and a loop is a LOOP and its NEXT, which the VM
    runs at most the LOOP's imm times, so every program ends and its longest

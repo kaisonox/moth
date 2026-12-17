@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* Tokens into a syntax tree. Recursive descent with precedence climbing; the
    recursion is counted, so text cannot take the stack. */
 #include "lang.h"

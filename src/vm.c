@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* The interpreter. A program reaches it only through moth_load, so every
    opcode, register and jump here is one the load accepted. What a run checks
    is where a load or a store lands. */

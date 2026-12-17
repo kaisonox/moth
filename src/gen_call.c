@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* The code generator's calls: to the host, fallible ones, swap and cas, and to
    the chunk's own functions, inlined or compiled for a program. gen_int.h says
    how its files divide. */

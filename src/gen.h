@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* What the code generator keeps while it compiles a chunk. */
 #ifndef MOTH_GEN_H
 #define MOTH_GEN_H

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* The code generator's expressions, and conditions as jumps. gen_int.h says
    how its files divide. */
 #include "gen_int.h"

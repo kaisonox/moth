@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* The host both fuzzers' chunks are compiled against, and fuzz/dump.c
    too: what the corpus means depends on it, so it lives in one place. */
 #ifndef MOTH_FUZZ_HOST_H

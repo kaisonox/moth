@@ -1,6 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-only
 # The invariants of DESIGN.md §8 and LANGUAGE.md §13, on every push: the host
 # tests under ASan and UBSan, the freestanding aarch64 object, the library for
-# Windows, and a minute of each fuzzer.
+# Windows, the examples, a Linux module among them, and a minute of each fuzzer.
 name: ci
 
 on:
@@ -24,8 +25,26 @@ jobs:
           sudo apt-get install -yq clang-$LLVM lld-$LLVM llvm-$LLVM libclang-rt-$LLVM-dev
           echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
       - run: make test
+      - name: the host of examples/host runs, and gets every answer right
+        run: make examples
       - name: the bench builds; its times mean nothing on a shared runner
         run: make build/bench
+      - name: every source, build and CI file names its license
+        run: make spdx
+
+  # examples/linux, built as a module by Kbuild against Ubuntu's generic
+  # kernel, with gcc as that kernel was: the library's sources unchanged,
+  # under the kernel's headers, flags and objtool.
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: kernel headers
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq linux-headers-generic
+          echo "KDIR=$(ls -d /usr/src/linux-headers-*-generic | sort -V | tail -1)" >> "$GITHUB_ENV"
+      - run: make linux KDIR="$KDIR"
 
   cross:
     runs-on: ubuntu-24.04

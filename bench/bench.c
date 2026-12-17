@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* What a run costs in time, beside what it costs in steps. Each case is a
    program run many times on one thread; a line gives the fastest of several
    rounds, per run and per step, a step being an instruction or a helper at

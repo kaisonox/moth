@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* Text into tokens. A newline is a token only where it can end a statement:
    at top level and inside braces, not inside parentheses or brackets. */
 #include "lang.h"

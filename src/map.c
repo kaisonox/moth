@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* Maps: arrays allocated whole when they are made, so a run never allocates. */
 #include "moth_vm.h"
 

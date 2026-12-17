@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* libFuzzer: any bytes as a chunk. What compiles must load, and its top
    level and every function the host keeps must run to EXIT or to a fault, under ASan and
    UBSan; what does not compile must say where. And a chunk means the same

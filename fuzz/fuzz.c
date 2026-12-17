@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* libFuzzer: any bytes as a program. What the load accepts must run to EXIT or
    to a fault, inside its regions, under ASan and UBSan: an access the load
    proved is made with no check at all, so ASan is what sees one it got wrong. */

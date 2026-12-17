@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 <#
 .SYNOPSIS
     Builds moth for Windows and checks what it needs from its embedder.

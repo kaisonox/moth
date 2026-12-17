@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* A host's index of the functions on one event, by their `when`. The key is
    one field, read as a test reads it; each entry with a clause of `==` on it
    is listed under each value of that clause, sorted, so an event reads the

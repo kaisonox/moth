@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* The syntax tree into instructions, checking types and places on the way.
    One program for the top level, and one for each function literal a host
    function takes. Jumps only go forward: a loop is copies of its body, or

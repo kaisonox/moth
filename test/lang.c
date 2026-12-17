@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* The language's host tests: what compiles to what, what it refuses and where,
    and the functions a host keeps run against a record the way a host would. */
 #include <pthread.h>

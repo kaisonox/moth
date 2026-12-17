@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* The compiler's own: tokens, the syntax tree, the arena they live in. */
 #ifndef MOTH_LANG_INTERNAL_H
 #define MOTH_LANG_INTERNAL_H

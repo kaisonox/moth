@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* What the compiler makes of each chunk it is given, compiled the three ways
    the fuzzer compiles it: every program's instructions, cost and result, the
    names the chunk leaves, or where it is refused and why. A change that must

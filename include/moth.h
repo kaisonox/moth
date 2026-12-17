@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* moth, the API a host includes: its language, docs/LANGUAGE.md, as far as
    the compiler builds it: a chunk of text compiled into programs against a
    state, its top level run once, and the functions it hands the host run as

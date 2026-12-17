@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 # moth: the library, its host tests, a cross build an embedder would make, and
 # a fuzzer.
 #
@@ -9,6 +10,9 @@
 #   make same-code  whether the compiler makes the same code as at BASE (HEAD) for every
 #                   chunk of the fuzz corpus: what a refactor must keep
 #   make win        the library and a DLL for Windows, built here (platform/windows/windows.mk)
+#   make examples   examples/host, a host in userspace, built under ASan and UBSan and run
+#   make linux      examples/linux, a kernel module, built by Kbuild against KDIR
+#   make spdx       every source, build and CI file names its license
 
 CC        ?= clang
 ifeq ($(origin CC),default)
@@ -84,6 +88,41 @@ $(BUILD)/bench: $(SRCS) $(HDRS) bench/bench.c test/asm.h
 bench: $(BUILD)/bench
 	$(BUILD)/bench
 
+# examples/host: README's host, whole. It exits 0 when every answer is right.
+$(BUILD)/examples/net: $(SRCS) $(HDRS) examples/host/net.c
+	@mkdir -p $(BUILD)/examples
+	$(CC) $(HOST_CFLAGS) -o $@ $(SRCS) examples/host/net.c
+
+examples: $(BUILD)/examples/net
+	$(BUILD)/examples/net
+
+# examples/linux: a module, built by the kernel's own Kbuild, with the
+# kernel's compiler and flags, from a directory of links to its sources and
+# the library's, so that no object lands in the tree. KBUILD_FLAGS goes to
+# Kbuild as it is: LLVM=1 for a kernel clang built.
+KDIR         ?= /lib/modules/$(shell uname -r)/build
+KBUILD_FLAGS ?=
+LINUX_DIR    := $(abspath $(BUILD)/linux)
+
+linux: $(SRCS) $(HDRS) examples/linux/Kbuild examples/linux/net.c $(wildcard examples/linux/include/*.h)
+	@mkdir -p $(LINUX_DIR)/moth
+	ln -sfn $(abspath examples/linux/Kbuild) $(abspath examples/linux/net.c) \
+	    $(abspath examples/linux/include) $(LINUX_DIR)/
+	ln -sf $(abspath $(SRCS)) $(LINUX_DIR)/moth/
+	$(MAKE) -C $(KDIR) M=$(LINUX_DIR) MAKEOVERRIDES= $(KBUILD_FLAGS) \
+	    MOTH=$(abspath .) MOTH_OBJS="$(notdir $(SRCS:.c=.o))" modules
+
+# The files that name their license: every one of C, the build's and CI's.
+SPDX_FILES := Makefile $(wildcard src/*.[ch] include/*.h test/*.[ch] fuzz/*.[ch] fuzz/*.sh \
+                bench/*.c examples/*/*.c examples/*/Kbuild examples/*/include/*.h \
+                platform/windows/*.c platform/windows/*.mk platform/windows/*.ps1 \
+                platform/windows/flags .github/workflows/*.yml)
+
+spdx:
+	@missing=$$(grep -L 'SPDX-License-Identifier: GPL-2.0-only' $(SPDX_FILES)); \
+	if [ -n "$$missing" ]; then echo "spdx: no SPDX-License-Identifier in:"; echo "$$missing"; exit 1; fi
+	@echo "spdx: $(words $(SPDX_FILES)) files name GPL-2.0-only"
+
 include platform/windows/windows.mk
 
 BASE ?= HEAD
@@ -93,4 +132,4 @@ same-code:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test cross fuzz fuzz-lang bench same-code clean
+.PHONY: all test cross fuzz fuzz-lang bench same-code examples linux spdx clean

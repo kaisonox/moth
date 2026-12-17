@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* Instructions written by hand, for the tests. */
 #ifndef MOTH_TEST_ASM_H
 #define MOTH_TEST_ASM_H

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 # Windows, built on Linux: the library by clang-cl with the flags build.ps1
 # builds it with on Windows, archived by llvm-lib and linked by lld-link. No
 # Windows SDK: the library and the DLL need no C runtime.

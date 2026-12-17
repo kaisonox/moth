@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 # The flags every object of the library builds with for Windows, by clang-cl:
 # freestanding, as a driver or an injected DLL builds it, so that the object
 # asks its embedder for memset and memcpy and nothing else. build.ps1 and

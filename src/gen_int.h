@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* What the code generator's files share. gen.h is what the chunk sees of
    it; this is what its files see of one another:
 

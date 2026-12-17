@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* Opcode fields, RFC 9669 §3 to §5. */
 #ifndef MOTH_ISA_H
 #define MOTH_ISA_H
