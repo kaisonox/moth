@@ -195,7 +195,7 @@ static const char gen_walk_list[] = "for x in [";
    their type x's, an s64 when every one is one and else a u64: a constant
    kept for a copy to know, and any other, or every one where the VM repeats
    the walk, stored into the list's array, 8 bytes each. */
-__attribute__((noinline)) static int gen_walk_values(gen_comp *g, gen_code *c, const lang_node *list,
+__attribute__((__noinline__)) static int gen_walk_values(gen_comp *g, gen_code *c, const lang_node *list,
                                                      gen_walk *w, int rolls)
 {
     uint32_t n = (uint32_t)list->ival, size = n * 8u, i;
@@ -251,7 +251,7 @@ __attribute__((noinline)) static int gen_walk_values(gen_comp *g, gen_code *c, c
 /* A walk's range: from 0 to its array's count, its index the loop's name,
    which the VM repeats from 0 and so is never past the count, and the
    element read into x's slot, which every copy shares. */
-__attribute__((noinline)) static int gen_walk_range(gen_comp *g, gen_code *c, const lang_node *n,
+__attribute__((__noinline__)) static int gen_walk_range(gen_comp *g, gen_code *c, const lang_node *n,
                                                     gen_range *rg, int rolls)
 {
     const lang_node *a = n->a;
@@ -393,7 +393,7 @@ static int gen_range_start(gen_comp *g, gen_code *c, const gen_range *rg, int r)
 /* The passes a loop the VM runs makes, into a register it answers, or -1: a
    range's span where an end is a value, kept in a slot `*kslot` too for its
    else, or else its max. The LOOP holds it to the max either way. */
-__attribute__((noinline)) static int gen_rolled_count(gen_comp *g, gen_code *c, const lang_node *n,
+__attribute__((__noinline__)) static int gen_rolled_count(gen_comp *g, gen_code *c, const lang_node *n,
                                                       const gen_range *rg, int *kslot)
 {
     int rc, ra;
@@ -477,7 +477,7 @@ static int gen_loop_open(gen_comp *g, gen_code *c, const lang_node *n)
    which the body takes for its own once it has the name. Falling past the
    NEXT is every pass run: the else, where the bound and not the range ended
    it. */
-__attribute__((noinline)) static int gen_loop_rolled(gen_comp *g, gen_code *c, const lang_node *n,
+__attribute__((__noinline__)) static int gen_loop_rolled(gen_comp *g, gen_code *c, const lang_node *n,
                                                      gen_range *rg)
 {
     gen_local *scope = c->locals;
@@ -652,7 +652,7 @@ static int gen_loop_unrolled(gen_comp *g, gen_code *c, const lang_node *n, gen_r
 /* Whether the VM repeats loop `n`, weighed in the code it compiles in, with
    the names before it in scope: off the compiler's recursive path, so its
    frame holds the weighing's root only while it weighs. */
-__attribute__((noinline)) static int gen_loop_repeats(gen_comp *g, gen_code *c, const lang_node *n)
+__attribute__((__noinline__)) static int gen_loop_repeats(gen_comp *g, gen_code *c, const lang_node *n)
 {
     gen_weigh w;
     uint64_t weight;
@@ -664,7 +664,7 @@ __attribute__((noinline)) static int gen_loop_repeats(gen_comp *g, gen_code *c, 
     return gen_loop_rolls(n, gen_loop_body(n, &w.seen), &weight, &w.seen);
 }
 
-__attribute__((noinline)) int gen_loop(gen_comp *g, gen_code *c, const lang_node *n)
+__attribute__((__noinline__)) int gen_loop(gen_comp *g, gen_code *c, const lang_node *n)
 {
     uint32_t frame = c->frame;
     gen_range rg;

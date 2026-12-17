@@ -79,7 +79,7 @@ static int gen_cap_name(gen_comp *g, gen_code *c, const lang_node *n, const gen_
    where that code knows one, the name of a loop in a copy of it that is
    unrolled; else a value of the literal's block, from the slot it is copied
    to as the literal starts, which gen_cap_entry gives the read. */
-__attribute__((noinline)) static int gen_capture(gen_comp *g, gen_code *c, const lang_node *n,
+__attribute__((__noinline__)) static int gen_capture(gen_comp *g, gen_code *c, const lang_node *n,
                                                  const gen_local *l, gen_val *v)
 {
     gen_capread *rd;
@@ -104,7 +104,7 @@ __attribute__((noinline)) static int gen_capture(gen_comp *g, gen_code *c, const
     return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, GEN_FP, 0, 0));
 }
 
-__attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+__attribute__((__noinline__)) static int gen_name(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 {
     gen_meaning m;
     gen_sym *sym;
@@ -166,7 +166,7 @@ __attribute__((noinline)) static int gen_name(gen_comp *g, gen_code *c, const la
 
 /* Folds two constants the way the instructions would compute them; 1 when
    it did. A divisor of 0 never comes here: gen_arith decides what it does. */
-__attribute__((noinline)) static int gen_fold(const lang_node *n, gen_val *a, const gen_val *b)
+__attribute__((__noinline__)) static int gen_fold(const lang_node *n, gen_val *a, const gen_val *b)
 {
     uint64_t x = (uint64_t)a->k, y = (uint64_t)b->k, r;
     int sg = a->type == MOTH_V_S64;
@@ -262,7 +262,7 @@ int gen_index_check(gen_comp *g, gen_code *c, uint8_t in, uint32_t count, const 
 
 /* Why `n`, a[i], indexes no array of a let: one a literal would capture is
    not one it may. */
-__attribute__((noinline)) static int gen_index_refused(gen_comp *g, gen_code *c, const lang_node *n)
+__attribute__((__noinline__)) static int gen_index_refused(gen_comp *g, gen_code *c, const lang_node *n)
 {
     gen_meaning m;
 
@@ -274,7 +274,7 @@ __attribute__((noinline)) static int gen_index_refused(gen_comp *g, gen_code *c,
 /* Where `a[i]` is: `*reg` a register holding its address, or -1 and `*off`
    an offset off the frame when the index is a constant, read as
    gen_index_check says. */
-__attribute__((noinline)) int gen_index_at(gen_comp *g, gen_code *c, const lang_node *n,
+__attribute__((__noinline__)) int gen_index_at(gen_comp *g, gen_code *c, const lang_node *n,
                                            const gen_local **out, int *reg, int *off)
 {
     const lang_node *an = n->a;
@@ -312,7 +312,7 @@ __attribute__((noinline)) int gen_index_at(gen_comp *g, gen_code *c, const lang_
 
 /* `a[i]`: the element, widened as its width is declared. */
 /* The array of the state `n`, a[i], indexes, when it is one: 0 if not. */
-__attribute__((noinline)) gen_sym *gen_state_array(gen_comp *g, gen_code *c, const lang_node *n)
+__attribute__((__noinline__)) gen_sym *gen_state_array(gen_comp *g, gen_code *c, const lang_node *n)
 {
     gen_meaning m;
 
@@ -348,7 +348,7 @@ int gen_state_addr(gen_comp *g, gen_code *c, const lang_node *n, const gen_sym *
 
 /* `a[i]` of an array of the state: a global's element, or at top level a
    percpu one's, summed over every CPU. */
-__attribute__((noinline)) static int gen_state_read(gen_comp *g, gen_code *c, const lang_node *n,
+__attribute__((__noinline__)) static int gen_state_read(gen_comp *g, gen_code *c, const lang_node *n,
                                                     const gen_sym *sym, gen_val *v)
 {
     gen_val iv;
@@ -378,7 +378,7 @@ __attribute__((noinline)) static int gen_state_read(gen_comp *g, gen_code *c, co
     return 0;
 }
 
-__attribute__((noinline)) static int gen_index(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+__attribute__((__noinline__)) static int gen_index(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 {
     const gen_local *l;
     const gen_sym *sym;
@@ -527,7 +527,7 @@ static const moth_field *gen_ctx_field(gen_comp *g, gen_code *c, const lang_node
 
 /* A field into `dst`, from `base` plus `off`: its width, turned from
    big-endian when it is stored so, and widened as its sign says. */
-__attribute__((noinline)) static int gen_field_load(gen_comp *g, gen_code *c, const moth_field *f,
+__attribute__((__noinline__)) static int gen_field_load(gen_comp *g, gen_code *c, const moth_field *f,
                                                     int dst, int base, int off, gen_val *v)
 {
     int sg;
@@ -547,7 +547,7 @@ __attribute__((noinline)) static int gen_field_load(gen_comp *g, gen_code *c, co
 }
 
 /* `e.field(i)`: a field of the context that takes an index. */
-__attribute__((noinline)) int gen_ctx_index(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+__attribute__((__noinline__)) int gen_ctx_index(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 {
     const lang_node *callee = n->a;
     const moth_field *f;
@@ -714,7 +714,7 @@ static int gen_when_const(gen_comp *g, gen_code *c, const lang_node *n, gen_val 
 /* What a test of a when compares a field with: a constant, or a name the
    literal captured that its block holds, whose place there is *v's k, and
    GEN_AT_TAKE, read by the host as the host function takes the function. */
-__attribute__((noinline)) static int gen_when_k(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+__attribute__((__noinline__)) static int gen_when_k(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 {
     gen_meaning m;
     uint32_t i, b;
@@ -812,7 +812,7 @@ static int gen_when_side(gen_comp *g, gen_code *c, const lang_node *n, gen_wside
 
 /* One test, `n`, into *t: a side that reads a field compared with a constant
    or a captured name, signed as the same comparison in a body is. */
-__attribute__((noinline)) static int gen_when_test(gen_comp *g, gen_code *c, const lang_node *n, moth_test *t)
+__attribute__((__noinline__)) static int gen_when_test(gen_comp *g, gen_code *c, const lang_node *n, moth_test *t)
 {
     static const struct { int op; uint8_t cmp, flip; } ops[] = {
         { T_EQ, MOTH_EQ, MOTH_EQ }, { T_NE, MOTH_NE, MOTH_NE }, { T_LT, MOTH_LT, MOTH_GT },
@@ -917,7 +917,7 @@ static int gen_when_is_string(const lang_node *n)
    mask, or of a narrower field. That the field holds the string is every
    piece holding, one clause each; that it does not, one clause of them all
    turned to !=. */
-__attribute__((noinline)) static gen_cnf *gen_when_string(gen_comp *g, gen_code *c, const lang_node *n,
+__attribute__((__noinline__)) static gen_cnf *gen_when_string(gen_comp *g, gen_code *c, const lang_node *n,
                                                           int neg, moth_test *t, uint32_t *nt)
 {
     static const uint8_t type[] = { 0, MOTH_W_U8, MOTH_W_U16, 0, MOTH_W_U32, 0, 0, 0, MOTH_V_U64 };
@@ -1004,7 +1004,7 @@ static gen_cnf *gen_when_cnf(gen_comp *g, gen_code *c, const lang_node *n, int n
 
 /* `e in [a, b, c]` in a when, as `e == a || e == b || e == c` is: each ==
    one node, made again for each value. */
-__attribute__((noinline)) static gen_cnf *gen_when_in(gen_comp *g, gen_code *c, const lang_node *n, int neg,
+__attribute__((__noinline__)) static gen_cnf *gen_when_in(gen_comp *g, gen_code *c, const lang_node *n, int neg,
                                                       moth_test *t, uint32_t *nt)
 {
     const lang_node *e;
@@ -1119,7 +1119,7 @@ static uint32_t gen_when_pick(const gen_cnf *f, const moth_test *t, moth_test *o
    nesting. The program's first code tests it whole, as an `if` would,
    answering 0 when the context fails it; and the host is given those of its
    clauses that fit, which the context passes whenever it passes `n`. */
-__attribute__((noinline)) int gen_when(gen_comp *g, gen_code *c, const lang_node *n)
+__attribute__((__noinline__)) int gen_when(gen_comp *g, gen_code *c, const lang_node *n)
 {
     gen_label *pass;
     gen_cnf *f;
@@ -1242,7 +1242,7 @@ const gen_local *gen_array_arg(gen_comp *g, gen_code *c, const lang_node *n, con
 /* Jumps to `l` when the bytes `b` match the string as `when` says, `whole`
    or as a prefix: a piece at a time, each loaded, shifted down to its bytes
    and up to the top when they are fewer than the load, and compared. */
-__attribute__((noinline)) static int gen_string_test(gen_comp *g, gen_code *c, const lang_node *at,
+__attribute__((__noinline__)) static int gen_string_test(gen_comp *g, gen_code *c, const lang_node *at,
                                                     const gen_bytes *b, const lang_node *str,
                                                     int whole, int when, gen_label *l)
 {
@@ -1287,7 +1287,7 @@ __attribute__((noinline)) static int gen_string_test(gen_comp *g, gen_code *c, c
 
 /* A comparison as a jump to `l` when it is `when`: a jump of the VM, or none
    or one always where both sides are constants. */
-__attribute__((noinline)) static int gen_compare(gen_comp *g, gen_code *c, const lang_node *n,
+__attribute__((__noinline__)) static int gen_compare(gen_comp *g, gen_code *c, const lang_node *n,
                                                  int when, gen_label *l)
 {
     static const struct { int op; uint8_t u, s, inv; } cmp[] = {
@@ -1383,7 +1383,7 @@ static const char gen_in_name[] = "in [";
    same each time, then each value tested in turn until one is e, each ==
    one node, made again for each value. Where it jumps when none is e, a
    value that is skips the rest, and the last that is not jumps. */
-__attribute__((noinline)) static int gen_in_branch(gen_comp *g, gen_code *c, const lang_node *n, int when,
+__attribute__((__noinline__)) static int gen_in_branch(gen_comp *g, gen_code *c, const lang_node *n, int when,
                                                    gen_label *l)
 {
     gen_local *scope = c->locals, *t;

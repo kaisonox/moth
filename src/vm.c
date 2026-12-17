@@ -4,6 +4,15 @@
 #include "moth_vm.h"
 #include "isa.h"
 
+/* What the table moth_run dispatches through is declared with, after its
+   name: nothing, unless the embedder defines it. A Linux module on x86
+   defines it as __annotate_jump_table, which puts the table where objtool
+   reads it as one, as the kernel's own BPF interpreter does; without it
+   objtool cannot follow moth_run's jumps. */
+#ifndef MOTH_JUMP_TABLE
+#define MOTH_JUMP_TABLE
+#endif
+
 #define VM_S64_MIN  (-0x7fffffffffffffffLL - 1)
 #define VM_S32_MIN  (-0x7fffffff - 1)
 
@@ -94,7 +103,7 @@ int moth_run(moth_exec *x, uint64_t *ret)
     const moth_env *env = p->env;
     const moth_insn *in;
     uint64_t r[11];
-    uint8_t stack[MOTH_STACK] __attribute__((aligned(16)));
+    uint8_t stack[MOTH_STACK] __attribute__((__aligned__(16)));
     /* What a call to the program's own function keeps for the caller, or a
        loop the VM runs counts. A function's loops and calls take entries from
        `lb` up: a loop of level l the entry lb + l - 1, and a call made inside
@@ -269,9 +278,10 @@ int moth_run(moth_exec *x, uint64_t *ret)
     [ISA_STX | ISA_ATOMIC | size] = &&at_##size,                                \
     [ISA_STX | ISA_PROVEN_X | size] = &&pat_##size,
 
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Winitializer-overrides"
-    static const void *const ops[256] = {
+/* -Woverride-init: gcc's name, and clang's for -Winitializer-overrides. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Woverride-init"
+    static const void *const ops[256] MOTH_JUMP_TABLE = {
         [0 ... 255] = &&bad,
         VM_ALU(T_ALU)
         T_ALU(ISA_DIV, 0) T_ALU(ISA_MOD, 0)
@@ -290,7 +300,7 @@ int moth_run(moth_exec *x, uint64_t *ret)
         T_ATOMIC(ISA_W) T_ATOMIC(ISA_DW)
         [ISA_LD_IMM64] = &&imm64,
     };
-#pragma clang diagnostic pop
+#pragma GCC diagnostic pop
 
     DISPATCH();
 

@@ -301,7 +301,7 @@ static int gen_path_eq(const lang_node *n, const char *z, uint32_t zlen)
     return gen_path_eq(n->a, z, seg - 1);
 }
 
-__attribute__((noinline)) const moth_hostfn *gen_hostfn_find(gen_comp *g, const lang_node *callee)
+__attribute__((__noinline__)) const moth_hostfn *gen_hostfn_find(gen_comp *g, const lang_node *callee)
 {
     uint32_t i, len;
 
@@ -552,7 +552,7 @@ static int gen_cap_entry(gen_comp *g, gen_code *c)
 /* A function literal a host function takes: a program of its own, whose
    index the host gets. Its one parameter, if the host gives it a context, is
    r1, kept in r6. */
-__attribute__((noinline)) int gen_compile_fn(gen_comp *g, gen_code *outer, const moth_ctx_type *ctx,
+__attribute__((__noinline__)) int gen_compile_fn(gen_comp *g, gen_code *outer, const moth_ctx_type *ctx,
                                              const lang_node *lit, uint32_t *idx)
 {
     gen_code c;

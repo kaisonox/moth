@@ -31,7 +31,7 @@ static int gen_mentions(const lang_node *n, const lang_node *name)
     }
 }
 
-__attribute__((noinline)) static int gen_store_global(gen_comp *g, gen_code *c, const gen_sym *sym, gen_val *v, const lang_node *at)
+__attribute__((__noinline__)) static int gen_store_global(gen_comp *g, gen_code *c, const gen_sym *sym, gen_val *v, const lang_node *at)
 {
     int r;
 
@@ -73,7 +73,7 @@ static int gen_atomic_code(gen_comp *g, gen_code *c, int op, int vreg, uint8_t *
 }
 
 /* `x op= v` on a name of the state by one atomic, v worked out. */
-__attribute__((noinline)) static int gen_atomic_store(gen_comp *g, gen_code *c, const lang_node *n,
+__attribute__((__noinline__)) static int gen_atomic_store(gen_comp *g, gen_code *c, const lang_node *n,
                                                       const gen_sym *sym, gen_val *v)
 {
     uint8_t aop;
@@ -90,7 +90,7 @@ __attribute__((noinline)) static int gen_atomic_store(gen_comp *g, gen_code *c, 
 
 /* `x += e` on a percpu value: the copy of the run's lane, plainly where the
    lane is the run's alone, else by an atomic. */
-__attribute__((noinline)) static int gen_assign_percpu(gen_comp *g, gen_code *c, const lang_node *n,
+__attribute__((__noinline__)) static int gen_assign_percpu(gen_comp *g, gen_code *c, const lang_node *n,
                                                        const gen_sym *sym)
 {
     int ra, rv;
@@ -133,7 +133,7 @@ __attribute__((noinline)) static int gen_assign_percpu(gen_comp *g, gen_code *c,
    function, as a percpu value does. A global's inside a function is
    written as a global is, by an atomic, or by = where the function does not
    read the array; at top level, plainly. */
-__attribute__((noinline)) static int gen_assign_state(gen_comp *g, gen_code *c, const lang_node *n,
+__attribute__((__noinline__)) static int gen_assign_state(gen_comp *g, gen_code *c, const lang_node *n,
                                                       const gen_sym *sym)
 {
     const lang_node *lv = n->a;
@@ -182,7 +182,7 @@ __attribute__((noinline)) static int gen_assign_state(gen_comp *g, gen_code *c, 
 
 /* `a[i] = e`, and `a[i] += e` and the rest: the element's address is worked
    out once, so what the index does happens once. */
-__attribute__((noinline)) static int gen_assign_index(gen_comp *g, gen_code *c, const lang_node *n)
+__attribute__((__noinline__)) static int gen_assign_index(gen_comp *g, gen_code *c, const lang_node *n)
 {
     const gen_local *l;
     const gen_sym *sym;
@@ -221,7 +221,7 @@ __attribute__((noinline)) static int gen_assign_index(gen_comp *g, gen_code *c, 
 
 /* `g = e` and `g += e` and the rest on a global inside a function the host
    runs: any CPU may run it at once, so only operations that are whole. */
-__attribute__((noinline)) static int gen_assign_atomic(gen_comp *g, gen_code *c, const lang_node *n,
+__attribute__((__noinline__)) static int gen_assign_atomic(gen_comp *g, gen_code *c, const lang_node *n,
                                                        const gen_sym *sym, uint8_t type)
 {
     const lang_node *lv = n->a;
@@ -296,7 +296,7 @@ static int gen_array_rest(gen_comp *g, gen_code *c, const gen_local *l, const in
    every element the list leaves, so the array holds the list and nothing of
    what it held before. Into *type, where that is not 0, an s64 when every
    value is one, else a u64. */
-__attribute__((noinline)) static int gen_array_list(gen_comp *g, gen_code *c, const gen_local *l,
+__attribute__((__noinline__)) static int gen_array_list(gen_comp *g, gen_code *c, const gen_local *l,
                                                     const lang_node *list, uint8_t *type)
 {
     const lang_node *e;
@@ -387,7 +387,7 @@ static int gen_array_fill(gen_comp *g, gen_code *c, const gen_local *l, const la
 
 /* What the name `lv` assigned to is: a let of this code into `*l`, or a name
    of the state into `*sym`, the other 0; anything else is refused. */
-__attribute__((noinline)) static int gen_assign_target(gen_comp *g, gen_code *c, const lang_node *lv,
+__attribute__((__noinline__)) static int gen_assign_target(gen_comp *g, gen_code *c, const lang_node *lv,
                                                        gen_local **l, gen_sym **sym)
 {
     gen_meaning m;
@@ -415,7 +415,7 @@ __attribute__((noinline)) static int gen_assign_target(gen_comp *g, gen_code *c,
     return 0;
 }
 
-__attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const lang_node *n)
+__attribute__((__noinline__)) static int gen_assign(gen_comp *g, gen_code *c, const lang_node *n)
 {
     const lang_node *lv = n->a;
     gen_local *l;
@@ -483,7 +483,7 @@ __attribute__((noinline)) static int gen_assign(gen_comp *g, gen_code *c, const 
 /* A `let` of an array: `let a: w[N]`, zeros, or filled from a string or a
    list; or `let a = [a, b, …]`, of u64 or s64 as its values are, and as
    many as the list has. */
-__attribute__((noinline)) static int gen_let_array(gen_comp *g, gen_code *c, const lang_node *n)
+__attribute__((__noinline__)) static int gen_let_array(gen_comp *g, gen_code *c, const lang_node *n)
 {
     const lang_node *list = n->type == MOTH_V_VOID ? n->a : 0;
     uint32_t count = list != 0 ? (uint32_t)list->ival : (uint32_t)n->ival;
@@ -524,7 +524,7 @@ __attribute__((noinline)) static int gen_let_array(gen_comp *g, gen_code *c, con
     return 0;
 }
 
-__attribute__((noinline)) static int gen_let(gen_comp *g, gen_code *c, const lang_node *n)
+__attribute__((__noinline__)) static int gen_let(gen_comp *g, gen_code *c, const lang_node *n)
 {
     gen_local *l;
     gen_val v;
@@ -628,7 +628,7 @@ static gen_sym *gen_sym_new(gen_comp *g, const lang_node *n, uint8_t kind, uint8
     return sym;
 }
 
-__attribute__((noinline)) static int gen_global_decl(gen_comp *g, gen_code *c, const lang_node *n)
+__attribute__((__noinline__)) static int gen_global_decl(gen_comp *g, gen_code *c, const lang_node *n)
 {
     gen_sym *sym;
     gen_val v;
@@ -663,7 +663,7 @@ __attribute__((noinline)) static int gen_global_decl(gen_comp *g, gen_code *c, c
    from here on may call. One namespace with the state's names, the
    provider's functions and its constants. It is not in the state, so a
    later chunk does not see it. */
-__attribute__((noinline)) static int gen_fn_decl(gen_comp *g, const lang_node *n)
+__attribute__((__noinline__)) static int gen_fn_decl(gen_comp *g, const lang_node *n)
 {
     lang_node as_name;
     const lang_node *p, *q;
@@ -706,7 +706,7 @@ __attribute__((noinline)) static int gen_fn_decl(gen_comp *g, const lang_node *n
     return 0;
 }
 
-__attribute__((noinline)) static int gen_percpu_decl(gen_comp *g, const lang_node *n)
+__attribute__((__noinline__)) static int gen_percpu_decl(gen_comp *g, const lang_node *n)
 {
     gen_sym *sym;
     uint32_t count = n->type == MOTH_P_U8_ARRAY ? (uint32_t)n->ival : 0;

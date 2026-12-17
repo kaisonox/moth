@@ -8,7 +8,7 @@
    it; the frame the call used is given back after. With `to`, the call is
    to one of the chunk's own functions compiled for this program, which
    keeps the same registers a helper does. */
-__attribute__((noinline)) int gen_call_helper(gen_comp *g, gen_code *c, int32_t id, gen_val *args, int nargs,
+__attribute__((__noinline__)) int gen_call_helper(gen_comp *g, gen_code *c, int32_t id, gen_val *args, int nargs,
                                               uint8_t result, gen_val *out, const lang_node *at, gen_ool *to)
 {
     int slot[5], spill[6], spilled = 0, i, r, s = 0, t;
@@ -104,7 +104,7 @@ static const gen_sym *gen_atomic_target(gen_comp *g, gen_code *c, const lang_nod
 }
 
 /* swap(g, v): stores v and answers what g held, in one XCHG. */
-__attribute__((noinline)) static int gen_swap(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+__attribute__((__noinline__)) static int gen_swap(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 {
     const lang_node *callee = n->a;
     const gen_sym *sym;
@@ -130,7 +130,7 @@ __attribute__((noinline)) static int gen_swap(gen_comp *g, gen_code *c, const la
 /* cas(g, old, new): stores new if g holds old, and answers whether it did, in
    one CMPXCHG. The instruction compares against r0 and leaves g's value
    there, so whatever r0 held is kept on the stack meanwhile. */
-__attribute__((noinline)) static int gen_cas(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+__attribute__((__noinline__)) static int gen_cas(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 {
     const lang_node *callee = n->a;
     const gen_sym *sym;
@@ -239,7 +239,7 @@ static int gen_leaves(const lang_node *b)
    address after its parameters, and what it writes there sends the run to
    the `else`. A value there lands in the call's register; a block runs with
    the error as `err`, and leaves. */
-__attribute__((noinline)) static int gen_fallible(gen_comp *g, gen_code *c, const lang_node *n,
+__attribute__((__noinline__)) static int gen_fallible(gen_comp *g, gen_code *c, const lang_node *n,
                                                   const moth_hostfn *fn, gen_val *args, int nargs, gen_val *v)
 {
     const lang_node *alt = n->c;
@@ -418,7 +418,7 @@ static int gen_inline_args(gen_comp *g, gen_code *c, const lang_node *n, const l
    to a label at the end of what is compiled here. The place of the call is
    the place the body is checked against, so one function called at top level
    and inside a host's function is checked once for each. */
-__attribute__((noinline)) static int gen_inline(gen_comp *g, gen_code *c, const lang_node *n,
+__attribute__((__noinline__)) static int gen_inline(gen_comp *g, gen_code *c, const lang_node *n,
                                                 gen_fn *f, gen_val *v)
 {
     const lang_node *lit = f->node;
@@ -550,7 +550,7 @@ static gen_ool *gen_ool_get(gen_comp *g, gen_code *c, gen_fn *f, const lang_node
 
 /* A call to one of the chunk's own functions that is not inlined: its
    arguments in r1 to r5, its answer in r0, as a helper's. */
-__attribute__((noinline)) static int gen_call_own(gen_comp *g, gen_code *c, const lang_node *n,
+__attribute__((__noinline__)) static int gen_call_own(gen_comp *g, gen_code *c, const lang_node *n,
                                                   gen_fn *f, gen_val *v)
 {
     const lang_node *lit = f->node, *p, *arg;
@@ -572,7 +572,7 @@ __attribute__((noinline)) static int gen_call_own(gen_comp *g, gen_code *c, cons
 /* Which of the language's own functions the name is, one of GEN_BUILTIN_*;
    for a conversion, its width into `*bits` and whether it extends the sign
    into `*sg`, where those are not 0. */
-__attribute__((noinline)) int gen_builtin(const char *name, uint32_t len, int *bits, int *sg)
+__attribute__((__noinline__)) int gen_builtin(const char *name, uint32_t len, int *bits, int *sg)
 {
     static const struct { const char *s; uint8_t what, w, sg; } own[] = {
         { "starts", GEN_BUILTIN_STARTS, 0, 0 }, { "swap", GEN_BUILTIN_SWAP, 0, 0 },
@@ -634,7 +634,7 @@ static int gen_conversion(gen_comp *g, gen_code *c, const lang_node *n, int bits
    and 0 for 0 as for 1. A constant folds. Any other is a binary search, the
    value in its register shifted down as the answer grows: 32 bits, then 16,
    8, 4, 2 and 1, twenty instructions, and a register for the answer. */
-__attribute__((noinline)) static int gen_log2(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+__attribute__((__noinline__)) static int gen_log2(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 {
     const lang_node *callee = n->a;
     uint64_t x;
@@ -677,7 +677,7 @@ __attribute__((noinline)) static int gen_log2(gen_comp *g, gen_code *c, const la
 /* The block of what `f`, a literal's code, captured, written into slots of
    `c`, the code that passes it, as the host function is called: into *a its
    address in a register, or 0 when it captured nothing. */
-__attribute__((noinline)) static int gen_cap_block(gen_comp *g, gen_code *c, const gen_code *f,
+__attribute__((__noinline__)) static int gen_cap_block(gen_comp *g, gen_code *c, const gen_code *f,
                                                    const lang_node *at, gen_val *a)
 {
     int base = 0, r, b = 0;

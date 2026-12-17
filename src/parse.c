@@ -83,7 +83,7 @@ static int parse_is_width(const lang_token *t)
 
 /* `w[N]`: N elements of a width, at most 256 bytes of them in a let; in the
    state, of 8 bytes each, a slot, and at most as many as a table holds. */
-__attribute__((noinline)) static int parse_array(lang_parser *ps, const lang_token *name, lang_node *n)
+__attribute__((__noinline__)) static int parse_array(lang_parser *ps, const lang_token *name, lang_node *n)
 {
     static const struct { const char *s; uint8_t elem, sg; } w[] = {
         { "u8", 1, 0 }, { "u16", 2, 0 }, { "u32", 4, 0 }, { "u64", 8, 0 },
@@ -121,7 +121,7 @@ __attribute__((noinline)) static int parse_array(lang_parser *ps, const lang_tok
 }
 
 /* A type; `size` takes an array's N. */
-__attribute__((noinline)) static int parse_type(lang_parser *ps, lang_node *n)
+__attribute__((__noinline__)) static int parse_type(lang_parser *ps, lang_node *n)
 {
     uint8_t *type = &n->type;
     lang_token t = PS_TOK(ps);
@@ -176,7 +176,7 @@ static int parse_prec(lang_tok t)
    is one the chunk calls: its parameters are typed, and so is its result.
    Without, it is a literal, whose types come from the host function it goes
    to. The name, if there is one, is the node's. */
-__attribute__((noinline)) static lang_node *parse_fn(lang_parser *ps, int named)
+__attribute__((__noinline__)) static lang_node *parse_fn(lang_parser *ps, int named)
 {
     lang_pos at = PS_POS(ps);
     lang_node *fn = parse_node(ps, N_FN, at), **tail;
@@ -513,7 +513,7 @@ static lang_node *parse_expr(lang_parser *ps)
 }
 
 /* After `}` of an if, an `else` may sit past a newline. */
-__attribute__((noinline)) static int parse_else_follows(lang_parser *ps, int *ok)
+__attribute__((__noinline__)) static int parse_else_follows(lang_parser *ps, int *ok)
 {
     const char *p = ps->lx.p, *line_start = ps->lx.line_start;
     uint32_t line = ps->lx.line, depth = ps->lx.depth;
@@ -570,7 +570,7 @@ static lang_node *parse_if(lang_parser *ps)
     return ok ? n : 0;
 }
 
-__attribute__((noinline)) static lang_node *parse_decl(lang_parser *ps, lang_kind kind)
+__attribute__((__noinline__)) static lang_node *parse_decl(lang_parser *ps, lang_kind kind)
 {
     lang_pos at = PS_POS(ps);
     lang_node *n = parse_node(ps, kind, at);
@@ -648,7 +648,7 @@ static int parse_loop_tail(lang_parser *ps, lang_node *n)
 
 /* `for NAME in a .. b max N { … } [else { … }]`, or `for NAME in a { … }`,
    a walk over an array, whose count bounds it: no max, and its a->next 0. */
-__attribute__((noinline)) static lang_node *parse_for(lang_parser *ps)
+__attribute__((__noinline__)) static lang_node *parse_for(lang_parser *ps)
 {
     lang_node *n = parse_node(ps, N_FOR, PS_POS(ps));
 
@@ -682,7 +682,7 @@ __attribute__((noinline)) static lang_node *parse_for(lang_parser *ps)
 }
 
 /* `while e max N { … } [else { … }]`. */
-__attribute__((noinline)) static lang_node *parse_while(lang_parser *ps)
+__attribute__((__noinline__)) static lang_node *parse_while(lang_parser *ps)
 {
     lang_node *n = parse_node(ps, N_WHILE, PS_POS(ps));
 
