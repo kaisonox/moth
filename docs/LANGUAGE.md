@@ -57,7 +57,7 @@ global odd = host.later(SIZES, fn(e) { return e.x & 1 == 1 })  // one that answe
 A later chunk in the same space works on what this one left, by name:
 
 ```
-return big                                          // summed over every CPU
+return big                                          // summed over every lane
 ```
 
 ```
@@ -234,8 +234,8 @@ concurrency model.
 |---|---|---|---|---|
 | `let x` | its block: one run's stack | the code it is in | nothing | outlive its block; be written by a function that captured it |
 | `percpu x: u64` | one copy per lane, in the state | a function, by `+=` and `-=` on the copy of the lane it runs on | one atomic on a line no other lane writes; a load and a store in a state whose lanes the host owns | be read in a function; be assigned |
-| `percpu h: u64[N]` | N slots per CPU, one after another | the same, `h[i] += e` | the index's test and what `percpu x` costs | the same; be named but by an element |
-| `percpu m: map[k] u64 max N` | one table per CPU | the same, `m[k] += e` | a lookup and what `percpu x` costs | the same |
+| `percpu h: u64[N]` | N slots per lane, one after another | the same, `h[i] += e` | the index's test and what `percpu x` costs | the same; be named but by an element |
+| `percpu m: map[k] u64 max N` | one table per lane | the same, `m[k] += e` | a lookup and what `percpu x` costs | the same |
 | `global x: u64` | one copy, in the state | top level; a function **only** by `+= -= \|= &= ^=`, `swap`, `cas`, and by `=` where it does not also read `x` | one atomic | read `x` and set it with `=` in one function: refused, with `+=`, `swap` and `cas` as the hint |
 | `global a: u64[N]` | N slots, one after another | each element as a global is: `a[i] += e`, and `a[i] = e` where the function does not read `a` | the index's test and one atomic | be named but by an element; be given to `swap` or `cas` |
 | `global m: map[k] v max N` | one table, in the state | any CPU, the value as a global is | a lookup that may insert | delete in a function |
@@ -294,8 +294,11 @@ adds around it land on either side.
 **A percpu value is a copy per lane, each on a line of its own.** A
 *lane* is an index the host names in `moth_input.lane` as it starts a run, and a
 lane past the copies the host asked for ends the run before its first
-instruction. A percpu add is one atomic, relaxed (`DESIGN.md` §3), an
-element of a percpu array's too, so two runs may hold one lane at once and
+instruction. `percpu` is the kernel's name for such a value, and says what
+it is for, a line each CPU writes alone: moth knows the lane and not the
+CPU, and the host maps one to a CPU or to what stands for one. A percpu
+add is one atomic, relaxed (`DESIGN.md` §3), an element of a percpu
+array's too, so two runs may hold one lane at once and
 no add is lost however the host picks the lane — the CPU, under a hook that
 may nest; `sched_getcpu()` or `GetCurrentProcessorNumberEx()` on a thread
 that may be preempted or moved mid-run; a worker's index; a hash of the
@@ -339,10 +342,10 @@ values only with the same element and N; any other is another type. The
 host reads element `e` of the i-th name with `moth_state_elem`, and
 `moth_state_name` gives N as `count` and element 0 as `value`.
 
-At top level, `x` reads a percpu value summed over every CPU: each copy
+At top level, `x` reads a percpu value summed over every lane: each copy
 read whole, one after another, while functions may still be adding. The sum
 is a moment's, as a host's own read is; it costs a run as many steps as the
-state has CPUs. `return m` answers a percpu table merged. `for k, v in m` walks a table at top
+state has lanes. `return m` answers a percpu table merged. `for k, v in m` walks a table at top
 level, bounded by its `max`.
 
 A key is a tuple of integers, `bool` and `u8[N]` with N ≤ 64, at most 128
@@ -584,7 +587,7 @@ A chunk changes its space by meeting its own names again:
 |---|---|
 | `global x: T`, the same `T` | keeps `x` and its value. A counter survives a rerun |
 | `global x: T = e` | keeps `x`, assigns `e` |
-| `percpu x: T`, the same `T` | keeps `x` and every CPU's copy |
+| `percpu x: T`, the same `T` | keeps `x` and every lane's copy |
 | `fn f` again | replaces `f` for code compiled from then on. A program a host already holds runs what it was compiled with |
 | any name with another type | refused, naming it |
 | `drop x` | removes `x`. A table is freed once the host says no run is inside it |
@@ -598,8 +601,8 @@ names, so nothing in the state moves once a program can reach it:
 |---|---|
 | one state | the host makes it, and compiles every chunk against it. A name in it is visible to every later chunk of its space |
 | globals | one table of 8-byte slots, its size fixed when the state is made |
-| percpu values | one table of 8-byte slots for each CPU, sized the same way |
-| a full table | its slots are each given once, in order; past the last, a slot nothing holds goes to a new name, at 0 on every CPU, and an array of N gets the first N one after another that nothing holds. The chunk that declares one name more than that is refused, naming it: an array is refused where the free slots are enough but not one after another |
+| percpu values | one table of 8-byte slots for each lane, sized the same way |
+| a full table | its slots are each given once, in order; past the last, a slot nothing holds goes to a new name, at 0 on every lane, and an array of N gets the first N one after another that nothing holds. The chunk that declares one name more than that is refused, naming it: an array is refused where the free slots are enough but not one after another |
 | what holds a slot | the name that has it, and each chunk whose programs name it, one each while the chunk lives. A program holds the slot's address, so a name forgotten while a chunk that named it is held keeps its slot for that chunk, which may still write it |
 | a chunk that compiles | its new names enter the state, each with a slot of its own, before its top level runs |
 | a chunk refused | no name of it enters the state, and it takes no slot |
@@ -678,7 +681,7 @@ advance that this table should exist.
 | an array captured, `let b: u8[16] = "…"` read in a literal | a chunk whose callback needs an array of the code around it, such as a name to compare a field with. The block holds eight values, 64 bytes, and the literal copies it onto its stack as it starts, two instructions each 8 bytes; an array would make it up to 256 bytes, and a `when` that compares a field with it would be a test of `MOTH_CAP` for each word the field is loaded in, as `c.comm == "bash"` is a test for each |
 | an array past 256 bytes, built from others, or narrower than `u64` in the state | a chunk that needs it, against the 512-byte stack. Every width is built in a `let`, and `u64` and `s64` in the state, and indexing: a constant index is an offset and costs nothing, while one that is not costs 8 instructions — the test, the fault it jumps over, and working the address out — unless it is the name of a loop the VM repeats from a constant start of 0 or more, every pass's name inside the array, which needs no test — and 256 bytes is half of what one path of a program may hold |
 | whether `x / 0` is worth an instruction on every division | the count of divisions by something not a constant in real chunks |
-| a percpu value read in a function | a use that needs this CPU's partial sum, and not the total |
+| a percpu value read in a function | a use that needs this lane's partial sum, and not the total |
 | a section that changes several globals as one, `atomic { … }` | an invariant over two globals a chunk cannot keep with `cas`. It would be a try-lock, a few instructions long, with no call inside, and a CPU that does not get it counted |
 | a percpu value merged by max or min | a chunk that needs a largest value; a `cas` loop cannot be written without a backward jump |
 | a pair of values read consistent | a percpu record whose writer bumps a sequence count, read again by the host until it holds still |
