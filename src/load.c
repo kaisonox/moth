@@ -750,6 +750,93 @@ static moth_load_err load_frames(moth_insn *code, const uint8_t *wide, load_fn *
     return MOTH_OK;
 }
 
+/* Where control goes, and what each instruction costs, into cost[]: from
+   the end back, so each successor is costed before what reaches it; a
+   function a call enters, too, since it comes after the call. Inside a
+   loop, what an instruction costs is the longest way from it to the end of
+   its loop's pass: to the NEXT, or out of the loop, where what comes after
+   is counted by the loop it lands in, in ex[] by the level of the outermost
+   loop it leaves. cost[0], the program's, is within the env's max_cost. */
+static moth_load_err load_cost(const moth_insn *code, uint32_t n, const uint8_t *wide, const int64_t *taken,
+                               const int32_t *rgn, const load_fn *fn, uint32_t nfn, const moth_env *env,
+                               uint64_t *cost, moth_error *e)
+{
+    uint64_t ex[MOTH_MAX_CALLS + 1];
+    uint32_t pc, fi;
+
+    __builtin_memset(ex, 0, sizeof(ex));
+    fi = nfn - 1;
+    for (pc = n; pc-- > 0;) {
+        const moth_insn *in = &code[pc];
+        uint32_t cls = ISA_CLASS(in->op), op = ISA_CODE(in->op);
+        uint64_t w = 1, best = 0;
+        int jmp = cls == ISA_JMP || cls == ISA_JMP32;
+        int64_t next;
+
+        while (pc < fn[fi].start)
+            fi--;
+        if (wide[pc])
+            continue;
+        if (load_is_call(in))
+            w = load_add(w, cost[in->imm]);
+        else if (jmp && cls == ISA_JMP && op == ISA_CALL)
+            w += env->helpers[in->imm].cost;
+
+        if (load_is_next(in)) {     /* the pass ends here; the LOOP counts what follows */
+            if (pc + 1 >= fn[fi].end)
+                LOAD_FAIL(MOTH_E_END, "control does not run off the end of its function");
+            ex[ISA_SRCREG(in)] = 0;
+            cost[pc] = 1;
+            continue;
+        }
+
+        if (taken[pc] != LOAD_NONE) {
+            int64_t t = taken[pc];
+            if (t <= (int64_t)pc)
+                LOAD_FAIL(MOTH_E_BACKWARD, "a jump goes forward");
+            if (t >= (int64_t)n || wide[t])
+                LOAD_FAIL(MOTH_E_JUMP, "a jump lands on an instruction");
+            if (t >= (int64_t)fn[fi].end)
+                LOAD_FAIL(MOTH_E_JUMP, "a jump stays inside its function");
+            if (!load_within(rgn, pc, (uint32_t)t))
+                LOAD_FAIL(MOTH_E_JUMP, "a jump enters a loop only at its LOOP");
+            if (rgn[t] == rgn[pc] || load_is_loop(in)) {
+                best = cost[t];
+            } else {                /* out of its loop: the end of this pass */
+                uint32_t l = load_level(rgn, (uint32_t)t) + 1;
+
+                if (cost[t] > ex[l])
+                    ex[l] = cost[t];
+            }
+        }
+
+        if (load_is_loop(in)) {     /* imm passes, then the longest way on */
+            uint64_t on = ex[ISA_SRCREG(in)];
+
+            if (best > on)
+                on = best;
+            cost[pc] = load_add(load_add(w, load_mul((uint64_t)in->imm, cost[pc + 1])), on);
+            continue;
+        }
+
+        if (jmp && cls == ISA_JMP && op == ISA_EXIT) {
+            cost[pc] = w;
+            continue;
+        }
+        if (jmp && op == ISA_JA) {
+            cost[pc] = load_add(w, best);
+            continue;
+        }
+        next = (int64_t)pc + (in->op == ISA_LD_IMM64 ? 2 : 1);
+        if (next >= (int64_t)fn[fi].end)
+            LOAD_FAIL(MOTH_E_END, "control does not run off the end of its function");
+        cost[pc] = load_add(w, cost[next] > best ? cost[next] : best);
+    }
+    if (cost[0] > (env->max_cost ? env->max_cost : MOTH_MAX_COST))
+        return load_fail(e, MOTH_E_COST, 0, "a longest run within the env's max_cost");
+    return MOTH_OK;
+}
+
 moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
                         const moth_env *env, const moth_alloc *a, moth_error *e)
 {
@@ -760,11 +847,9 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
     uint8_t *wide = 0, *starts = 0;
     load_fn *fn = 0;
     moth_load_err r = MOTH_OK;
-    uint64_t ex[MOTH_MAX_CALLS + 1];
     uint32_t pc, nfn = 0, fi;
 
     __builtin_memset(p, 0, sizeof(*p));
-    __builtin_memset(ex, 0, sizeof(ex));
     if (env->max_insns > MOTH_INSNS_LIMIT)
         return load_fail(e, MOTH_E_SIZE, 0, "an env allows at most MOTH_INSNS_LIMIT instructions");
     if (n == 0 || n > (env->max_insns ? env->max_insns : MOTH_MAX_INSNS))
@@ -844,96 +929,8 @@ moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
     if ((r = load_loops(code, n, wide, starts, rgn, e)) != MOTH_OK)
         goto out;
 
-    /* Where control goes, from the end back, so each successor is costed
-       before what reaches it; a function a call enters, too, since it comes
-       after the call. Inside a loop, what an instruction costs is the
-       longest way from it to the end of its loop's pass: to the NEXT, or out
-       of the loop, where what comes after is counted by the loop it lands
-       in, in ex[] by the level of the outermost loop it leaves. */
-    fi = nfn - 1;
-    for (pc = n; pc-- > 0;) {
-        const moth_insn *in = &code[pc];
-        uint32_t cls = ISA_CLASS(in->op), op = ISA_CODE(in->op);
-        uint64_t w = 1, best = 0;
-        int jmp = cls == ISA_JMP || cls == ISA_JMP32;
-        int64_t next;
-
-        while (pc < fn[fi].start)
-            fi--;
-        if (wide[pc])
-            continue;
-        if (load_is_call(in))
-            w = load_add(w, cost[in->imm]);
-        else if (jmp && cls == ISA_JMP && op == ISA_CALL)
-            w += env->helpers[in->imm].cost;
-
-        if (load_is_next(in)) {     /* the pass ends here; the LOOP counts what follows */
-            if (pc + 1 >= fn[fi].end) {
-                r = load_fail(e, MOTH_E_END, pc, "control does not run off the end of its function");
-                goto out;
-            }
-            ex[ISA_SRCREG(in)] = 0;
-            cost[pc] = 1;
-            continue;
-        }
-
-        if (taken[pc] != LOAD_NONE) {
-            int64_t t = taken[pc];
-            if (t <= (int64_t)pc) {
-                r = load_fail(e, MOTH_E_BACKWARD, pc, "a jump goes forward");
-                goto out;
-            }
-            if (t >= (int64_t)n || wide[t]) {
-                r = load_fail(e, MOTH_E_JUMP, pc, "a jump lands on an instruction");
-                goto out;
-            }
-            if (t >= (int64_t)fn[fi].end) {
-                r = load_fail(e, MOTH_E_JUMP, pc, "a jump stays inside its function");
-                goto out;
-            }
-            if (!load_within(rgn, pc, (uint32_t)t)) {
-                r = load_fail(e, MOTH_E_JUMP, pc, "a jump enters a loop only at its LOOP");
-                goto out;
-            }
-            if (rgn[t] == rgn[pc] || load_is_loop(in)) {
-                best = cost[t];
-            } else {                /* out of its loop: the end of this pass */
-                uint32_t l = load_level(rgn, (uint32_t)t) + 1;
-
-                if (cost[t] > ex[l])
-                    ex[l] = cost[t];
-            }
-        }
-
-        if (load_is_loop(in)) {     /* imm passes, then the longest way on */
-            uint64_t on = ex[ISA_SRCREG(in)];
-
-            if (best > on)
-                on = best;
-            cost[pc] = load_add(load_add(w, load_mul((uint64_t)in->imm, cost[pc + 1])), on);
-            continue;
-        }
-
-        if (jmp && cls == ISA_JMP && op == ISA_EXIT) {
-            cost[pc] = w;
-            continue;
-        }
-        if (jmp && op == ISA_JA) {
-            cost[pc] = load_add(w, best);
-            continue;
-        }
-        next = (int64_t)pc + (in->op == ISA_LD_IMM64 ? 2 : 1);
-        if (next >= (int64_t)fn[fi].end) {
-            r = load_fail(e, MOTH_E_END, pc, "control does not run off the end of its function");
-            goto out;
-        }
-        cost[pc] = load_add(w, cost[next] > best ? cost[next] : best);
-    }
-
-    if (cost[0] > (env->max_cost ? env->max_cost : MOTH_MAX_COST)) {
-        r = load_fail(e, MOTH_E_COST, 0, "a longest run within the env's max_cost");
+    if ((r = load_cost(code, n, wide, taken, rgn, fn, nfn, env, cost, e)) != MOTH_OK)
         goto out;
-    }
     for (fi = 0; fi < nfn; fi++)
         fn[fi].low = 0;
     if (load_walk(code, n, wide, taken, env, a, fn, nfn, 0, &p->needs_ctx, &p->needs_cap) != MOTH_OK) {
