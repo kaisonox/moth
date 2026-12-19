@@ -3502,6 +3502,104 @@ static void test_lanes(void)
     moth_state_free(plain, &A);
 }
 
+/* A thread adding on one lane, counting the runs it starts and those it ends. */
+typedef struct sum_job {
+    const moth_prog *prog;
+    uint32_t lane, runs, bad;
+    uint64_t *started, *ended;
+} sum_job;
+
+static void *sum_runs(void *arg)
+{
+    sum_job *j = arg;
+    moth_exec x;
+    trec ctx;
+    uint64_t r;
+    uint32_t i;
+
+    memset(&ctx, 0, sizeof(ctx));
+    for (i = 0; i < j->runs; i++) {
+        memset(&x, 0, sizeof(x));
+        x.prog = j->prog;
+        x.ctx = &ctx;
+        x.lane = j->lane;
+        ctx.x = i;
+        __atomic_add_fetch(j->started, 1, __ATOMIC_SEQ_CST);
+        if (moth_run(&x, &r) != 0)
+            j->bad++;
+        __atomic_add_fetch(j->ended, 1, __ATOMIC_SEQ_CST);
+    }
+    return 0;
+}
+
+/* L9: a percpu value summed at top level is the sum of every add made to it.
+   Threads add on every lane at once, two on each where the adds are atomics
+   and one on each where the host owns its lanes, while the top level reads
+   the sum: each read holds at least the adds of every run that had ended
+   before it and at most those of every run that had started by its end, no
+   read is less than the one before, and once the threads stop it is the
+   count the host kept. */
+static void test_lane_sum(void)
+{
+    enum { RUNS = 20000, MAXT = 2 * NCPU };
+    const char *src =
+        "percpu sc: u64\n"
+        "percpu sa: u64[2]\n"
+        "host.later(1, fn(e) { sc += 1; sa[e.x & 1] += 2 })\n";
+    uint32_t owned;
+
+    for (owned = 0; owned < 2; owned++) {
+        uint32_t nthreads = owned ? NCPU : MAXT, i, reads = 0;
+        uint64_t started = 0, ended = 0, last = 0, r;
+        moth_state *s;
+        moth_chunk *c, *rd;
+        tuser u = { 0 };
+        pthread_t th[MAXT];
+        sum_job job[MAXT];
+        moth_result res;
+        int bad = 0;
+
+        CHECK(moth_state_new(&s, &(moth_state_config){ &pv, 4, 4, NCPU, owned ? MOTH_LANES_OWNED : 0 },
+                             &A) == 0);
+        if ((c = compile_in(s, 0, src, __LINE__)) == 0 || (rd = compile_in(s, 0, "return sc", __LINE__)) == 0)
+            return;
+        CHECK_EQ(top_run(c, &u, &r), 0);
+        for (i = 0; i < nthreads; i++) {
+            job[i].prog = moth_chunk_prog(c, 1);
+            job[i].lane = i % NCPU;
+            job[i].runs = RUNS;
+            job[i].bad = 0;
+            job[i].started = &started;
+            job[i].ended = &ended;
+            CHECK(pthread_create(&th[i], 0, sum_runs, &job[i]) == 0);
+        }
+        while (__atomic_load_n(&ended, __ATOMIC_SEQ_CST) < (uint64_t)nthreads * RUNS) {
+            uint64_t low = __atomic_load_n(&ended, __ATOMIC_SEQ_CST), high;
+
+            if (moth_chunk_run(rd, 0, &res) != 0)
+                bad++;
+            high = __atomic_load_n(&started, __ATOMIC_SEQ_CST);
+            if (res.answer < low || res.answer > high || res.answer < last)
+                bad++;
+            last = res.answer;
+            reads++;
+        }
+        for (i = 0; i < nthreads; i++) {
+            CHECK(pthread_join(th[i], 0) == 0);
+            CHECK_EQ(job[i].bad, 0);
+        }
+        CHECK_EQ(bad, 0);
+        CHECK(reads > 0);
+        CHECK_EQ(ended, (uint64_t)nthreads * RUNS);
+        CHECK_EQ(RUN_IN(s, "return sc"), ended);
+        CHECK_EQ(RUN_IN(s, "return sa[0] + sa[1]"), 2 * ended);
+        CHECK_EQ(RUN_IN(s, "return sa[0]"), ended);
+        moth_chunk_free(rd, &A);
+        moth_chunk_free(c, &A);
+        moth_state_free(s, &A);
+    }
+}
+
 /* A function belongs to its chunk: the state holds values, not code. */
 static void test_fn_per_chunk(void)
 {
@@ -4093,6 +4191,7 @@ int main(void)
     test_slot_reuse();
     test_state_arrays();
     test_lanes();
+    test_lane_sum();
     test_refusals();
     test_chain();
     test_limits();
