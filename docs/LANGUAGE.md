@@ -667,7 +667,6 @@ advance that this table should exist.
 | L7 | Every loss has a count | a full table, a fault |
 | L8 | The compiler is bounded in depth and memory, whatever the text | nested input past the limits, refused with the state intact |
 | L9 | A percpu value summed at top level is the sum of every add made to it | many CPUs adding at once under load; the sum against a count the host keeps |
-| L10 | A chunk run twice unchanged changes nothing but what its initializers assign | a chunk run twice: every global and percpu value as it was |
 | L11 | Nothing a `drop` frees is still inside a run | drop under load, many times; the host's fault count stays 0 |
 | L12 | A chunk means the same however its loops compile: unrolled, repeated by the VM, or as the compiler chooses. One way may be refused where another is not only for a limit: instructions, steps, calls, stack, registers, the compile arena, or the functions a chunk holds, one of which each copy of an unrolled loop that holds a literal makes | `make fuzz-lang`, which compiles each chunk all three ways and compares every run's end, the place of its fault, and every name's value |
 | L13 | A name means one thing in one place, however it is used, and a named function reads the same names wherever it is called | `test_names` and `test_named_scope` in `test/lang.c`: a name a `let` hides, read, written and swapped; one function called at top level and inside a host's function |
