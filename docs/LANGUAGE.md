@@ -355,8 +355,8 @@ level, bounded by its `max`.
 A key is a tuple of integers, `bool` and `u8[N]` with N ≤ 64, at most 128
 bytes. A table declared without `max` holds 1024 keys.
 
-**Every loss has a count.** A full table, a fault: each lands in a count the
-host reports, per function or per table.
+A full table turns an insert away and counts it, in a count the host reads
+for each table.
 
 ---
 
@@ -664,10 +664,9 @@ advance that this table should exist.
 | L4 | A fallible call without `else` does not compile | each host function that may fail, called bare |
 | L5 | A call that cannot run where it is written does not compile | a top-level host function inside a function, a field the context does not have |
 | L6 | A capture is the value at the call that took it, and no function writes one | `test_capture` in `test/lang.c`: one literal in a loop of three, unrolled and repeated by the VM, each function reading its own value; a write of a captured name, refused. `make fuzz-lang`, whose host keeps each function it takes with its block and runs it, and compares them across the ways a chunk compiles in the order they were taken, however many programs each way made |
-| L7 | Every loss has a count | a full table, a fault |
 | L8 | The compiler is bounded in depth and memory, whatever the text | nested input past the limits, refused with the state intact |
 | L9 | A percpu value summed at top level is the sum of every add made to it | `test_lane_sum` in `test/lang.c`: threads adding on every lane at once, two on each by atomics and one on each where the host owns its lanes, while the top level reads the sum; each read at least the adds of the runs ended before it and at most those of the runs started by its end, none less than the one before, and the last the count the host kept |
-| L11 | Nothing a `drop` frees is still inside a run | drop under load, many times; the host's fault count stays 0 |
+| L11 | Nothing a `drop` frees is still inside a run | drop under load, many times; the host's fault count stays 0. `drop` is not built, so nothing shows it yet |
 | L12 | A chunk means the same however its loops compile: unrolled, repeated by the VM, or as the compiler chooses. One way may be refused where another is not only for a limit: instructions, steps, calls, stack, registers, the compile arena, or the functions a chunk holds, one of which each copy of an unrolled loop that holds a literal makes | `make fuzz-lang`, which compiles each chunk all three ways and compares every run's end, the place of its fault, and every name's value |
 | L13 | A name means one thing in one place, however it is used, and a named function reads the same names wherever it is called | `test_names` and `test_named_scope` in `test/lang.c`: a name a `let` hides, read, written and swapped; one function called at top level and inside a host's function |
 | L14 | A function means the same whether its host tests its `when` before running it or not: a run the tests would skip answers 0 and changes nothing | `make fuzz-lang`, which runs each function a host keeps on each context both ways, through `moth_when_pass`, its tests bound to its block, and not, and compares its end and every name's value |
