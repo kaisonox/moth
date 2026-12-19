@@ -266,6 +266,58 @@ static void test_maps(void)
     CHECK_EQ(FAULT(x, LDMAP(2, 1, 0), ALU64_K(ISA_ADD, 2, 64), ST(ISA_DW, 2, 0, 1)), -MOTH_FAULT_ADDR);
 }
 
+/* An allocator whose every block starts 16 bytes past a line, as malloc's
+   may: the block it gave is kept 8 bytes before it, so a free of any other
+   address is caught. */
+static int odd_live;
+
+static void *odd_alloc(void *ud, size_t n)
+{
+    uint8_t *raw = malloc(n + 96), *q;
+
+    (void)ud;
+    if (raw == 0)
+        return 0;
+    q = (uint8_t *)(((uintptr_t)raw + 16 + 63) & ~(uintptr_t)63) + 16;
+    memcpy(q - 8, &raw, sizeof(raw));
+    odd_live++;
+    return q;
+}
+
+static void odd_free(void *ud, void *p)
+{
+    uint8_t *raw;
+
+    (void)ud;
+    memcpy(&raw, (uint8_t *)p - 8, sizeof(raw));
+    odd_live--;
+    free(raw);
+}
+
+/* Each lane's copy of a per-CPU array starts on a cache line of its own,
+   however the host's allocator aligns, so two lanes never write one line. */
+static void test_map_lines(void)
+{
+    static const moth_alloc odd = { odd_alloc, odd_free, 0 };
+    static const uint32_t sizes[] = { 8, 56, 64, 72, 200 };
+    moth_map m;
+    uint32_t i, lane;
+
+    for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        CHECK_EQ(moth_map_init(&m, MOTH_MAP_PERCPU_ARRAY, sizes[i], 1, 4, &odd), 0);
+        for (lane = 0; lane < 4; lane++) {
+            uintptr_t first = (uintptr_t)moth_map_value(&m, lane, 0);
+
+            CHECK_EQ(first % 64, 0);
+            if (lane > 0)
+                CHECK(((uintptr_t)moth_map_value(&m, lane - 1, 0) + sizes[i] - 1) / 64 < first / 64);
+            memset((void *)first, 0xff, sizes[i]);      /* every byte its own, under ASan */
+        }
+        moth_map_fini(&m, &odd);
+    }
+    CHECK_EQ(odd_live, 0);
+}
+
 static void test_atomic(void)
 {
     moth_exec x;
@@ -931,6 +983,7 @@ int main(void)
     test_jmp();
     test_mem();
     test_maps();
+    test_map_lines();
     test_atomic();
     test_call();
     test_refusals();

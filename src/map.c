@@ -26,9 +26,12 @@ int moth_map_init(moth_map *m, moth_map_type type, uint32_t value_size,
         return -1;
     total = stride * nlanes;
 
-    m->data = a->alloc(a->ud, (size_t)total);
-    if (m->data == 0)
+    /* a line more than the copies, so they start on one whatever the
+       allocator aligns to, and the last of a lane's lines is its own */
+    m->mem = a->alloc(a->ud, (size_t)(total + MAP_LINE - 1));
+    if (m->mem == 0)
         return -1;
+    m->data = (uint8_t *)(((uintptr_t)m->mem + MAP_LINE - 1) & ~(uintptr_t)(MAP_LINE - 1));
     __builtin_memset(m->data, 0, (size_t)total);
     m->type = type;
     m->value_size = value_size;
@@ -41,8 +44,9 @@ int moth_map_init(moth_map *m, moth_map_type type, uint32_t value_size,
 
 void moth_map_fini(moth_map *m, const moth_alloc *a)
 {
-    if (m->data != 0)
-        a->free(a->ud, m->data);
+    if (m->mem != 0)
+        a->free(a->ud, m->mem);
+    m->mem = 0;
     m->data = 0;
 }
 

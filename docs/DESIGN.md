@@ -92,7 +92,17 @@ but for `r1`, `r2` and `r10`.
 | Type | Copies | A run on `lane` sees |
 |---|---|---|
 | `MOTH_MAP_ARRAY` | one | all of it; every run writes the same bytes |
-| `MOTH_MAP_PERCPU_ARRAY` | one per lane, as a CPU has one, 64-byte aligned apart | its lane's copy only |
+| `MOTH_MAP_PERCPU_ARRAY` | one per lane, as a CPU has one, each on 64-byte lines of its own | its lane's copy only |
+
+`moth_map_init` asks the allocator for a line more than the copies take and
+starts the first on a line inside it, whatever the allocator aligns to, so
+two lanes never write one line. A block 16 bytes past a line, as malloc
+gives, put the last slot of one lane and the first of the next on one line:
+four threads, each adding to `h[0]` and `h[7]` of its own lane, took 68 ns a
+run, and take 40 once each lane has lines of its own, as long as threads
+adding to one slot each take (`make bench`'s `t-percpu` with those adds and
+that allocator, on one Ryzen 5 7535HS). Copies 128 bytes apart, for a
+processor that fetches lines in pairs, took no less there.
 
 A lane's copy is written plainly only if no other run holds the lane while
 this one holds a pointer into it, as a CPU with preemption off. That is the embedder's to guarantee. moth reads `lane`

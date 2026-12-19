@@ -44,8 +44,9 @@ typedef struct moth_map {
     uint32_t max_entries;
     uint32_t nlanes;            /* its copies: 1 for MOTH_MAP_ARRAY */
     uint64_t len;               /* bytes one run can reach */
-    uint64_t stride;            /* bytes between two lanes' copies */
-    uint8_t *data;
+    uint64_t stride;            /* bytes between two lanes' copies, whole lines */
+    uint8_t *data;              /* the first copy, on a line of its own */
+    void *mem;                  /* the block the allocator gave, data inside it */
 } moth_map;
 
 struct moth_exec;
