@@ -420,7 +420,7 @@ static void threads_case(const char *name, const char *what, const char *src, ui
         pthread_barrier_init(&start, 0, (unsigned)n);
         for (i = 0; i < n; i++) {
             jb[i].prog = moth_chunk_prog(c, kept);
-            jb[i].lane = cpus[i];
+            jb[i].cpu = cpus[i];
             jb[i].lane = one_lane ? 0 : (uint32_t)i;
             jb[i].start = &start;
             if (pthread_create(&th[i], 0, t_runs, &jb[i]) != 0)
