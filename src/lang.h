@@ -185,6 +185,22 @@ int moth_chunk_where(const moth_chunk *c, const moth_exec *x, uint32_t *line, ui
 /* The parameters of a host function: those before its first MOTH_V_VOID. */
 uint32_t lang_hostfn_params(const moth_hostfn *f);
 
+/* A field's width in bytes, or 0 for a type no field has; whether it is
+   signed into *sg. The compiler reads a field by it, and moth_when_pass too. */
+static inline uint32_t lang_field_width(uint8_t type, int *sg)
+{
+    uint8_t t = (uint8_t)(type & ~MOTH_BE);
+
+    *sg = t == MOTH_W_S8 || t == MOTH_W_S16 || t == MOTH_W_S32 || t == MOTH_V_S64;
+    if (t == MOTH_W_U8 || t == MOTH_W_S8)
+        return 1;
+    if (t == MOTH_W_U16 || t == MOTH_W_S16)
+        return 2;
+    if (t == MOTH_W_U32 || t == MOTH_W_S32)
+        return 4;
+    return t == MOTH_V_U64 || t == MOTH_V_S64 ? 8 : 0;
+}
+
 /* The helper id of the provider's host function i. */
 #define LANG_HOSTFN_ID(i)   ((int32_t)(i) + 1)
 

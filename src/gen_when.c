@@ -95,7 +95,7 @@ static int gen_when_read(gen_comp *g, gen_code *c, const lang_node *n, gen_wside
         return 0;
     if ((f = gen_ctx_field(g, c, dot)) == 0)
         return -1;
-    wd = gen_field_width(f->type, &fsg);
+    wd = lang_field_width(f->type, &fsg);
     if (n->kind == N_CALL) {
         if (f->count == 0)
             return gen_fail(g, dot, "this field takes no index");

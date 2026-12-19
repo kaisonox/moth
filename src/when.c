@@ -1,13 +1,85 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* A host's index of the functions on one event, by their `when`. The key is
-   one field, read as a test reads it; each entry with a clause of `==` on it
-   is listed under each value of that clause, sorted, so an event reads the
-   key once and finds its entries by a binary search. Every other entry is
-   tested on every event. An entry found is still tested whole: its key's
-   clause said only that it may pass. */
-#include "moth.h"
-#include "gen.h"
+/* A literal's when, as the host tests it: one function's tests, bound to
+   its block and passed or not by a context; and a host's index of the
+   functions on one event, by their `when`. */
+#include "lang.h"
 
+/* ---- one function's tests ------------------------------------------------- */
+
+/* What a test compares: the field as the body loads it, little-endian or
+   big as it is stored, its sign extended; the conversion's low bits, extended
+   as it says; and the mask. */
+static uint64_t when_value(const moth_test *t, const uint8_t *ctx)
+{
+    int sg;
+    uint32_t w = lang_field_width(t->type, &sg), i;
+    uint64_t v = 0;
+
+    for (i = 0; i < w; i++)
+        v |= (uint64_t)ctx[t->off + i] << (8 * ((t->type & MOTH_BE) ? w - 1 - i : i));
+    if (sg && w < 8 && ((v >> (8 * w - 1)) & 1))
+        v |= ~0ULL << (8 * w);
+    if (t->conv != 0 && (w = lang_field_width(t->conv, &sg)) < 8) {
+        v &= (1ULL << (8 * w)) - 1;
+        if (sg && ((v >> (8 * w - 1)) & 1))
+            v |= ~0ULL << (8 * w);
+    }
+    return v & t->mask;
+}
+
+/* A test of MOTH_CAP not bound has no value to compare with: it holds. */
+static int when_holds(const moth_test *t, const uint8_t *ctx)
+{
+    uint64_t v = when_value(t, ctx), k = t->k;
+    int sg = (t->cmp & MOTH_SIGNED) != 0;
+
+    switch (t->cmp & (0x0f | MOTH_CAP)) {
+    case MOTH_EQ: return v == k;
+    case MOTH_NE: return v != k;
+    case MOTH_LT: return sg ? (int64_t)v < (int64_t)k : v < k;
+    case MOTH_LE: return sg ? (int64_t)v <= (int64_t)k : v <= k;
+    case MOTH_GT: return sg ? (int64_t)v > (int64_t)k : v > k;
+    case MOTH_GE: return sg ? (int64_t)v >= (int64_t)k : v >= k;
+    default: return 1;
+    }
+}
+
+void moth_when_bind(const moth_test *t, uint32_t n, const void *cap, moth_test *out)
+{
+    uint32_t i;
+
+    for (i = 0; i < n; i++) {
+        out[i] = t[i];
+        if (cap != 0 && (out[i].cmp & MOTH_CAP)) {
+            __builtin_memcpy(&out[i].k, (const uint8_t *)cap + t[i].k, sizeof(out[i].k));
+            out[i].cmp &= (uint8_t)~MOTH_CAP;
+        }
+    }
+}
+
+int moth_when_pass(const moth_test *t, uint32_t n, const void *ctx)
+{
+    uint32_t i;
+    int clause = 0;
+
+    for (i = 0; i < n; i++) {
+        clause |= when_holds(&t[i], ctx);
+        if (!(t[i].cmp & MOTH_OR)) {
+            if (!clause)
+                return 0;
+            clause = 0;
+        }
+    }
+    return 1;
+}
+
+/* ---- the functions on one event ------------------------------------------ */
+
+/* The key is one field, read as a test reads it; each entry with a clause of
+   `==` on it is listed under each value of that clause, sorted, so an event
+   reads the key once and finds its entries by a binary search. Every other
+   entry is tested on every event. An entry found is still tested whole: its
+   key's clause said only that it may pass. */
 typedef struct hook_key {
     uint64_t k;                 /* a value of the key's clause */
     uint32_t e;                 /* the entry it is a value of */
@@ -184,7 +256,7 @@ uint32_t moth_hook_match(const moth_hook *h, const void *ctx, void **out, uint32
     uint64_t v = 0;
 
     if (h->nkeys != 0) {
-        v = chunk_when_value(&h->key, ctx);
+        v = when_value(&h->key, ctx);
         while (lo < hi) {               /* the first key of value v or above */
             mid = lo + (hi - lo) / 2;
             if (h->keys[mid].k < v)

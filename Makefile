@@ -19,7 +19,7 @@ ifeq ($(origin CC),default)
 CC        := clang
 endif
 BUILD     ?= build
-SRCS      := src/vm.c src/load.c src/map.c src/lex.c src/parse.c src/gen.c src/gen_expr.c src/gen_call.c src/gen_stmt.c src/gen_loop.c src/gen_when.c src/chunk.c src/hook.c
+SRCS      := src/vm.c src/load.c src/map.c src/lex.c src/parse.c src/gen.c src/gen_expr.c src/gen_call.c src/gen_stmt.c src/gen_loop.c src/gen_when.c src/chunk.c src/when.c
 HDRS      := include/moth.h include/moth_vm.h src/isa.h src/lang.h src/gen.h src/gen_int.h
 WARN      := -Wall -Wextra -Werror -Wno-unused-parameter
 FUZZ_SECONDS ?= 60

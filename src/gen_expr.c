@@ -497,20 +497,6 @@ int gen_bool_value(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     return 0;
 }
 
-uint32_t gen_field_width(uint8_t type, int *sg)
-{
-    uint8_t t = (uint8_t)(type & ~MOTH_BE);
-
-    *sg = t == MOTH_W_S8 || t == MOTH_W_S16 || t == MOTH_W_S32 || t == MOTH_V_S64;
-    if (t == MOTH_W_U8 || t == MOTH_W_S8)
-        return 1;
-    if (t == MOTH_W_U16 || t == MOTH_W_S16)
-        return 2;
-    if (t == MOTH_W_U32 || t == MOTH_W_S32)
-        return 4;
-    return t == MOTH_V_U64 || t == MOTH_V_S64 ? 8 : 0;
-}
-
 /* The field of the context `n`, a dot, names; or 0, refused. A field is
    read only where it lies inside its record, every element of it, and
    where a load's offset reaches its last element. */
@@ -527,7 +513,7 @@ const moth_field *gen_ctx_field(gen_comp *g, gen_code *c, const lang_node *n)
         gen_fail(g, n, "the context has no such field");
         return 0;
     }
-    if ((w = gen_field_width(f->type, &sg)) == 0) {
+    if ((w = lang_field_width(f->type, &sg)) == 0) {
         gen_fail(g, n, "the host declared this field with a type no field has");
         return 0;
     }
@@ -549,7 +535,7 @@ __attribute__((__noinline__)) static int gen_field_load(gen_comp *g, gen_code *c
                                                     int dst, int base, int off, gen_val *v)
 {
     int sg;
-    uint32_t w = gen_field_width(f->type, &sg);
+    uint32_t w = lang_field_width(f->type, &sg);
     int swap = (f->type & MOTH_BE) && w > 1, sx = sg && w < 8;
 
     v->type = sg ? MOTH_V_S64 : MOTH_V_U64;
@@ -582,7 +568,7 @@ __attribute__((__noinline__)) int gen_ctx_index(gen_comp *g, gen_code *c, const 
     if (gen_expr(g, c, n->b, &iv) != 0 ||
         gen_index_check(g, c, GEN_IN_CTX, f->count, callee, n->b, &iv) != 0)
         return -1;
-    w = gen_field_width(f->type, &sg);
+    w = lang_field_width(f->type, &sg);
     v->known = GEN_AT_RUN;
     /* a constant one is an offset, and the load proves the read */
     if (gen_konst(&iv)) {
