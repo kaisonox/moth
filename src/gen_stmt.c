@@ -6,7 +6,7 @@
 /* Whether an expression reads `name`. */
 static int gen_mentions(const lang_node *n, const lang_node *name)
 {
-    const lang_node *arg;
+    const lang_node *arg, *d;
 
     switch (n->kind) {
     case N_NAME:
@@ -21,6 +21,9 @@ static int gen_mentions(const lang_node *n, const lang_node *name)
         return gen_mentions(n->a, name);
     case N_BINARY:
     case N_INDEX:
+        for (; (d = lang_link(n)) != 0; n = d)      /* a chain, from its last operator */
+            if (gen_mentions(n->b, name))
+                return 1;
         return gen_mentions(n->a, name) || gen_mentions(n->b, name);
     case N_LIST:
         for (arg = n->a; arg != 0; arg = arg->next)
@@ -337,6 +340,19 @@ __attribute__((__noinline__)) static int gen_array_list(gen_comp *g, gen_code *c
    call's else and its block included, where gen_mentions looks only at the
    values that make it: not inside a function literal, which reads no array
    of the code around it. */
+static int gen_names(const lang_node *n, const char *name, uint32_t nlen);
+
+/* gen_names of a chain that ends at `n`, from its last operator. */
+__attribute__((__noinline__)) static int gen_names_chain(const lang_node *n, const char *name, uint32_t nlen)
+{
+    const lang_node *d;
+
+    for (; (d = lang_link(n)) != 0; n = d)
+        if (gen_names(n->b, name, nlen))
+            return 1;
+    return gen_names(n->a, name, nlen) || gen_names(n->b, name, nlen);
+}
+
 static int gen_names(const lang_node *n, const char *name, uint32_t nlen)
 {
     for (; n != 0; n = n->next) {
@@ -344,8 +360,12 @@ static int gen_names(const lang_node *n, const char *name, uint32_t nlen)
             continue;
         if (n->kind == N_NAME && n->nlen == nlen && lang_same(n->name, name, nlen))
             return 1;
-        if (gen_names(n->a, name, nlen) || gen_names(n->b, name, nlen) || gen_names(n->c, name, nlen))
+        if (lang_link(n) != 0) {
+            if (gen_names_chain(n, name, nlen))
+                return 1;
+        } else if (gen_names(n->a, name, nlen) || gen_names(n->b, name, nlen) || gen_names(n->c, name, nlen)) {
             return 1;
+        }
     }
     return 0;
 }

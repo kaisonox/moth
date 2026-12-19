@@ -137,6 +137,17 @@ static int gen_loop_rolls(const lang_node *n, uint64_t per, uint64_t *weight, co
     return rolls;
 }
 
+/* The nodes of a chain that ends at `n`, an operator and its operands. */
+__attribute__((__noinline__)) static uint64_t gen_count_chain(const lang_node *n, const gen_seen *up)
+{
+    const lang_node *d;
+    uint64_t k = 0;
+
+    for (; (d = lang_link(n)) != 0; n = d)
+        k += 1 + gen_count(n->b, up);
+    return k + 1 + gen_count(n->a, up) + gen_count(n->b, up);
+}
+
 /* The nodes of `n` and what follows it, to a cap, each as it compiles: a
    loop as gen_loop_rolls weighs it, so the loops around it weigh it as they
    will hold it. */
@@ -152,6 +163,8 @@ static uint64_t gen_count(const lang_node *n, const gen_seen *up)
         if (n->kind == N_FOR || n->kind == N_WHILE) {
             gen_loop_rolls(n, gen_loop_body(n, &here), &body, &here);
             k += 1 + gen_count(n->a, &here) + body + gen_count(n->c, &here);
+        } else if (lang_link(n) != 0) {
+            k += gen_count_chain(n, &here);
         } else {
             k += 1 + gen_count(n->a, &here) + gen_count(n->b, &here) + gen_count(n->c, &here);
         }

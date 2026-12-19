@@ -173,6 +173,14 @@ static int parse_prec(lang_tok t)
     }
 }
 
+/* Whether an operator of `prec` after `lhs` makes a chain of the two
+   (lang_link): `lhs` is an operator of the same precedence, not a comparison. */
+static int parse_chains(const lang_node *lhs, int prec)
+{
+    return lhs->kind == N_BINARY && parse_prec((lang_tok)lhs->op) == prec &&
+           prec != parse_prec(T_EQ) && prec != parse_prec(T_LT);
+}
+
 /* `fn` already read. With `named`, a name may follow, and then the function
    is one the chunk calls: its parameters are typed, and so is its result.
    Without, it is a literal, whose types come from the host function it goes
@@ -497,8 +505,19 @@ static lang_node *parse_binary(lang_parser *ps, int minprec)
         n->a = lhs;
         n->b = parse_binary(ps, prec + 1);
         ps->expr_depth--;
-        if (n->b == 0 || parse_over(ps, n, n->a, n->b) == 0)
+        if (n->b == 0)
             return 0;
+        /* a chain, which the compiler walks in a loop: no deeper than the
+           operator before, or than this one's second operand */
+        if (parse_chains(lhs, prec)) {
+            lhs->up = n;
+            if (parse_over(ps, n, n->b, 0) == 0)
+                return 0;
+            if (lhs->depth > n->depth)
+                n->depth = lhs->depth;
+        } else if (parse_over(ps, n, n->a, n->b) == 0) {
+            return 0;
+        }
         if (t == T_IN && n->b->kind != N_LIST) {
             lang_fail(ps->e, n->b->line, n->b->col, "in takes a list: x in [a, b]", 0, 0);
             return 0;

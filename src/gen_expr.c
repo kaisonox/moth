@@ -410,33 +410,31 @@ static int gen_div_check(gen_comp *g, gen_code *c, int reg, const lang_node *at)
     return gen_fault_now(g, c, MOTH_LANG_DIV0, at);
 }
 
-static int gen_arith(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+/* `*v`, the value of `n`'s first operand, made `n`'s with `b`, its second's.
+   It recurses into nothing, so the frame of a chain's walk stays small. */
+__attribute__((__noinline__)) static int gen_arith_op(gen_comp *g, gen_code *c, const lang_node *n,
+                                                  gen_val *v, gen_val *b)
 {
-    gen_val b;
     uint8_t code;
     int sg;
 
-    if (gen_expr(g, c, n->a, v) != 0)
-        return -1;
-    if (gen_expr(g, c, n->b, &b) != 0)
-        return -1;
-    if (!gen_is_int(v->type) || !gen_is_int(b.type))
+    if (!gen_is_int(v->type) || !gen_is_int(b->type))
         return gen_fail_plain(g, n, "arithmetic on something not an integer");
-    v->type = (n->op == T_SHL || n->op == T_SHR) ? v->type : gen_arith_type(v->type, b.type);
+    v->type = (n->op == T_SHL || n->op == T_SHR) ? v->type : gen_arith_type(v->type, b->type);
     sg = v->type == MOTH_V_S64;
     /* a divisor of 0 that only this copy of an unrolled loop knows ends the
        run where it runs, as the loop the VM repeats would; any other is refused */
-    if ((n->op == T_SLASH || n->op == T_PERCENT) && gen_konst(&b) && b.k == 0) {
-        if (b.known == GEN_AT_COMPILE)
+    if ((n->op == T_SLASH || n->op == T_PERCENT) && gen_konst(b) && b->k == 0) {
+        if (b->known == GEN_AT_COMPILE)
             return gen_fail_plain(g, n, "a division by a constant 0");
         gen_free(c, v);
         v->known = GEN_AT_COPY;
         v->k = 0;                       /* what no run reaches */
         return gen_fault_now(g, c, MOTH_LANG_DIV0, n);
     }
-    if (gen_konst(v) && gen_konst(&b) && gen_fold(n, v, &b)) {
-        if (b.known > v->known)
-            v->known = b.known;
+    if (gen_konst(v) && gen_konst(b) && gen_fold(n, v, b)) {
+        if (b->known > v->known)
+            v->known = b->known;
         return 0;
     }
     code = gen_alu_code(n->op);
@@ -445,20 +443,39 @@ static int gen_arith(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
     if (gen_inreg(g, c, v, n) != 0)
         return -1;
     v->known = GEN_AT_RUN;
-    if (gen_konst(&b) && gen_fits32(b.k) &&
-        !((n->op == T_SHL || n->op == T_SHR) && (b.k < 0 || b.k > 63))) {
+    if (gen_konst(b) && gen_fits32(b->k) &&
+        !((n->op == T_SHL || n->op == T_SHR) && (b->k < 0 || b->k > 63))) {
         return gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | code, v->reg, 0,
-                                       (sg && (n->op == T_SLASH || n->op == T_PERCENT)) ? 1 : 0, b.k));
+                                       (sg && (n->op == T_SLASH || n->op == T_PERCENT)) ? 1 : 0, b->k));
     }
-    if (gen_inreg(g, c, &b, n) != 0)
+    if (gen_inreg(g, c, b, n) != 0)
         return -1;
-    if ((n->op == T_SLASH || n->op == T_PERCENT) && gen_div_check(g, c, b.reg, n) != 0)
+    if ((n->op == T_SLASH || n->op == T_PERCENT) && gen_div_check(g, c, b->reg, n) != 0)
         return -1;
-    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | code, v->reg, b.reg,
+    if (gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | code, v->reg, b->reg,
                                 (sg && (n->op == T_SLASH || n->op == T_PERCENT)) ? 1 : 0, 0)) != 0)
         return -1;
-    gen_free(c, &b);
+    gen_free(c, b);
     return 0;
+}
+
+/* An operator, the last of its chain: the chain's first operand, then each
+   operator in turn, from the first to `n`. */
+static int gen_arith(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+{
+    const lang_node *m = n, *d;
+    gen_val b;
+
+    while ((d = lang_link(m)) != 0)
+        m = d;
+    if (gen_expr(g, c, m->a, v) != 0)
+        return -1;
+    for (;; m = m->up) {
+        if (gen_expr(g, c, m->b, &b) != 0 || gen_arith_op(g, c, m, v, &b) != 0)
+            return -1;
+        if (m == n)
+            return 0;
+    }
 }
 
 /* A condition's value as 0 or 1. */
@@ -1032,6 +1049,27 @@ __attribute__((__noinline__)) static gen_cnf *gen_when_in(gen_comp *g, gen_code 
    opposite: a test is made the next of t[], from *nt. && of two is the
    clauses of both; || is each clause of one or'd with each of the other's,
    which holds when either does. 0 with e set if refused. */
+/* A chain of && or || that ends at `n`: each test from the first, joined to
+   those before it. */
+__attribute__((__noinline__)) static gen_cnf *gen_when_chain(gen_comp *g, gen_code *c, const lang_node *n,
+                                                         int neg, moth_test *t, uint32_t *nt)
+{
+    int both = (n->op == T_ANDAND) != neg;      /* not (a || b) is not a and not b */
+    const lang_node *m = n, *d;
+    gen_cnf *a, *b;
+
+    while ((d = lang_link(m)) != 0)
+        m = d;
+    if ((a = gen_when_cnf(g, c, m->a, neg, t, nt)) == 0)
+        return 0;
+    for (;; m = m->up) {
+        if ((b = gen_when_cnf(g, c, m->b, neg, t, nt)) == 0 || (a = gen_cnf_join(g, m, a, b, both)) == 0)
+            return 0;
+        if (m == n)
+            return a;
+    }
+}
+
 static gen_cnf *gen_when_cnf(gen_comp *g, gen_code *c, const lang_node *n, int neg,
                              moth_test *t, uint32_t *nt)
 {
@@ -1047,6 +1085,8 @@ static gen_cnf *gen_when_cnf(gen_comp *g, gen_code *c, const lang_node *n, int n
     if (n->kind == N_BINARY && n->op == T_IN)
         return gen_when_in(g, c, n, neg, t, nt);
     if (n->kind == N_BINARY && (n->op == T_ANDAND || n->op == T_OROR)) {
+        if (lang_link(n) != 0)
+            return gen_when_chain(g, c, n, neg, t, nt);
         if ((a = gen_when_cnf(g, c, n->a, neg, t, nt)) == 0 ||
             (b = gen_when_cnf(g, c, n->b, neg, t, nt)) == 0)
             return 0;
@@ -1436,6 +1476,23 @@ __attribute__((__noinline__)) static int gen_in_branch(gen_comp *g, gen_code *c,
 }
 
 /* Jumps to `l` when the condition is `when`, and falls through otherwise. */
+/* Every test of the chain of && or || that ends at `n` but its last, `n`'s
+   second operand, from the first: each to `l` when it is `when`. */
+__attribute__((__noinline__)) static int gen_branch_chain(gen_comp *g, gen_code *c, const lang_node *n,
+                                                      int when, gen_label *l)
+{
+    const lang_node *m = n, *d;
+
+    while ((d = lang_link(m)) != 0)
+        m = d;
+    if (gen_branch(g, c, m->a, when, l) != 0)
+        return -1;
+    for (; m != n; m = m->up)
+        if (gen_branch(g, c, m->b, when, l) != 0)
+            return -1;
+    return 0;
+}
+
 int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label *l)
 {
     gen_val a;
@@ -1448,22 +1505,20 @@ int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label
     if (n->kind == N_BINARY && n->op == T_IN)
         return gen_in_branch(g, c, n, when, l);
     if (n->kind == N_BINARY && (n->op == T_ANDAND || n->op == T_OROR)) {
-        int both = n->op == T_ANDAND;   /* && falls through only when both hold */
+        gen_label *skip = 0;
 
-        if (when != both) {
-            /* && jumping on false, || jumping on true: either side decides */
-            if (gen_branch(g, c, n->a, when, l) != 0)
-                return -1;
-            return gen_branch(g, c, n->b, when, l);
-        } else {
-            gen_label *skip = gen_label_new(g);
-
-            if (skip == 0 || gen_branch(g, c, n->a, !when, skip) != 0 ||
-                gen_branch(g, c, n->b, when, l) != 0)
-                return -1;
+        /* && jumping on false, || jumping on true: each test of the chain
+           decides. Else every test but the last decides only the other way,
+           and skips the rest */
+        if (when == (n->op == T_ANDAND) && (skip = gen_label_new(g)) == 0)
+            return -1;
+        if ((lang_link(n) != 0 ? gen_branch_chain(g, c, n, skip != 0 ? !when : when, skip != 0 ? skip : l)
+                               : gen_branch(g, c, n->a, skip != 0 ? !when : when, skip != 0 ? skip : l)) != 0 ||
+            gen_branch(g, c, n->b, when, l) != 0)
+            return -1;
+        if (skip != 0)
             gen_place(c, skip);
-            return 0;
-        }
+        return 0;
     }
     if (n->kind == N_BINARY && (n->op == T_EQ || n->op == T_NE) &&
         (n->a->kind == N_STRING || n->b->kind == N_STRING)) {

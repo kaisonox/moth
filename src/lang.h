@@ -89,11 +89,15 @@ typedef struct lang_node {
     uint8_t kind;
     uint8_t op;                 /* the token, for an operator or an assignment */
     uint8_t type;               /* a declared type, moth_type */
-    uint8_t depth;              /* of an expression's tree, which code generation recurses */
+    uint8_t depth;              /* how deep code generation recurses into it: an operator one
+                                   more than its operands, or than its second in a chain */
     uint8_t elem;               /* an array's element, in bytes */
     uint8_t esign;              /* and whether a load of one extends its sign */
     uint32_t line, col;
-    uint64_t ival;
+    union {
+        uint64_t ival;
+        const struct lang_node *up;     /* an operator's: the one it is the first operand of, in a chain */
+    };
     const char *name;
     uint32_t nlen;
     struct lang_node *a, *b, *c;
@@ -107,6 +111,18 @@ typedef struct lang_parser {
     uint32_t expr_depth, block_depth;
     uintptr_t floor;
 } lang_parser;
+
+/* The operator before `n` in its chain: `n`'s first operand, when that is an
+   operator of the same precedence the parser linked to `n`, or 0. A chain is
+   operators of one precedence, `a + b - c`, or of one of && and ||, but not
+   comparisons: the compiler walks it by this, in a loop, and recurses only
+   into each operator's second operand and the chain's first, so its length
+   is not a nesting. From the last operator, a chain is walked down by
+   lang_link and back up by `up`. */
+static inline const lang_node *lang_link(const lang_node *n)
+{
+    return n->kind == N_BINARY && n->a->kind == N_BINARY && n->a->up == n ? n->a : 0;
+}
 
 /* The chunk as a block; 0 with e set. */
 lang_node *parse_chunk(lang_parser *ps);

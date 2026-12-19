@@ -178,7 +178,11 @@ the host's, and the function means the same either way (L14).
 ## 6. Grammar
 
 Recursive descent, with its depth counted: past 16 nested blocks or 32
-nested expressions the chunk is refused.
+nested expressions the chunk is refused. A chain of operators of one
+precedence, `a + b - c …` or `a * b / c …`, or of `&&` or of `||`, is not a
+nesting: the compiler walks it in a loop, so it may be as long as the compile
+arena holds, and each operand nests on its own. Comparisons do not chain:
+`a == b == c` is two levels.
 
 ```
 chunk     = expr | { stmt }

@@ -2882,6 +2882,96 @@ static void test_refusals(void)
     REFUSE("if 1 > 0 { let y = 1 } else let", 1, 29, "{ or if");
 }
 
+/* Writes `head`, then `op` `term` `count` times, then `tail`, into buf. */
+static const char *chain_of(char *buf, const char *head, const char *op, const char *term, int count,
+                            const char *tail)
+{
+    int i, n = sprintf(buf, "%s", head);
+
+    for (i = 0; i < count; i++)
+        n += sprintf(buf + n, " %s %s", op, term);
+    sprintf(buf + n, "%s", tail);
+    return buf;
+}
+
+/* A chain of operators of one precedence, a + b - c …, or of one of && and
+   ||, as long as the chunk holds: the compiler walks it in a loop, where
+   parentheses and calls nest, each a level of LANG_MAX_EXPR. */
+static void test_chain(void)
+{
+    char buf[8192];
+    const char *p;
+    uint32_t col;
+    int n;
+
+    /* constants fold, one operator after another */
+    EVAL(chain_of(buf, "return 1", "+", "1", 199, ""), 200);
+    /* a value of the run */
+    EVAL(chain_of(buf, "let a = 3\nreturn a", "+", "a - 1", 60, ""), 123);
+    EVAL(chain_of(buf, "let a = 3\nreturn a", "*", "a / a", 40, ""), 3);
+    EVAL(chain_of(buf, "let a = 3\nreturn a * 2", "+", "a * 2 - a", 40, ""), 126);
+    EVAL(chain_of(buf, "let a = 1\nreturn a", "|", "a << 40", 40, ""), (1ull << 40) | 1);
+    n = sprintf(buf, "let a = 1\nreturn a");
+    for (int i = 1; i <= 40; i++)
+        n += sprintf(buf + n, " | a << %d", i);
+    EVAL(buf, (1ull << 41) - 1);
+
+    /* && and ||, from the first test to the last, each where it decides */
+    EVAL(chain_of(buf, "let a = 1\nif a == 1", "&&", "a == 1", 60, " { return 7 }\nreturn 8"), 7);
+    EVAL(chain_of(buf, "let a = 1\nif a == 2", "&&", "a == 1", 60, " { return 7 }\nreturn 8"), 8);
+    EVAL(chain_of(buf, "let a = 1\nif a == 1", "&&", "a == 1", 60, " && a == 2 { return 7 }\nreturn 8"), 8);
+    EVAL(chain_of(buf, "let a = 1\nif a == 2", "||", "a == 2", 60, " || a == 1 { return 7 }\nreturn 8"), 7);
+    EVAL(chain_of(buf, "let a = 1\nif a == 1", "||", "a == 2", 60, " { return 7 }\nreturn 8"), 7);
+    EVAL(chain_of(buf, "let a = 1\nif a == 2", "||", "a == 2", 60, " { return 7 }\nreturn 8"), 8);
+    EVAL(chain_of(buf, "let a = 1\nif !(a == 2", "||", "a == 2", 60, ") { return 7 }\nreturn 8"), 7);
+    EVAL(chain_of(buf, "let a = 1\nlet b = a == 1", "&&", "a == 1", 60, "\nif b { return 7 }\nreturn 8"), 7);
+    EVAL(chain_of(buf, "let a = 1\nlet n = 0\nwhile n < 5", "&&", "a == 1", 60, " max 9 { n += 1 }\nreturn n"), 5);
+    /* past the one that decides, nothing is worked out: 1 / z would end the run */
+    EVAL(chain_of(buf, "let a = 1\nlet z = 0\nif a == 2", "||", "a == 1", 60,
+                  " || 1 / z == 0 { return 7 }\nreturn 8"), 7);
+    EVAL(chain_of(buf, "let a = 1\nlet z = 0\nif a == 1", "&&", "a == 2", 60,
+                  " && 1 / z == 0 { return 7 }\nreturn 8"), 8);
+
+    /* the operands run first to last: the first division by 0 ends it */
+    chain_of(buf, "let z = 0\nreturn 1", "+", "1", 50, " + 1 / z + 2 / z");
+    p = strchr(buf, '/');
+    col = (uint32_t)(p - strchr(buf, '\n'));
+    FAULTS_AT(buf, MOTH_LANG_DIV0, 2, col);
+
+    /* in a function compiled once and called, and in a loop */
+    EVAL(chain_of(buf, "fn ch1(a: u64) -> u64 { return a", "+", "a", 39, " }\nreturn ch1(2)"), 80);
+    EVAL(chain_of(buf, "let s = 0\nfor i in 0..50 max 50 { s += i", "+", "i", 39, " }\nreturn s"), 49000);
+
+    /* what looks into a chain sees its first operand */
+    chain_of(buf, "global ch2: u64\nhost.later(1, fn(e) { ch2 = ch2", "+", "1", 40, " })");
+    p = strstr(buf, "ch2 =");
+    REFUSE(buf, 2, (uint32_t)(p - strchr(buf, '\n')), "another CPU can write it");
+    REFUSE(chain_of(buf, "let ch3: u64[2] = [1, 2]\nch3 = [ch3[0]", "+", "1", 40, ", 0]"), 0, 0, "reads it");
+    n = sprintf(buf, "host.later(1, fn(e) when e.x == 0");
+    for (int i = 1; i <= 40; i++)
+        n += sprintf(buf + n, " || e.x == %d", i);
+    sprintf(buf + n, " { return 1 })");
+    REFUSE(buf, 0, 0, "at most 16 tests");
+    /* a when of a chain, each test where it is in it */
+    n = sprintf(buf, "host.later(1, fn(e) when e.x == 0");
+    for (int i = 1; i <= 15; i++)
+        n += sprintf(buf + n, " || e.x == %d", i == 9 ? 99 : i);
+    sprintf(buf + n, " { return 1 })");
+    {
+        trec t = { 0 };
+
+        WHEN(buf, &t, 1);
+        t.x = 9;
+        WHEN(buf, &t, 0);
+        t.x = 99;
+        WHEN(buf, &t, 1);
+        t.x = 15;
+        WHEN(buf, &t, 1);
+        t.x = 16;
+        WHEN(buf, &t, 0);
+    }
+}
+
 static void test_limits(void)
 {
     char buf[4096];
@@ -2896,25 +2986,21 @@ static void test_limits(void)
     buf[n] = 0;
     REFUSE(buf, 0, 0, "too deep");
 
-    /* a left-leaning chain past the limit */
+    /* a right-leaning chain, each operand in parentheses, past the limit */
     n = 0;
+    for (i = 0; i < 40; i++)
+        n += sprintf(buf + n, "1 + (");
     buf[n++] = '1';
-    for (i = 0; i < 40; i++) {
-        buf[n++] = '+';
-        buf[n++] = '1';
-    }
+    for (i = 0; i < 40; i++)
+        buf[n++] = ')';
     buf[n] = 0;
     REFUSE(buf, 0, 0, "too deep");
 
-    /* within it */
-    n = 0;
-    buf[n++] = '1';
-    for (i = 0; i < 20; i++) {
-        buf[n++] = '+';
-        buf[n++] = '1';
-    }
-    buf[n] = 0;
-    EVAL(buf, 21);
+    /* comparisons do not chain: each is a level */
+    n = sprintf(buf, "return true");
+    for (i = 0; i < 40; i++)
+        n += sprintf(buf + n, " == true");
+    REFUSE(buf, 0, 0, "too deep");
 
     /* calls inside calls: each one level */
     n = 0;
@@ -4008,6 +4094,7 @@ int main(void)
     test_state_arrays();
     test_lanes();
     test_refusals();
+    test_chain();
     test_limits();
     printf("lang: %d checks, %d failed\n", checks, fails);
     return fails != 0;

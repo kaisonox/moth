@@ -481,11 +481,16 @@ __attribute__((__noinline__)) static int gen_inline(gen_comp *g, gen_code *c, co
    for each program that calls it, and called. */
 int gen_small(const lang_node *n, int budget)
 {
+    const lang_node *e, *d;
+
     for (; n != 0; n = n->next) {
         if (n->kind == N_FOR || n->kind == N_WHILE || --budget < 0)
             return -1;
-        if ((budget = gen_small(n->a, budget)) < 0 || (budget = gen_small(n->b, budget)) < 0 ||
-            (budget = gen_small(n->c, budget)) < 0)
+        for (e = n; (d = lang_link(e)) != 0; e = d)     /* a chain, from its last operator */
+            if ((budget = gen_small(e->b, budget)) < 0 || --budget < 0)
+                return -1;
+        if ((budget = gen_small(e->a, budget)) < 0 || (budget = gen_small(e->b, budget)) < 0 ||
+            (budget = gen_small(e->c, budget)) < 0)
             return -1;
     }
     return budget;
