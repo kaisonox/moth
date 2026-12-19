@@ -177,15 +177,39 @@ typedef struct fz_seen {
     uint64_t v[32];
 } fz_seen;
 
+/* Every lane's copy of the state's percpu values but `lane`'s, whole lines,
+   into `buf`: what a run on `lane` writes none of (L3). Their bytes. */
+static size_t fz_others(const moth_state *s, uint32_t lane, uint8_t *buf, size_t max)
+{
+    const moth_map *m = &s->maps[MOTH_K_PERCPU];
+    size_t n = 0;
+    uint32_t l;
+
+    if (s->nmaps <= MOTH_K_PERCPU)
+        return 0;
+    for (l = 0; l < m->nlanes; l++) {
+        if (l == lane)
+            continue;
+        if (n + m->stride > max)
+            abort();
+        memcpy(buf + n, m->data + (size_t)l * m->stride, (size_t)m->stride);
+        n += (size_t)m->stride;
+    }
+    return n;
+}
+
 /* Runs program `idx` of `c` on two contexts that differ by CPU and on one
    of zeros, `seed` in each: as the function `fn` the host kept, or, for 0,
    with a block of zeros. Where its `when`, as the function holds it, would
-   have the host skip the run, the run answers 0 and changes nothing (L14). */
+   have the host skip the run, the run answers 0 and changes nothing (L14).
+   Any run leaves every line of another lane's copies as it was (L3). */
 static void fz_skips(moth_state *s, const moth_chunk *c, uint32_t idx, const moth_fn *fn,
                      uint32_t seed, const char *src, size_t size)
 {
     static const uint8_t zero[8 * GEN_MAX_CAPS];
+    static uint8_t others[2][4096];
     uint64_t ctx[8], before[32], after[32];
+    size_t no;
     const moth_test *t;
     moth_test bt[GEN_WHEN_TESTS];
     moth_input in;
@@ -211,8 +235,11 @@ static void fz_skips(moth_state *s, const moth_chunk *c, uint32_t idx, const mot
         in.ctx = ctx;
         in.lane = cpu;
         in.user = 0;
+        no = fz_others(s, cpu, others[0], sizeof(others[0]));
         rc = fn != 0 ? moth_fn_run(fn, &in, &r) : fz_raw_run(c, idx, ctx, cpu, &r);
         fz_where(c, idx, &r, rc, src, size);
+        if (fz_others(s, cpu, others[1], sizeof(others[1])) != no || memcmp(others[0], others[1], no) != 0)
+            abort();
         if (skip && (rc != 0 || r.answer != 0 || fz_values(s, after, 32) != nb ||
                      memcmp(before, after, nb * sizeof(before[0])) != 0))
             abort();

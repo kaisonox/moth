@@ -660,7 +660,7 @@ advance that this table should exist.
 |---|---|---|
 | L1 | A chunk that compiles runs every program to its end or to a fault the language names, which its `moth_result` places in its text | fuzzing the compiler's output through the VM |
 | L2 | A compile error runs nothing and changes no state | a chunk refused on its last line: no name of it in the state |
-| L3 | A function that writes no global writes no line another CPU writes | the compiler's report against the program's stores |
+| L3 | A function that writes no global writes no line another CPU writes | what it can write: the context and the block are read only, which the load proves (`DESIGN.md` §3); the stack is `moth_run`'s own, on the thread that runs it; and its lane's copy of each percpu value starts on a line of its own whatever the host's allocator aligns to (`test_map_lines` in `test/test.c`). `make fuzz-lang`, which runs each function on one lane and then another and fails if any line of another lane's copies changed |
 | L4 | A fallible call without `else` does not compile | each host function that may fail, called bare |
 | L5 | A call that cannot run where it is written does not compile | a top-level host function inside a function, a field the context does not have |
 | L6 | A capture is the value at the call that took it, and no function writes one | `test_capture` in `test/lang.c`: one literal in a loop of three, unrolled and repeated by the VM, each function reading its own value; a write of a captured name, refused. `make fuzz-lang`, whose host keeps each function it takes with its block and runs it, and compares them across the ways a chunk compiles in the order they were taken, however many programs each way made |
