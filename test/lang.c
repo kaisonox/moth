@@ -2847,7 +2847,7 @@ static void test_refusals(void)
     REFUSE("return 1\nreturn true", 2, 1, "another type");
     REFUSE("percpu n: u64\nn += 1", 2, 1, "inside a function");
     EVAL("percpu n: u64\nreturn n", 0);                    /* summed at top level */
-    REFUSE("percpu n: u64\nhost.idle(fn() { let x = n })", 2, 26, "in a function");
+    REFUSE("percpu n: u64\nhost.idle(fn() { let x = n })", 2, 26, "lane(x) reads this lane's copy");
     REFUSE("percpu n: u64\nhost.idle(fn() { n = 1 })", 2, 18, "only adds");
     REFUSE("percpu n: bool", 1, 15, "u64 or an s64");
     REFUSE("percpu n: u64 = 3", 1, 15, "starts at 0");
@@ -3600,6 +3600,80 @@ static void test_lane_sum(void)
     }
 }
 
+/* lane(x) and lane(h[i]): inside a function, this lane's copy of a percpu
+   value, what the runs on this lane added; the same whether the host owns
+   its lanes or not. */
+static void test_lane_read(void)
+{
+    static const uint32_t lanes[] = { 0, 1, 0, 3 };
+    static const uint64_t xs[] = { 5, 2, 5, 6 }, want[] = { 5001, 2001, 10002, 6001 };
+    const char *src =
+        "percpu lr: u64\n"
+        "percpu lh: u64[4]\n"
+        "global lseen: u64\n"
+        "host.later(1, fn(e) { lr += e.x; lh[e.x & 3] += 1; lseen = lane(lr) * 1000 + lane(lh[e.x & 3]) })\n";
+    uint32_t owned, i;
+
+    for (owned = 0; owned < 2; owned++) {
+        moth_state *s;
+        moth_chunk *c;
+        tuser u = { 0 };
+        moth_result res;
+        trec ctx;
+        uint64_t r;
+
+        CHECK(moth_state_new(&s, &(moth_state_config){ &pv, 4, 8, NCPU, owned ? MOTH_LANES_OWNED : 0 },
+                             &A) == 0);
+        if ((c = compile_in(s, 0, src, __LINE__)) == 0) {
+            moth_state_free(s, &A);
+            return;
+        }
+        CHECK_EQ(top_run(c, &u, &r), 0);
+        CHECK_EQ(u.nkept, 1);
+        memset(&ctx, 0, sizeof(ctx));
+        for (i = 0; i < 4 && u.nkept == 1; i++) {
+            moth_input in = { &ctx, lanes[i], 0 };
+
+            ctx.x = xs[i];
+            CHECK_EQ(moth_fn_run(u.fn[0], &in, &res), 0);
+            CHECK_EQ(state_value(s, "lseen"), want[i]);
+        }
+        /* at top level, the sum of every lane's */
+        CHECK_EQ(RUN_IN(s, "return lr"), 18);
+        CHECK_EQ(RUN_IN(s, "return lh[1] + lh[2]"), 4);
+
+        /* a constant index, proved; one of the run, tested */
+        CHECK_EQ(RUN_IN(s, "global lk: u64\nhost.later(1, fn(e) { lk = lane(lh[3]) + lane(lh[2]) })"), 0);
+        REFUSE_IN(s, "host.later(1, fn(e) { lseen = lane(lh[4]) })", 1, 38, "an index outside the array");
+
+        /* what it is not */
+        REFUSE_IN(s, "return lane(lr)", 1, 8, "inside a function");
+        REFUSE_IN(s, "host.later(1, fn(e) { lseen = lr })", 1, 31, "lane(x) reads this lane's");
+        REFUSE_IN(s, "host.later(1, fn(e) { lseen = lh[0] })", 1, 31, "lane(h[i]) reads this lane's");
+        REFUSE_IN(s, "host.later(1, fn(e) { lseen = lane(lk) })", 1, 36, "a percpu value");
+        REFUSE_IN(s, "host.later(1, fn(e) { lseen = lane(lh) })", 1, 36, "an element at a time");
+        REFUSE_IN(s, "host.later(1, fn(e) { lseen = lane(1) })", 1, 36, "a percpu value");
+        REFUSE_IN(s, "host.later(1, fn(e) { lseen = lane() })", 1, 31, "takes one percpu value");
+        REFUSE_IN(s, "host.later(1, fn(e) { lseen = lane(lr, lr) })", 1, 31, "takes one percpu value");
+        REFUSE_IN(s, "fn lane(v: u64) -> u64 { return v }", 1, 1, "one of the language's own functions");
+        moth_chunk_free(c, &A);
+        moth_state_free(s, &A);
+    }
+
+    /* an index past the array, from the run: the run ends there */
+    {
+        trec t;
+        uint64_t v;
+        moth_lang_fault lf;
+
+        memset(&t, 0, sizeof(t));
+        t.x = 9;
+        CHECK(ctx_run("percpu lq: u64[4]\nglobal lqs: u64\nhost.later(1, fn(e) { lqs = lane(lq[e.x]) })",
+                      &t, "lqs", &v, &lf, __LINE__) < 0);
+        CHECK_EQ(lf, MOTH_LANG_RANGE);
+    }
+}
+
 /* A function belongs to its chunk: the state holds values, not code. */
 static void test_fn_per_chunk(void)
 {
@@ -4192,6 +4266,7 @@ int main(void)
     test_state_arrays();
     test_lanes();
     test_lane_sum();
+    test_lane_read();
     test_refusals();
     test_chain();
     test_limits();

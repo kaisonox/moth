@@ -330,7 +330,8 @@ is the lane, not the processor:
 | a process, hooks on threads it does not own | none it can name: a thread may be preempted, moved and run another hook from a signal handler mid-run |
 
 Whether the lanes are owned changes nothing else: a percpu value is still
-only added to, in a function, and read summed at top level.
+only added to, in a function, and read summed at top level, or as its lane's
+copy with `lane(x)` in a function.
 
 **An array in the state is N names in one.** `global a: u64[N]` and
 `percpu h: u64[N]` take N slots one after another, `u64` or `s64` with 1 ≤ N
@@ -349,7 +350,13 @@ host reads element `e` of the i-th name with `moth_state_elem`, and
 At top level, `x` reads a percpu value summed over every lane: each copy
 read whole, one after another, while functions may still be adding. The sum
 is a moment's, as a host's own read is; it costs a run as many steps as the
-state has lanes. `return m` answers a percpu table merged. `for k, v in m` walks a table at top
+state has lanes. Inside a function, `x` alone is refused: `lane(x)`, or
+`lane(h[i])` for an element, reads this lane's copy, one load, what the runs
+on this lane have added — a budget for each lane, `if lane(n) < 100 { n += 1
+… }`, or a lane's own sequence. Another run on the lane may add as it reads,
+and it sees the copy before the add or after; with the lanes owned none
+can. At top level `lane` is refused, since a top level runs on no lane of
+its own. `return m` answers a percpu table merged. `for k, v in m` walks a table at top
 level, bounded by its `max`.
 
 A key is a tuple of integers, `bool` and `u8[N]` with N ≤ 64, at most 128
@@ -683,7 +690,6 @@ advance that this table should exist.
 | an array captured, `let b: u8[16] = "…"` read in a literal | a chunk whose callback needs an array of the code around it, such as a name to compare a field with. The block holds eight values, 64 bytes, and the literal copies it onto its stack as it starts, two instructions each 8 bytes; an array would make it up to 256 bytes, and a `when` that compares a field with it would be a test of `MOTH_CAP` for each word the field is loaded in, as `c.comm == "bash"` is a test for each |
 | an array past 256 bytes, built from others, or narrower than `u64` in the state | a chunk that needs it, against the 512-byte stack. Every width is built in a `let`, and `u64` and `s64` in the state, and indexing: a constant index is an offset and costs nothing, while one that is not costs 8 instructions — the test, the fault it jumps over, and working the address out — unless it is the name of a loop the VM repeats from a constant start of 0 or more, every pass's name inside the array, which needs no test — and 256 bytes is half of what one path of a program may hold |
 | whether `x / 0` is worth an instruction on every division | the count of divisions by something not a constant in real chunks |
-| a percpu value read in a function | a use that needs this lane's partial sum, and not the total |
 | a section that changes several globals as one, `atomic { … }` | an invariant over two globals a chunk cannot keep with `cas`. It would be a try-lock, a few instructions long, with no call inside, and a CPU that does not get it counted |
 | a percpu value merged by max or min | a chunk that needs a largest value; a `cas` loop cannot be written without a backward jump |
 | a pair of values read consistent | a percpu record whose writer bumps a sequence count, read again by the host until it holds still |

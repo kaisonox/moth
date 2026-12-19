@@ -139,7 +139,7 @@ __attribute__((__noinline__)) static int gen_name(gen_comp *g, gen_code *c, cons
 
             if (c->in_fn)
                 return gen_fail(g, n, "a percpu value is read summed at top level; "
-                                      "reading one in a function is not built");
+                                      "inside a function, lane(x) reads this lane's copy");
             slot.known = GEN_AT_COMPILE;
             slot.k = sym->idx;
             slot.type = MOTH_V_U64;
@@ -357,7 +357,7 @@ __attribute__((__noinline__)) static int gen_state_read(gen_comp *g, gen_code *c
 
     if (sym->kind == MOTH_K_PERCPU && c->in_fn)
         return gen_fail(g, n->a, "a percpu value is read summed at top level; "
-                                 "reading one in a function is not built");
+                                 "inside a function, lane(h[i]) reads this lane's copy");
     if (sym->kind == MOTH_K_GLOBAL && gen_touch_global(g, c, sym, 0, n->a) != 0)
         return -1;
     if (gen_state_index(g, c, n, sym, &iv) != 0)

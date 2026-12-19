@@ -587,7 +587,7 @@ __attribute__((__noinline__)) int gen_builtin(const char *name, uint32_t len, in
         { "u32", GEN_BUILTIN_CONV, 32, 0 }, { "u64", GEN_BUILTIN_CONV, 64, 0 },
         { "s8", GEN_BUILTIN_CONV, 8, 1 }, { "s16", GEN_BUILTIN_CONV, 16, 1 },
         { "s32", GEN_BUILTIN_CONV, 32, 1 }, { "s64", GEN_BUILTIN_CONV, 64, 1 },
-        { "log2", GEN_BUILTIN_LOG2, 0, 0 },
+        { "log2", GEN_BUILTIN_LOG2, 0, 0 }, { "lane", GEN_BUILTIN_LANE, 0, 0 },
     };
     uint32_t i;
 
@@ -678,6 +678,41 @@ __attribute__((__noinline__)) static int gen_log2(gen_comp *g, gen_code *c, cons
     v->known = GEN_AT_RUN;
     v->reg = r;
     return 0;
+}
+
+/* `lane(x)` and `lane(h[i])`: inside a function the host runs, this lane's
+   copy of a percpu value, one load: what the runs on this lane have added,
+   where `x` at top level is the sum of every lane's. Another run on the lane
+   may add as it is read, and the load sees the copy before or after. */
+__attribute__((__noinline__)) static int gen_lane(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+{
+    const lang_node *callee = n->a, *a = n->b, *name;
+    gen_meaning m;
+    gen_val iv;
+    int r;
+
+    if (a == 0 || a->next != 0)
+        return gen_fail(g, callee, "lane takes one percpu value: lane(x) or lane(h[i])");
+    if (!c->in_fn)
+        return gen_fail(g, callee, "lane(x) reads this lane's copy inside a function the host runs; "
+                                   "at top level, x is the sum of every lane's");
+    name = a->kind == N_INDEX ? a->a : a;
+    if (name->kind != N_NAME || gen_name_of(g, c, name, &m) != GEN_NAME_SYM || m.sym->kind != MOTH_K_PERCPU)
+        return gen_fail(g, a, "lane takes a percpu value: lane(x) or lane(h[i])");
+    if (a->kind == N_INDEX && m.sym->count == 0)
+        return gen_fail(g, a, "this percpu value is not an array: lane(x)");
+    if (a->kind != N_INDEX && m.sym->count != 0)
+        return gen_fail(g, a, "an array of the state is read an element at a time: lane(h[i])");
+    if (a->kind == N_INDEX) {
+        if (gen_state_index(g, c, a, m.sym, &iv) != 0 || gen_state_addr(g, c, a, m.sym, &iv, &r) != 0)
+            return -1;
+    } else if ((r = gen_reg(g, c, n)) < 0 || gen_map_addr(g, c, r, MOTH_K_PERCPU, m.sym->idx * 8) != 0) {
+        return -1;
+    }
+    v->known = GEN_AT_RUN;
+    v->reg = r;
+    v->type = m.sym->type;
+    return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, r, r, 0, 0));
 }
 
 /* The block of what `f`, a literal's code, captured, written into slots of
@@ -833,6 +868,8 @@ int gen_call(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
             return gen_conversion(g, c, n, bits, sg, v);
         case GEN_BUILTIN_LOG2:
             return gen_log2(g, c, n, v);
+        case GEN_BUILTIN_LANE:
+            return gen_lane(g, c, n, v);
         default:
             break;
         }
