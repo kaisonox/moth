@@ -4,11 +4,14 @@
 
      gen.c       errors, the instruction buffer and its labels, registers
                  and the frame, names, types; and the programs, linked
-     gen_expr.c  expressions, conditions as jumps, and a literal's when
+     gen_expr.c  expressions, conditions as jumps, and the bytes a string
+                 is compared with
      gen_call.c  calls: to the host, fallible ones, swap and cas, and to the
                  chunk's own functions, inlined or compiled for a program
      gen_stmt.c  statements: assignments, lets, declarations, return, blocks
      gen_loop.c  loops, unrolled or repeated by the VM
+     gen_when.c  a literal's when: its tests of the context, as clauses the
+                 host is given, and the test its program starts with
 
    They call one another round: an expression holds a call, a call to a
    function of the chunk's own inlines its block, a block holds statements,
@@ -148,6 +151,24 @@ int gen_compile_fn(gen_comp *g, gen_code *outer, const moth_ctx_type *ctx, const
    the context, a name's of the state in its table. */
 enum { GEN_IN_STACK, GEN_IN_CTX, GEN_IN_STATE };
 
+/* Bytes a string is compared with: a `let b: u8[N]` on the stack, or a u8
+   field of the context that takes an index, read whole. */
+typedef struct gen_bytes {
+    int base;                   /* GEN_FP or GEN_CTX */
+    int off;                    /* of the first byte, from base */
+    uint32_t count;
+    uint8_t elem;               /* the width of each, in bytes */
+    uint8_t ctx;                /* a field: no read lands past its last byte */
+} gen_bytes;
+
+/* One piece of a comparison with a string: `k` of its bytes, at `p` within
+   a load of `w` bytes at `off`, and what they hold, little-endian. */
+typedef struct gen_piece {
+    int off;
+    uint8_t w, p, k;
+    uint64_t lit;
+} gen_piece;
+
 int gen_index_check(gen_comp *g, gen_code *c, uint8_t in, uint32_t count, const lang_node *at,
                     const lang_node *idx, gen_val *iv);
 int gen_touch_global(gen_comp *g, gen_code *c, const gen_sym *sym, int set, const lang_node *at);
@@ -159,11 +180,18 @@ int gen_ctx_index(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 int gen_expr(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 int gen_bool_value(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v);
 int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label *l);
-int gen_when(gen_comp *g, gen_code *c, const lang_node *n);
 const gen_local *gen_array_arg(gen_comp *g, gen_code *c, const lang_node *n, const char *what);
 gen_sym *gen_state_array(gen_comp *g, gen_code *c, const lang_node *n);
 int gen_state_index(gen_comp *g, gen_code *c, const lang_node *n, const gen_sym *sym, gen_val *iv);
 int gen_state_addr(gen_comp *g, gen_code *c, const lang_node *n, const gen_sym *sym, gen_val *iv, int *r);
+int gen_cap_name(gen_comp *g, gen_code *c, const lang_node *n, const gen_local *l,
+                 uint32_t *i, uint32_t *b);
+const moth_field *gen_ctx_field(gen_comp *g, gen_code *c, const lang_node *n);
+int gen_bytes_of(gen_comp *g, gen_code *c, const lang_node *n, const char *what, gen_bytes *b);
+int gen_string_len(gen_comp *g, const gen_bytes *b, const lang_node *str, int whole,
+                   uint32_t *m);
+int gen_string_piece(const gen_bytes *b, const lang_node *str, uint32_t m, uint32_t *i,
+                     gen_piece *pc);
 
 /* ---- gen_call.c --------------------------------------------------------- */
 
@@ -182,5 +210,9 @@ int gen_block(gen_comp *g, gen_code *c, const lang_node *b);
 /* ---- gen_loop.c --------------------------------------------------------- */
 
 int gen_loop(gen_comp *g, gen_code *c, const lang_node *n);
+
+/* ---- gen_when.c --------------------------------------------------------- */
+
+int gen_when(gen_comp *g, gen_code *c, const lang_node *n);
 
 #endif
