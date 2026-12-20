@@ -569,8 +569,6 @@ __attribute__((__noinline__)) int gen_compile_fn(gen_comp *g, gen_code *outer, c
         return gen_fail_plain(g, lit, "this host function's function takes one parameter, its context");
     if (g->nprogs == GEN_MAX_PROGS)
         return gen_fail_plain(g, lit, "more functions than a chunk holds");
-    outer_reads = g->reading;
-    g->reading = &reads;
     __builtin_memset(&c, 0, sizeof(c));
     c.in_fn = 1;
     c.ctx = ctx;
@@ -579,6 +577,8 @@ __attribute__((__noinline__)) int gen_compile_fn(gen_comp *g, gen_code *outer, c
     c.busy = (1u << GEN_CTX);
     if ((c.exit = gen_label_new(g)) == 0)
         return -1;
+    outer_reads = g->reading;
+    g->reading = &reads;
     if (ctx != 0) {
         c.cname = lit->a->name;
         c.cnlen = lit->a->nlen;
