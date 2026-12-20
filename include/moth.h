@@ -331,6 +331,15 @@ moth_type moth_fn_result(const moth_fn *f);             /* VOID when it answers 
 /* Its `when`, *n tests, or 0 and *n 0 for a function with none: see above. */
 const moth_test *moth_fn_when(const moth_fn *f, uint32_t *n);
 
+/* Every field of its context the function may read, bit i for fields[i] of
+   the moth_ctx_type its host function declared, and bit 63 for fields[63]
+   and every one after it: its body's and its when's, the clauses
+   moth_fn_when does not give included. It may name a field no run reaches,
+   and leaves out none a run can read, but for what a host function the run
+   calls reads of x->ctx, which is the host's. 0 for a function that takes
+   no context. */
+uint64_t moth_fn_reads(const moth_fn *f);
+
 void moth_fn_free(moth_fn *f, const moth_alloc *a);
 
 /* The functions on one event, each with its `when`, indexed: an event finds

@@ -214,6 +214,10 @@ typedef struct gen_comp {
     uint32_t line;
     gen_code progs[GEN_MAX_PROGS];
     uint32_t nprogs;
+    uint64_t reads[GEN_MAX_PROGS];  /* the fields of its context each program reads, as
+                                       moth_fn_reads names them */
+    uint64_t *reading;          /* the program's being compiled: each field gen_ctx_field
+                                   resolves */
     gen_sym *syms;
     uint32_t ndecl[GEN_NKINDS]; /* new to the state, by moth_kind */
     uint32_t nfresh[GEN_NKINDS];    /* of those, the slots past the state's used */

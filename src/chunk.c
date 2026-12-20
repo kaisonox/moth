@@ -51,6 +51,7 @@ struct moth_chunk {
     uint8_t result[GEN_MAX_PROGS];
     moth_test *tests;           /* every program's when, one after another */
     uint32_t when_at[GEN_MAX_PROGS], nwhen[GEN_MAX_PROGS];
+    uint64_t reads[GEN_MAX_PROGS];  /* the fields of its context each program reads */
     gen_fault *faults;          /* every program's, each laid out: `prog` and `pc` */
     uint32_t nfaults;
     uint32_t *refs;             /* the state's counts, which outlive the chunk */
@@ -124,6 +125,11 @@ static const moth_helper chunk_lang_helpers[] = {
 #define CHUNK_NLANG (sizeof(chunk_lang_helpers) / sizeof(chunk_lang_helpers[0]))
 
 /* ---- a literal's when, as the chunk holds it ------------------------------ */
+
+uint64_t moth_chunk_reads(const moth_chunk *c, uint32_t idx)
+{
+    return idx < c->nprogs ? c->reads[idx] : 0;
+}
 
 const moth_test *moth_chunk_when(const moth_chunk *c, uint32_t idx, uint32_t *n)
 {
@@ -336,6 +342,7 @@ static int chunk_build(moth_chunk *c, moth_state *s, gen_comp *g, const moth_all
     for (i = ntests = 0; i < g->nprogs; i++) {
         c->when_at[i] = ntests;
         c->nwhen[i] = g->progs[i].nwhen;
+        c->reads[i] = g->reads[i];
         if (c->nwhen[i] != 0)
             __builtin_memcpy(c->tests + ntests, g->progs[i].when, c->nwhen[i] * sizeof(*c->tests));
         ntests += c->nwhen[i];
@@ -551,6 +558,11 @@ const moth_test *moth_fn_when(const moth_fn *f, uint32_t *n)
 {
     *n = f->nwhen;
     return f->nwhen != 0 ? f->when : 0;
+}
+
+uint64_t moth_fn_reads(const moth_fn *f)
+{
+    return f->c->reads[f->prog];
 }
 
 void moth_fn_free(moth_fn *f, const moth_alloc *a)

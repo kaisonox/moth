@@ -169,6 +169,10 @@ moth_type moth_chunk_result(const moth_chunk *c, uint32_t idx);    /* VOID when 
    0, for a program without one. */
 const moth_test *moth_chunk_when(const moth_chunk *c, uint32_t idx, uint32_t *n);
 
+/* The fields of its context program idx reads, as moth_fn_reads says: 0
+   for the top level, a program that takes no context, or past the last. */
+uint64_t moth_chunk_reads(const moth_chunk *c, uint32_t idx);
+
 /* The n tests `t` into `out`, each of MOTH_CAP given its value from `cap`,
    a block of the function's, and so a test as any other. With `cap` 0,
    they are copied as they are. `out` may be `t`. */

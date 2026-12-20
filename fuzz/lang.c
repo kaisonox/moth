@@ -5,7 +5,8 @@
    however its loops compile: unrolled, repeated by the VM, or as moth_compile
    chooses, down to the place of a fault; and whether its host tests a function's `when` before running it
    or not; and an index of its functions by their `when` finds what testing
-   each one does. */
+   each one does; and a function reads no field of its context that
+   moth_fn_reads leaves out. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -198,18 +199,68 @@ static size_t fz_others(const moth_state *s, uint32_t lane, uint8_t *buf, size_t
     return n;
 }
 
+/* The bytes of every table of the state, one after another: into `buf`, or
+   back from it where `back`. How many. */
+static size_t fz_state_bytes(moth_state *s, uint8_t *buf, size_t max, int back)
+{
+    size_t n = 0, len;
+    uint32_t i;
+
+    for (i = 0; i < s->nmaps; i++) {
+        moth_map *m = &s->maps[i];
+
+        len = (size_t)(m->stride * m->nlanes);
+        if (n + len > max)
+            abort();
+        if (back)
+            memcpy(m->data, buf + n, len);
+        else
+            memcpy(buf + n, m->data, len);
+        n += len;
+    }
+    return n;
+}
+
+/* `ctx` into `out` with every byte no field of `reads` covers changed. */
+static void fz_unread(const uint64_t *ctx, uint64_t reads, uint64_t *out, uint32_t seed)
+{
+    uint8_t keep[sizeof(uint64_t) * 8], *b = (uint8_t *)out;
+    uint32_t i, j, w;
+    int sg;
+
+    memset(keep, 0, sizeof(keep));
+    for (i = 0; i < ctx_type.nfields; i++) {
+        const moth_field *f = &ctx_type.fields[i];
+
+        if (!(reads & (1ull << (i < 63 ? i : 63))))
+            continue;
+        w = lang_field_width(f->type, &sg) * (f->count != 0 ? f->count : 1);
+        for (j = 0; j < w && f->off + j < sizeof(keep); j++)
+            keep[f->off + j] = 1;
+    }
+    memcpy(out, ctx, sizeof(keep));
+    for (j = 0; j < sizeof(keep); j++)
+        if (!keep[j])
+            b[j] ^= (uint8_t)((0xa5 + j + seed) | 1);
+}
+
 /* Runs program `idx` of `c` on two contexts that differ by CPU and on one
    of zeros, `seed` in each: as the function `fn` the host kept, or, for 0,
    with a block of zeros. Where its `when`, as the function holds it, would
    have the host skip the run, the run answers 0 and changes nothing (L14).
-   Any run leaves every line of another lane's copies as it was (L3). */
+   Any run leaves every line of another lane's copies as it was (L3). Each
+   runs again from the state it started from, on its context with every
+   byte no field moth_fn_reads names changed, and ends the same way and
+   leaves the state the same (L18). */
 static void fz_skips(moth_state *s, const moth_chunk *c, uint32_t idx, const moth_fn *fn,
                      uint32_t seed, const char *src, size_t size)
 {
     static const uint8_t zero[8 * GEN_MAX_CAPS];
-    static uint8_t others[2][4096];
-    uint64_t ctx[8], before[32], after[32];
-    size_t no;
+    static uint8_t others[2][4096], st[3][4096];
+    uint64_t ctx[8], unread[8], before[32], after[32], reads;
+    size_t no, ns;
+    moth_result r2;
+    int rc2;
     const moth_test *t;
     moth_test bt[GEN_WHEN_TESTS];
     moth_input in;
@@ -226,6 +277,9 @@ static void fz_skips(moth_state *s, const moth_chunk *c, uint32_t idx, const mot
         moth_when_bind(t, n, zero, bt);
         t = bt;
     }
+    reads = moth_chunk_reads(c, idx);
+    if (fn != 0 && moth_fn_reads(fn) != reads)
+        abort();
     for (k = 0; k < 3; k++) {
         cpu = k & 1;
         for (i = 0; i < 8; i++)
@@ -236,12 +290,23 @@ static void fz_skips(moth_state *s, const moth_chunk *c, uint32_t idx, const mot
         in.lane = cpu;
         in.user = 0;
         no = fz_others(s, cpu, others[0], sizeof(others[0]));
+        ns = fz_state_bytes(s, st[0], sizeof(st[0]), 0);
         rc = fn != 0 ? moth_fn_run(fn, &in, &r) : fz_raw_run(c, idx, ctx, cpu, &r);
         fz_where(c, idx, &r, rc, src, size);
         if (fz_others(s, cpu, others[1], sizeof(others[1])) != no || memcmp(others[0], others[1], no) != 0)
             abort();
         if (skip && (rc != 0 || r.answer != 0 || fz_values(s, after, 32) != nb ||
                      memcmp(before, after, nb * sizeof(before[0])) != 0))
+            abort();
+        fz_state_bytes(s, st[1], sizeof(st[1]), 0);
+        fz_state_bytes(s, st[0], sizeof(st[0]), 1);
+        fz_unread(ctx, reads, unread, k + seed);
+        in.ctx = unread;
+        rc2 = fn != 0 ? moth_fn_run(fn, &in, &r2) : fz_raw_run(c, idx, unread, cpu, &r2);
+        fz_state_bytes(s, st[2], sizeof(st[2]), 0);
+        if (rc2 != rc || r2.answer != r.answer || r2.steps != r.steps || r2.fault != r.fault ||
+            r2.lang != r.lang || r2.line != r.line || r2.col != r.col || r2.fault_pc != r.fault_pc ||
+            memcmp(st[1], st[2], ns) != 0)
             abort();
     }
 }

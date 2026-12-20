@@ -561,6 +561,29 @@ passes every context, in `moth_when_pass` and in `moth_hook`.
 | may | skip a run whose context fails the tests, and take it as one that answered 0. It may find those runs any way: all of them with `moth_when_pass`; only a clause it can index, such as a set of `tgid`s, leaving the rest to the run; or none, so that every run tests itself |
 | may not | skip a run whose context passes them, or change the context between testing it and running |
 
+A host fills the context before a run, and a field that costs it a lookup
+is paid on every run of every function it keeps unless it knows which
+functions read it. The compiler says:
+
+```c
+/* Every field of its context the function may read, bit i for fields[i] of
+   the moth_ctx_type its host function declared, and bit 63 for fields[63]
+   and every one after it: its body's and its when's, the clauses
+   moth_fn_when does not give included. 0 for one that takes no context. */
+uint64_t moth_fn_reads(const moth_fn *f);
+```
+
+| | |
+|---|---|
+| may | name a field no run reaches: a read in a branch not taken, or in code a constant leaves dead. So the mask of one chunk may differ as its loops compile, unrolled copies folding away what a loop the VM repeats keeps; it is not part of what the chunk means (L12), and each mask is a bound on its own program (L18) |
+| may not | leave out a field any run of the function can read. A field read by an element whose index is known only as it runs, `e.v(i)`, is named whole, and so is one of `u8` compared with a string |
+| the host's | what a host function the run calls reads of `x->ctx`: the mask is what the program reads |
+
+So a host fills the fields of the tests `moth_fn_when` gives, tests them,
+and fills the rest of `moth_fn_reads` only for a run it starts: a field
+only the body reads costs nothing on a run the `when` skips, and one no
+function reads, nothing at all.
+
 ---
 
 ## 11. Compiling, and the state
@@ -680,6 +703,7 @@ advance that this table should exist.
 | L15 | A slot goes to another name only once no name and no chunk holds it, and starts at 0: a chunk compiled after every chunk of a state is freed and every name forgotten means what it means in a state that is new | `make fuzz-lang`, which compiles each chunk twice in one space, forgets it, compiles it in another, and compares the top level's end and every name's value with the first; `test_slot_reuse` in `test/lang.c` |
 | L16 | An index of functions by their `when` finds on a context just the ones testing each `when` passes, in the order they were given | `make fuzz-lang`, which indexes every chunk's functions with `moth_hook` and compares what it finds on each context with `moth_when_pass` on each; `test_hook` in `test/lang.c` |
 | L17 | A percpu add loses nothing to another run on its lane, and a chunk means the same on one thread whether the host owns its lanes or not | `test_lanes` in `test/lang.c`, where four threads add on one lane; `make fuzz-lang`, which compiles each chunk a fourth way, in a state with `MOTH_LANES_OWNED`, and compares it with the others |
+| L18 | A run reads no field of its context that `moth_fn_reads` leaves out | `make fuzz-lang`, which runs each function on each context again from the state it started from, with every byte no field of the mask covers changed, and fails unless it ends the same way, in as many steps, and leaves every table of the state the same; `test_reads` in `test/lang.c`, each mask compared with the one expected |
 
 ## 14. Open
 

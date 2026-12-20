@@ -499,7 +499,9 @@ int gen_bool_value(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
 
 /* The field of the context `n`, a dot, names; or 0, refused. A field is
    read only where it lies inside its record, every element of it, and
-   where a load's offset reaches its last element. */
+   where a load's offset reaches its last element. Every read of a field
+   resolves here, so it is named here among what the program reads: bit i
+   for field i, and bit 63 for it and every one after. */
 const moth_field *gen_ctx_field(gen_comp *g, gen_code *c, const lang_node *n)
 {
     const moth_field *f = 0;
@@ -526,6 +528,8 @@ const moth_field *gen_ctx_field(gen_comp *g, gen_code *c, const lang_node *n)
         gen_fail(g, n, "the host declared this field past the 32 KiB a load of the context reaches");
         return 0;
     }
+    i = (uint32_t)(f - c->ctx->fields);
+    *g->reading |= 1ull << (i < 63 ? i : 63);
     return f;
 }
 

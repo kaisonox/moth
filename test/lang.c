@@ -128,6 +128,13 @@ static const moth_field net_fields[] = {
 };
 static const moth_ctx_type net = { net_fields, 14, 40 };
 
+/* A record of more fields than a mask of 64 bits names one by one: f0 to
+   f69, a byte each, which test_reads fills in before it compiles. */
+#define MANY 70
+static moth_field many_fields[MANY];
+static char many_names[MANY][4];
+static const moth_ctx_type many = { many_fields, MANY, MANY };
+
 /* host.read(a): mem[a] for a below 8; past it, no answer, and the error 14. */
 static const uint64_t mem[8] = { 10, 11, 12, 13, 14, 15, 16, 17 };
 
@@ -193,9 +200,11 @@ static const moth_hostfn fns[] = {
       .result = MOTH_V_U64, .flags = MOTH_AT_TOP | MOTH_FAILS },
     { .name = "host.net", .fn = t_later, .cost = 10, .params = { MOTH_V_U64, MOTH_P_FN },
       .result = MOTH_V_HANDLE, .flags = MOTH_AT_TOP, .ctx = &net },
+    { .name = "host.many", .fn = t_later, .cost = 10, .params = { MOTH_V_U64, MOTH_P_FN },
+      .result = MOTH_V_HANDLE, .flags = MOTH_AT_TOP, .ctx = &many },
 };
 static const moth_const consts[] = { { "K", 56 }, { "BIG", -5000000000LL } };
-static const moth_provider pv = { fns, 10, consts, 2 };
+static const moth_provider pv = { fns, 11, consts, 2 };
 static const moth_lang_limits lim = { 0, 0, 0, 0 };
 
 /* ---- harness -------------------------------------------------------------- */
@@ -4170,6 +4179,104 @@ static void test_fn_keep(void)
     release(c);
 }
 
+/* The fields of its context function `k` the host kept reads, by
+   moth_fn_reads; 0xbad when it compiled to none. */
+static uint64_t reads_at(const char *src, uint32_t k, int line)
+{
+    moth_lang_error e;
+    moth_chunk *c = compile(src, &e);
+    tuser u = { 0 };
+    uint64_t a, m = 0xbad;
+
+    checks++;
+    if (c == 0) {
+        fails++;
+        printf("%s:%d: compile: %u:%u %s\n", __FILE__, line, e.line, e.col, e.what);
+        return m;
+    }
+    if (top_run(c, &u, &a) != 0 || k >= u.nkept) {
+        fails++;
+        printf("%s:%d: the host kept no function %u\n", __FILE__, line, k);
+    } else {
+        m = moth_fn_reads(u.fn[k]);
+    }
+    release(c);
+    return m;
+}
+
+#define READS(src, want) CHECK_EQ(reads_at((src), 0, __LINE__), (want))
+#define READS_OF(src, k, want) CHECK_EQ(reads_at((src), (k), __LINE__), (want))
+
+/* Every field of its context a function may read, named by moth_fn_reads:
+   its body's, its when's, the clauses the host is not given among them,
+   and none it does not name. A field of more than 63 is bit 63. */
+static void test_reads(void)
+{
+    enum { X = 1 << 0, V = 1 << 1, S_ = 1 << 2, NAME = 1 << 3, TAG = 1 << 4, LABEL = 1 << 5,
+           TAIL = 1 << 6, X8 = 1 << 7 };
+    moth_lang_error e;
+    moth_chunk *c;
+    const moth_test *w;
+    uint32_t i, n;
+
+    for (i = 0; i < MANY; i++) {
+        snprintf(many_names[i], sizeof(many_names[i]), "f%u", i);
+        many_fields[i] = (moth_field){ many_names[i], i, 0, MOTH_W_U8 };
+    }
+
+    /* a body, a when, both; a field no one names, clear */
+    READS("host.later(1, fn(e) { return e.x })", X);
+    READS("host.later(1, fn(e) when e.s == 1 { return e.x })", X | S_);
+    READS("host.later(1, fn(e) when e.s == 1 { return 1 })", S_);
+    READS("host.later(1, fn(e) { return 1 })", 0);
+    READS("host.idle(fn() { return 1 })", 0);                         /* no context */
+    /* a field over another's bytes is its own */
+    READS("host.later(1, fn(e) { return e.x8 })", X8);
+    /* each function its own */
+    READS_OF("host.later(1, fn(e) { return e.x })\nhost.later(2, fn(e) { return e.s })", 0, X);
+    READS_OF("host.later(1, fn(e) { return e.x })\nhost.later(2, fn(e) { return e.s })", 1, S_);
+
+    /* an element by an index known only as it runs names the field */
+    READS("let i = host.add3(1, 0, 0)\nhost.later(1, fn(e) { return e.v(i) })", V);
+    READS("host.later(1, fn(e) { let t = 0\nfor x in e.v { t += x }\nreturn t })", V);
+    /* in a loop the VM repeats */
+    READS("host.later(1, fn(e) { let t = 0\nfor i in 0..64 max 64 { if i < 6 { t += e.v(i) * 3 + i } }\n"
+          "return t })", V);
+    /* bytes read whole, in a body and in a when */
+    READS("host.later(1, fn(e) { return e.name == \"sh\" })", NAME);
+    READS("host.later(1, fn(e) { return starts(e.label, \"s\") })", LABEL);
+    READS("host.later(1, fn(e) when e.tag == \"ab\" { return 1 })", TAG);
+    /* an argument of a function with a name, which itself sees no context */
+    READS("fn inc(a: u64) -> u64 { return a + 1 }\nhost.later(1, fn(e) { return inc(e.s) })", S_);
+
+    /* a when past what the host's 16 tests hold: three clauses of five
+       tests, each with the first group's first, so e.tail is in no test
+       the host is given, and the program reads it all the same */
+    {
+        static const char *src =
+            "host.later(1, fn(e) when (e.x == 5 && e.tail(0) == 5) || (e.x == 1 && e.s == 1) || "
+            "(e.x == 2 && e.s == 2) || (e.x == 3 && e.s == 3) || (e.x == 4 && e.s == 4) "
+            "{ return 1 })";
+
+        c = compile(src, &e);
+        CHECK(c != 0);
+        if (c != 0) {
+            w = moth_chunk_when(c, 1, &n);
+            CHECK(n != 0);
+            for (i = 0; i < n; i++)
+                CHECK(w[i].off != 59);          /* e.tail(0) */
+            release(c);
+        }
+        READS(src, X | S_ | TAIL);
+    }
+
+    /* more fields than the mask: the 64th and every one after it is bit 63 */
+    READS_OF("host.many(1, fn(e) { return e.f0 + e.f62 })", 0, 1 | (1ull << 62));
+    READS_OF("host.many(1, fn(e) { return e.f63 })", 0, 1ull << 63);
+    READS_OF("host.many(1, fn(e) { return e.f65 })", 0, 1ull << 63);
+    READS_OF("host.many(1, fn(e) when e.f69 == 1 { return e.f1 })", 0, 2 | (1ull << 63));
+}
+
 /* A state takes only a provider whose every host function it can number
    and a compile can call. */
 static void test_hostfn_table(void)
@@ -4255,6 +4362,7 @@ int main(void)
     test_when_capture();
     test_ctx_bytes();
     test_hook();
+    test_reads();
     test_named_scope();
     test_names();
     test_capture();

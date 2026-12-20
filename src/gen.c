@@ -557,6 +557,7 @@ __attribute__((__noinline__)) int gen_compile_fn(gen_comp *g, gen_code *outer, c
                                              const lang_node *lit, uint32_t *idx)
 {
     gen_code c;
+    uint64_t reads = 0, *outer_reads;
     int np = 0;
     const lang_node *p;
 
@@ -568,6 +569,8 @@ __attribute__((__noinline__)) int gen_compile_fn(gen_comp *g, gen_code *outer, c
         return gen_fail_plain(g, lit, "this host function's function takes one parameter, its context");
     if (g->nprogs == GEN_MAX_PROGS)
         return gen_fail_plain(g, lit, "more functions than a chunk holds");
+    outer_reads = g->reading;
+    g->reading = &reads;
     __builtin_memset(&c, 0, sizeof(c));
     c.in_fn = 1;
     c.ctx = ctx;
@@ -590,11 +593,14 @@ __attribute__((__noinline__)) int gen_compile_fn(gen_comp *g, gen_code *outer, c
         gen_link(g, &c, g->nprogs) != 0)
         goto fail;
     *idx = g->nprogs;
+    g->reads[g->nprogs] = reads;
     g->progs[g->nprogs++] = c;
+    g->reading = outer_reads;
     return 0;
 fail:
     if (c.insns != 0)
         g->a->free(g->a->ud, c.insns);
+    g->reading = outer_reads;
     return -1;
 }
 
