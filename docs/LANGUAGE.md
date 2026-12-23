@@ -584,6 +584,41 @@ and fills the rest of `moth_fn_reads` only for a run it starts: a field
 only the body reads costs nothing on a run the `when` skips, and one no
 function reads, nothing at all.
 
+**A function runs in another address space than the one that compiled it.**
+A host whose compiler is in one place, a kernel, and whose functions also run
+in another, a process, needs no compiler in the second. The unit that
+crosses is the function a host kept, not the chunk: the values it captured
+are known once the top level has run, and only the side that compiled the
+chunk runs that.
+
+```c
+/* The function into `out`: the bytes it takes, written only where they are at
+   most `room`; or 0 for one that hands a function to a host function. */
+uint32_t moth_fn_pack(const moth_fn *f, void *out, uint32_t room);
+
+/* The function those bytes are, to run on `s`: 0, or -1 and why in *e. */
+int moth_fn_unpack(moth_fn **out, const moth_state *s, const void *image, uint32_t len,
+                   const moth_lang_limits *lim, const moth_alloc *a, moth_lang_error *e);
+```
+
+| What the function is | Crosses as |
+|---|---|
+| its program | the instructions as the load is given them, which hold no address; loaded again on the other side, against that side's limits and costs |
+| what it captured, its `when`, what it answers and the fields it reads | themselves, each test of the `when` bound |
+| the places of its faults | themselves, so a run there names the line and column here |
+| a host function it calls | its name, parameters, result and `MOTH_FAILS`. The other side's provider is searched for the name, needs `MOTH_AT_FN` on it, and refuses one that differs. It holds what the functions it runs call, in any order, and no more |
+| a value of the state | its slot. The two sides' states are made with the same `globals`, `percpu` and `lanes`, over one memory (§11) |
+| a plain percpu add, which `MOTH_LANES_OWNED` compiles to | refused by a state whose host does not own its lanes: there it could lose an add (L17) |
+
+| The hosts | |
+|---|---|
+| keep | the chunk, on the side that compiled it, until the other side has freed every function of it: the chunk holds their slots |
+| agree on | the context's record, which nothing here checks but by its size; and the build of moth, which the bytes name a version of |
+| trust | the bytes, as they do the compiler. A run stays inside its regions whatever they are, but a program hands its host functions what it computes, and one that takes an address, a `u8[N]` or where to put an error, writes there |
+
+A function that hands another to a host function is not packed: the other is
+a program of its chunk's, by its index in it.
+
 ---
 
 ## 11. Compiling, and the state
@@ -636,7 +671,7 @@ table, which stays the value's while a program can reach it:
 | one state | the host makes it, and compiles every chunk against it. A name in it is visible to every later chunk of its space |
 | globals | one table of 8-byte slots, its size fixed when the state is made |
 | percpu values | one table of 8-byte slots for each lane, sized the same way |
-| the tables' memory | the allocator's, or the host's: `tables` in the config, `moth_state_tables` bytes on a line of 64, 0 before the first state over it, neither cleared nor freed by moth. Two states over it hold one set of values, each at its own address, and one alone is compiled against, which gives out the slots |
+| the tables' memory | the allocator's, or the host's: `tables` in the config, `moth_state_tables` bytes on a line of 64, 0 before the first state over it, neither cleared nor freed by moth. Two states over it hold one set of values, each at its own address: one is compiled against, which alone gives out slots, and the other runs what was (§10) |
 | a full table | its slots are each given once, in order; past the last, a slot nothing holds goes to a new name, at 0 on every lane, and an array of N gets the first N one after another that nothing holds. The chunk that declares one name more than that is refused, naming it: an array is refused where the free slots are enough but not one after another |
 | what holds a slot | the name that has it, and each chunk whose programs name it, one each while the chunk lives. A program names the slot, so a name forgotten while a chunk that named it is held keeps its slot for that chunk, which may still write it |
 | a chunk that compiles | its new names enter the state, each with a slot of its own, before its top level runs |
@@ -705,6 +740,7 @@ advance that this table should exist.
 | L16 | An index of functions by their `when` finds on a context just the ones testing each `when` passes, in the order they were given | `make fuzz-lang`, which indexes every chunk's functions with `moth_hook` and compares what it finds on each context with `moth_when_pass` on each; `test_hook` in `test/lang.c` |
 | L17 | A percpu add loses nothing to another run on its lane, and a chunk means the same on one thread whether the host owns its lanes or not | `test_lanes` in `test/lang.c`, where four threads add on one lane; `make fuzz-lang`, which compiles each chunk a fourth way, in a state with `MOTH_LANES_OWNED`, and compares it with the others |
 | L18 | A run reads no field of its context that `moth_fn_reads` leaves out | `make fuzz-lang`, which runs each function on each context again from the state it started from, with every byte no field of the mask covers changed, and fails unless it ends the same way, in as many steps, and leaves every table of the state the same; `test_reads` in `test/lang.c`, each mask compared with the one expected |
+| L19 | A function packed, and unpacked on a state over the same memory, is the same function: each run ends as the one it was packed from, in as many steps where the host functions cost the same, the place of a fault included, and leaves the state the same. Bytes that are no such function are refused, or are one that keeps §2 of `DESIGN.md` | `make fuzz-lang`, which packs each function the host keeps, unpacks it on a state whose provider holds only what a function calls, in another order, and compares each run; `make fuzz-image`, which changes any byte of a packed one; `test_pack`, over one memory at two addresses, and `test_unpack_refusals` in `test/lang.c` |
 
 ## 14. Open
 

@@ -6,7 +6,8 @@
    chooses, down to the place of a fault; and whether its host tests a function's `when` before running it
    or not; and an index of its functions by their `when` finds what testing
    each one does; and a function reads no field of its context that
-   moth_fn_reads leaves out. */
+   moth_fn_reads leaves out; and a function packed and unpacked over the same
+   memory, on a side whose provider holds only what it calls, is the same function. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -199,6 +200,44 @@ static size_t fz_others(const moth_state *s, uint32_t lane, uint8_t *buf, size_t
     return n;
 }
 
+/* The other side: a state over the memory of `s`, whose provider holds only
+   the functions a callback may call, in another order. */
+static _Alignas(MOTH_MAP_LINE) uint8_t tables[256];
+
+static moth_state *fz_state(int there)
+{
+    static moth_hostfn fn[8];
+    static moth_provider there_pv = { fn, 0, 0, 0 };
+    moth_state_config cfg = { .provider = there ? &there_pv : &pv, .globals = 8, .percpu = 4, .lanes = 2,
+                              .tables = tables };
+    moth_state *s;
+    uint32_t i;
+
+    if (there_pv.nfns == 0)
+        for (i = pv.nfns; i-- > 0;)
+            if (pv.fns[i].flags & MOTH_AT_FN)
+                fn[there_pv.nfns++] = pv.fns[i];
+    if (moth_state_tables(&cfg) > sizeof(tables) || moth_state_new(&s, &cfg, &A) != 0)
+        abort();
+    return s;
+}
+
+/* `f` packed, and unpacked on the other side, `t`: every one is, as no host
+   function a callback calls here takes a function. */
+static moth_fn *fz_twin(const moth_fn *f, const moth_state *t)
+{
+    uint32_t n = moth_fn_pack(f, 0, 0);
+    uint8_t *b = malloc(n);
+    moth_lang_error e;
+    moth_fn *g;
+
+    if (n == 0 || moth_fn_pack(f, b, n) != n || moth_fn_unpack(&g, t, b, n, 0, &A, &e) != 0 ||
+        moth_fn_reads(g) != moth_fn_reads(f) || moth_fn_result(g) != moth_fn_result(f))
+        abort();
+    free(b);
+    return g;
+}
+
 /* The bytes of every table of the state, one after another: into `buf`, or
    back from it where `back`. How many. */
 static size_t fz_state_bytes(moth_state *s, uint8_t *buf, size_t max, int back)
@@ -251,8 +290,9 @@ static void fz_unread(const uint64_t *ctx, uint64_t reads, uint64_t *out, uint32
    Any run leaves every line of another lane's copies as it was (L3). Each
    runs again from the state it started from, on its context with every
    byte no field moth_fn_reads names changed, and ends the same way and
-   leaves the state the same (L18). */
-static void fz_skips(moth_state *s, const moth_chunk *c, uint32_t idx, const moth_fn *fn,
+   leaves the state the same (L18), and so does a function kept, packed
+   and unpacked on `t` (L19). */
+static void fz_skips(moth_state *s, const moth_state *t2, const moth_chunk *c, uint32_t idx, const moth_fn *fn,
                      uint32_t seed, const char *src, size_t size)
 {
     static const uint8_t zero[8 * GEN_MAX_CAPS];
@@ -265,11 +305,16 @@ static void fz_skips(moth_state *s, const moth_chunk *c, uint32_t idx, const mot
     moth_test bt[GEN_WHEN_TESTS];
     moth_input in;
     moth_result r;
-    uint32_t k, i, cpu, n, nb = 0;
-    int rc, skip;
+    uint32_t k, i, cpu, n, n2, nb = 0;
+    moth_fn *twin = 0;
+    int rc, skip, way;
 
     if (fn != 0) {
         t = moth_fn_when(fn, &n);
+        twin = fz_twin(fn, t2);
+        (void)moth_fn_when(twin, &n2);
+        if (n2 != n)
+            abort();
     } else {
         t = moth_chunk_when(c, idx, &n);
         if (n > GEN_WHEN_TESTS)
@@ -299,22 +344,27 @@ static void fz_skips(moth_state *s, const moth_chunk *c, uint32_t idx, const mot
                      memcmp(before, after, nb * sizeof(before[0])) != 0))
             abort();
         fz_state_bytes(s, st[1], sizeof(st[1]), 0);
-        fz_state_bytes(s, st[0], sizeof(st[0]), 1);
         fz_unread(ctx, reads, unread, k + seed);
-        in.ctx = unread;
-        rc2 = fn != 0 ? moth_fn_run(fn, &in, &r2) : fz_raw_run(c, idx, unread, cpu, &r2);
-        fz_state_bytes(s, st[2], sizeof(st[2]), 0);
-        if (rc2 != rc || r2.answer != r.answer || r2.steps != r.steps || r2.fault != r.fault ||
-            r2.lang != r.lang || r2.line != r.line || r2.col != r.col || r2.fault_pc != r.fault_pc ||
-            memcmp(st[1], st[2], ns) != 0)
+        for (way = 0; way < (twin != 0 ? 2 : 1); way++) {
+            fz_state_bytes(s, st[0], sizeof(st[0]), 1);
+            in.ctx = way == 0 ? unread : ctx;
+            rc2 = fn != 0 ? moth_fn_run(way == 0 ? fn : twin, &in, &r2) : fz_raw_run(c, idx, unread, cpu, &r2);
+            fz_state_bytes(s, st[2], sizeof(st[2]), 0);
+            if (rc2 != rc || r2.answer != r.answer || r2.steps != r.steps || r2.fault != r.fault ||
+                r2.lang != r.lang || r2.line != r.line || r2.col != r.col || r2.fault_pc != r.fault_pc ||
+                memcmp(st[1], st[2], ns) != 0)
+                abort();
+        }
+        if (twin != 0 && moth_when_pass(moth_fn_when(twin, &n2), n2, ctx) != moth_when_pass(t, n, ctx))
             abort();
     }
+    moth_fn_free(twin, &A);
 }
 
 /* Compiles and runs `src` against `s`: 0 if it compiled. Each function the
    host took runs with its block as fz_skips says, and each program none of
    them is with a block of zeros. What it left goes in `seen`, if not 0. */
-static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size, fz_seen *seen)
+static int fz_one(moth_state *s, const moth_state *t, uint32_t space, const char *src, size_t size, fz_seen *seen)
 {
     static const moth_lang_limits lim = { 16 << 10, 0, 0, 0 };
     moth_lang_error e;
@@ -340,10 +390,10 @@ static int fz_one(moth_state *s, uint32_t space, const char *src, size_t size, f
         seen->answer = rc == 0 ? r.answer : 0;
     }
     for (i = 0; i < fz_nkept(&keep); i++)
-        fz_skips(s, c, keep.take[i].prog, keep.take[i].fn, i + 1, src, size);
+        fz_skips(s, t, c, keep.take[i].prog, keep.take[i].fn, i + 1, src, size);
     for (i = 1; i < moth_chunk_nprogs(c); i++)
         if (!keep.kept[i])
-            fz_skips(s, c, i, 0, i, src, size);
+            fz_skips(s, t, c, i, 0, i, src, size);
     if (seen != 0)
         seen->n = fz_values(s, seen->v, 32);
     fz_drop(&keep);
@@ -529,20 +579,21 @@ static void fz_ways(const char *src, size_t size)
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     static fz_seen first, last;
-    moth_state *s;
+    moth_state *s, *t;
     char *src;
     moth_name nm;
     uint32_t i;
 
-    if (moth_state_new(&s, &(moth_state_config){ .provider = &pv, .globals = 8, .percpu = 4, .lanes = 2 }, &A) != 0)
-        abort();
+    memset(tables, 0, sizeof(tables));
+    s = fz_state(0);
+    t = fz_state(1);
     /* a copy of its own size, so ASan sees a read past the text */
     src = malloc(size ? size : 1);
     memcpy(src, data, size);
-    if (fz_one(s, 0, src, size, &first) == 0) {
-        (void)fz_one(s, 0, src, size, 0);
+    if (fz_one(s, t, 0, src, size, &first) == 0) {
+        (void)fz_one(s, t, 0, src, size, 0);
         moth_state_forget(s, 0, &A);
-        if (fz_one(s, 1, src, size, &last) != 0 || last.rc != first.rc ||
+        if (fz_one(s, t, 1, src, size, &last) != 0 || last.rc != first.rc ||
             last.answer != first.answer || last.n != first.n ||
             memcmp(last.v, first.v, first.n * sizeof(first.v[0])) != 0)
             abort();
@@ -552,6 +603,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     for (i = 0; moth_state_name(s, i, &nm) == 0; i++)
         if (nm.len == 0 || nm.space != 1)
             abort();
+    moth_state_free(t, &A);
     moth_state_free(s, &A);
     return 0;
 }

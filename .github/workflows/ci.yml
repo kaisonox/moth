@@ -90,7 +90,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [fuzz, fuzz-lang]
+        target: [fuzz, fuzz-lang, fuzz-image]
     steps:
       - uses: actions/checkout@v7
       - name: llvm

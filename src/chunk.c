@@ -159,15 +159,8 @@ static int chunk_build(moth_chunk *c, moth_state *s, gen_comp *g, const moth_all
             }
         p->reads = g->reads[i];
         p->result = gc->answer;
+        chunk_env(&p->env, s, gc->ctx != 0 ? gc->ctx->size : 0, 8 * gc->nblock, g->max_insns, g->max_cost);
         p->env.owner = c;
-        p->env.helpers = s->helpers;
-        p->env.nhelpers = s->nhelpers;
-        p->env.maps = s->mapp;
-        p->env.nmaps = s->nmaps;
-        p->env.ctx_size = gc->ctx != 0 ? gc->ctx->size : 0;
-        p->env.max_insns = g->max_insns;
-        p->env.max_cost = g->max_cost;
-        p->env.cap_size = 8 * gc->nblock;
         if ((r = moth_load(&p->prog, gc->insns, gc->n, &p->env, a, &le)) != MOTH_OK)
             return lang_fail_load(e, r, &le);
         c->nprogs = i + 1;

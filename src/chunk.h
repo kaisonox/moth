@@ -62,6 +62,9 @@ static inline uint32_t gen_ref(const moth_state *s, uint8_t kind, uint32_t idx)
     return idx;
 }
 
+void chunk_env(moth_env *env, const moth_state *s, uint32_t ctx_size, uint32_t cap_size,
+               uint32_t max_insns, uint64_t max_cost);
+
 /* ---- a chunk -------------------------------------------------------------- */
 
 /* A fault the language names, at `pc` in its program, and the place in the
@@ -92,6 +95,17 @@ struct moth_chunk {
     uint32_t nslots;            /* each holding one of those counts */
     uint32_t nprogs;
     chunk_prog progs[];         /* 0 is the top level */
+};
+
+/* A function the host keeps: its program, the block of what it captured, and
+   its when, each test of a name it captured given its value. */
+struct moth_fn {
+    const chunk_prog *p;        /* its chunk's, or `own` */
+    const moth_state *s;        /* what it runs on, which outlives it */
+    chunk_prog *own;            /* the program of one unpacked, and its to unload; else 0 */
+    uint32_t nwhen;
+    moth_test *when;            /* after the block, in the same allocation */
+    uint64_t cap[];
 };
 
 #endif

@@ -23,14 +23,13 @@ int lang_fail(moth_lang_error *e, uint32_t line, uint32_t col, const char *what,
 /* A program of the compiler's that the load refused. */
 int lang_fail_load(moth_lang_error *e, moth_load_err r, const moth_error *le)
 {
-    uint32_t n = 0;
-
     if (r == MOTH_E_COST)
         return lang_fail(e, 0, 0, "a program whose longest run passes the steps a run may take: "
                                   "lower a loop's max, or raise the limits' cost", 0, 0);
-    while (le->what != 0 && le->what[n] != 0)
-        n++;
-    return lang_fail(e, 0, 0, "the VM refused what the compiler made", le->what, n);
+    if (r == MOTH_E_SIZE)
+        return lang_fail(e, 0, 0, "a program past the instructions it may have", 0, 0);
+    return lang_fail(e, 0, 0, "the VM refused what the compiler made", le->what,
+                     le->what != 0 ? lang_len(le->what) : 0);
 }
 
 int lang_eq(const char *a, uint32_t alen, const char *z)
@@ -51,6 +50,15 @@ int lang_same(const char *a, const char *b, uint32_t n)
         if (a[i] != b[i])
             return 0;
     return 1;
+}
+
+uint32_t lang_len(const char *z)
+{
+    uint32_t n = 0;
+
+    while (z[n] != 0)
+        n++;
+    return n;
 }
 
 /* ---- the helpers ---------------------------------------------------------- */
@@ -237,6 +245,22 @@ void moth_state_free(moth_state *s, const moth_alloc *a)
     if (s->helpers != 0)
         a->free(a->ud, s->helpers);
     a->free(a->ud, s);
+}
+
+/* What a program of the state's reaches: the state's helpers and tables, a
+   context and a block of these sizes, and these limits. */
+void chunk_env(moth_env *env, const moth_state *s, uint32_t ctx_size, uint32_t cap_size,
+               uint32_t max_insns, uint64_t max_cost)
+{
+    __builtin_memset(env, 0, sizeof(*env));
+    env->helpers = s->helpers;
+    env->nhelpers = s->nhelpers;
+    env->maps = s->mapp;
+    env->nmaps = s->nmaps;
+    env->ctx_size = ctx_size;
+    env->cap_size = cap_size;
+    env->max_insns = max_insns;
+    env->max_cost = max_cost;
 }
 
 /* ---- its names ------------------------------------------------------------- */

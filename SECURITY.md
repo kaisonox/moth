@@ -46,6 +46,10 @@ A crash, a hang, an out-of-bounds read or write, or a stack overflow in
 - A host that breaks its side of the contract: one that frees a chunk while a
   run is inside it, runs two programs on one lane of a state made with
   `MOTH_LANES_OWNED`, or does not serialize compiles.
+- A packed function made or changed by someone the host does not trust, where
+  its program hands a host function an address: `moth_fn_unpack` trusts its
+  bytes as it does the compiler (`docs/LANGUAGE.md` §10). Bytes that make
+  moth itself, unpacking or running them, leave its regions are one of the above.
 - A chunk that is refused, or a run that ends with a fault, when it should
   have compiled or answered. That is a bug, not a vulnerability: open an
   issue.

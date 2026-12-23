@@ -6,6 +6,7 @@
 #   make cross      aarch64, freestanding, with the flags of a kernel module
 #   make fuzz       libFuzzer on programs for FUZZ_SECONDS (default 60)
 #   make fuzz-lang  libFuzzer on text
+#   make fuzz-image libFuzzer on packed functions
 #   make bench      time per run and per step, -O2, no sanitizer
 #   make same-code  whether the compiler makes the same code as at BASE (HEAD) for every
 #                   chunk of the fuzz corpus: what a refactor must keep
@@ -19,7 +20,9 @@ ifeq ($(origin CC),default)
 CC        := clang
 endif
 BUILD     ?= build
-SRCS      := src/vm.c src/load.c src/map.c src/lex.c src/parse.c src/gen.c src/gen_expr.c src/gen_call.c src/gen_stmt.c src/gen_loop.c src/gen_when.c src/chunk.c src/state.c src/fn.c src/when.c
+SRCS      := src/vm.c src/load.c src/map.c src/lex.c src/parse.c src/gen.c src/gen_expr.c src/gen_call.c src/gen_stmt.c src/gen_loop.c src/gen_when.c src/chunk.c src/state.c src/fn.c src/image.c src/when.c
+# What a host that only runs functions links, without the compiler.
+RUN_SRCS  := src/vm.c src/load.c src/map.c src/state.c src/fn.c src/image.c src/when.c
 HDRS      := include/moth.h include/moth_vm.h src/isa.h src/lang.h src/chunk.h src/gen.h src/gen_int.h
 WARN      := -Wall -Wextra -Werror -Wno-unused-parameter
 FUZZ_SECONDS ?= 60
@@ -60,6 +63,10 @@ cross: $(BUILD)/cross/moth.o
 	@undef=$$(llvm-nm -u $< | awk '{print $$2}' | grep -vxE 'memset|memcpy' || true); \
 	if [ -n "$$undef" ]; then echo "cross: undefined beyond memset/memcpy: $$undef"; exit 1; fi
 	@echo "cross: $< needs only memset and memcpy"
+	@ld.lld -r -o $(BUILD)/cross/run.o $(addprefix $(BUILD)/cross/,$(notdir $(RUN_SRCS:.c=.o)))
+	@undef=$$(llvm-nm -u $(BUILD)/cross/run.o | awk '{print $$2}' | grep -vxE 'memset|memcpy' || true); \
+	if [ -n "$$undef" ]; then echo "cross: running a function needs the compiler: $$undef"; exit 1; fi
+	@echo "cross: $(BUILD)/cross/run.o, to run functions, needs no compiler"
 	@llvm-size $(addprefix $(BUILD)/cross/,$(notdir $(SRCS:.c=.o)))
 
 $(BUILD)/fuzz: $(SRCS) $(HDRS) fuzz/fuzz.c
@@ -80,6 +87,16 @@ fuzz-lang: $(BUILD)/fuzz-lang
 	@mkdir -p $(BUILD)/corpus-lang
 	$(BUILD)/fuzz-lang -max_total_time=$(FUZZ_SECONDS) -max_len=1024 -dict=fuzz/lang.dict \
 	    $(BUILD)/corpus-lang fuzz/seed
+
+$(BUILD)/fuzz-image: $(SRCS) $(HDRS) fuzz/image.c
+	@mkdir -p $(BUILD)
+	$(CC) -std=gnu99 -O1 -g -Iinclude $(WARN) -fsanitize=fuzzer,address,undefined \
+	    -fno-sanitize-recover=all -o $@ $(SRCS) fuzz/image.c
+
+# Its seeds are functions it compiles itself: an input is changes to one.
+fuzz-image: $(BUILD)/fuzz-image
+	@mkdir -p $(BUILD)/corpus-image
+	$(BUILD)/fuzz-image -max_total_time=$(FUZZ_SECONDS) -max_len=96 $(BUILD)/corpus-image
 
 $(BUILD)/bench: $(SRCS) $(HDRS) bench/bench.c test/asm.h
 	@mkdir -p $(BUILD)
@@ -136,4 +153,4 @@ same-code:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test cross fuzz fuzz-lang bench same-code examples linux spdx clean
+.PHONY: all test cross fuzz fuzz-lang fuzz-image bench same-code examples linux spdx clean

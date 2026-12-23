@@ -197,6 +197,33 @@ global, so a host can make it in a few instructions of C:
 - `moth_fn_when` gives a kept function's clauses, each captured name as the value it took: all of them when they fit in 16 tests, otherwise the fewest-test ones, which the program completes.
 - `moth_fn_reads` names every field the function may read, so a host fills a field that costs it a lookup only for a run that reads it.
 
+### Compiled here, run there
+
+A host whose compiler is in one address space, a kernel, and whose
+callbacks also run in another, a process, links no compiler in the second:
+`vm.c`, `load.c`, `map.c`, `state.c`, `fn.c`, `image.c` and `when.c`, about a third
+of the library. A callback crosses as bytes, after the top level has run and
+given it what it captured:
+
+```c
+/* each side: a state over the same memory, mapped where it likes, 0 at first */
+moth_state_config cfg = { .provider = &net, .globals = 64, .percpu = 64, .lanes = ncpu,
+                          .tables = shared };           /* moth_state_tables(&cfg) bytes */
+
+/* the side that compiles: in on_packet, once it is kept */
+uint32_t n = moth_fn_pack(hook, buf, sizeof(buf));      /* what it takes: more than buf holds, and nothing is written */
+
+/* the other: its provider has net.quota, and no net.on_packet */
+moth_fn *f;
+if (moth_fn_unpack(&f, s, buf, n, 0, &alloc, &err) != 0)
+    printf("%s: %.*s\n", err.what, (int)err.namelen, err.name ? err.name : "");
+moth_fn_run(f, &in, &r);                                /* counts in the same seen and bytes */
+```
+
+The program is checked and loaded again there, and host functions are found
+by name. The side that compiled keeps the chunk until the other has freed the
+function. The bytes are trusted as the compiler is (`LANGUAGE.md` §10).
+
 [`include/moth.h`](include/moth.h) is the whole API. It includes
 [`include/moth_vm.h`](include/moth_vm.h), the VM, which a host that loads
 BPF programs of its own includes alone. The host above is whole in
@@ -249,6 +276,7 @@ The language:
 | functions | `fn` with a name at top level, typed, inlined when small with no loop, otherwise compiled once per program and called |
 | host functions | a call; `else` on one that can fail (a value, `return`, or a block that leaves, with `err`); a `u8[N]` filled with `"…"`, passed to one, and tested with `==` and `starts` |
 | callbacks | `fn(e) { … }` passed to a host function; a captured `let` is a constant in an unrolled copy, otherwise a value of a block of up to 8 the host copies per run; its context's fields, any width, sign or byte order, a `u8` array compared with a string; kept with `moth_fn_keep`, run with `moth_fn_run`, whose `moth_result` holds the answer, steps, fault, and the line and column of a fault the language names |
+| another address space | a kept callback packed with `moth_fn_pack` and run with no compiler, `moth_fn_unpack`, on a state over the same memory; not one that hands a callback to a host function |
 | `when` | tests of fields against constants or captured names, with `&&` `\|\|` `!`; read with `moth_fn_when`, tested with `moth_when_pass`, indexed with `moth_hook` (about 20 ns for 100 functions, 50 for 1000); the fields a function may read, by `moth_fn_reads` |
 | refuses | the rest of the language, at its line and column |
 
@@ -276,6 +304,7 @@ make test       # host tests, ASan and UBSan
 make cross      # aarch64, kernel-module flags, no libc; fails on any symbol but memset and memcpy
 make fuzz       # libFuzzer on programs, FUZZ_SECONDS=60
 make fuzz-lang  # libFuzzer on text
+make fuzz-image # libFuzzer on packed callbacks
 make bench      # time per run and per step, -O2, no sanitizer
 make examples   # README's host, which checks its answers
 make linux      # examples/linux, a kernel module, by Kbuild against KDIR

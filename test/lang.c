@@ -4393,6 +4393,345 @@ static void test_tables(void)
     munmap(there, n);
 }
 
+/* The side that runs what another compiled: its provider holds the functions
+   a callback calls and no others, in an order of its own, each its own C
+   function. */
+static uint32_t there_calls;
+
+static uint64_t there_add3(moth_exec *x, uint64_t a, uint64_t b, uint64_t c, uint64_t a4, uint64_t a5)
+{
+    there_calls++;
+    return a + b + c;
+}
+
+static const moth_hostfn there_fns[] = {
+    { .name = "host.cstr", .fn = t_cstr, .cost = 4, .params = { MOTH_V_U64, MOTH_P_U8_ARRAY },
+      .result = MOTH_V_U64, .flags = MOTH_AT_FN | MOTH_FAILS },
+    { .name = "host.read", .fn = t_read, .cost = 2, .params = { MOTH_V_U64 },
+      .result = MOTH_V_U64, .flags = MOTH_AT_FN | MOTH_FAILS },
+    { .name = "host.add3", .fn = there_add3, .cost = 1, .params = { MOTH_V_U64, MOTH_V_U64, MOTH_V_U64 },
+      .result = MOTH_V_U64, .flags = MOTH_AT_FN },
+};
+static const moth_provider there_pv = { there_fns, 3, 0, 0 };
+
+/* An allocator that refuses its `left`-th block and every one after. */
+static void *few_alloc(void *ud, size_t n)
+{
+    int *left = ud;
+
+    return *left > 0 ? (*left)--, malloc(n) : 0;
+}
+
+/* What the state `s` would refuse the function of, and the name it says. */
+static const char *unpack_why(const moth_state *s, const void *image, uint32_t n,
+                              const moth_lang_limits *l, const char *name)
+{
+    moth_lang_error e;
+    moth_fn *f = (moth_fn *)&e;
+
+    if (moth_fn_unpack(&f, s, image, n, l, &A, &e) == 0) {
+        moth_fn_free(f, &A);
+        return "nothing";
+    }
+    if (f != 0 || e.line != 0 || (name != 0) != (e.name != 0) ||
+        (name != 0 && (e.namelen != strlen(name) || memcmp(e.name, name, e.namelen) != 0)))
+        return "the wrong name, line or function";
+    return e.what;
+}
+
+#define UNPACK_WHY(s, image, n, l, name, want) do {                     \
+        const char *why_ = unpack_why(s, image, n, l, name);            \
+        checks++;                                                       \
+        if (strstr(why_, want) == 0) {                                  \
+            fails++;                                                    \
+            printf("%s:%d: refused for: %s\n", __FILE__, __LINE__, why_); \
+        }                                                               \
+    } while (0)
+
+/* The function the host keeps of `src`, compiled against `s`, its chunk in *c. */
+static moth_fn *kept_of(moth_state *s, const char *src, moth_chunk **c, int line)
+{
+    static tuser u;
+    moth_lang_error e;
+    moth_result r;
+
+    memset(&u, 0, sizeof(u));
+    if (moth_compile(c, s, 0, src, strlen(src), 0, &A, &e) != 0) {
+        printf("%s:%d: compile: %u:%u %s\n", __FILE__, line, e.line, e.col, e.what);
+        exit(1);
+    }
+    if (moth_chunk_run(*c, &u, &r) != 0 || u.nkept != 1) {
+        printf("%s:%d: the host kept no function\n", __FILE__, line);
+        exit(1);
+    }
+    return u.fn[0];
+}
+
+static const char pack_src[] =
+    "global n: u64\npercpu bytes: u64\nglobal a: u64[4]\n"
+    "fn total(k: u64) -> u64 {\n"
+    "    let t = 0\n"
+    "    for i in 0..k max 300 { t += i }\n"
+    "    return t\n"
+    "}\n"
+    "let base = host.add3(5, 6, 0)\n"
+    "host.later(1, fn(e) when e.x != base {\n"
+    "    n += 1\n"
+    "    bytes += e.x\n"
+    "    a[e.v(1)] += 2\n"
+    "    let r = host.read(e.x) else 100\n"
+    "    let b: u8[16]\n"
+    "    let len = host.cstr(e.v(0), b) else 0\n"
+    "    if b == \"/system/bin/sh\" { r += 1000 }\n"
+    "    return host.add3(total(e.v(2)), r, len) / e.v(3) + base\n"
+    "})\n";
+
+/* A function packed on one side and unpacked on the other, over one memory
+   at two addresses, ends every run as the first does, the place of a fault
+   in the text included, and each side sees what the other's runs wrote. */
+static void test_pack(void)
+{
+    static const trec in[] = {
+        { 3, { 0, 1, 40, 2 }, 0 },
+        { 11, { 0, 1, 40, 2 }, 0 },     /* its when fails: what it captured */
+        { 9, { 7, 3, 300, 1 }, 0 },     /* both calls that may fail, and the loop's bound */
+        { 1, { 1, 0, 0, 0 }, 0 },       /* / 0 */
+        { 1, { 1, 4, 0, 1 }, 0 },       /* a[4] */
+    };
+    moth_state_config cfg = { .provider = &pv, .globals = 8, .percpu = 2, .lanes = NCPU };
+    size_t tn = moth_state_tables(&cfg);
+    uint8_t *image, *raw, before[1024], after[1024];
+    moth_input run = { 0, 1, 0 };
+    moth_result r, q;
+    moth_lang_error e;
+    moth_state *s, *t;
+    moth_chunk *c;
+    moth_fn *f, *g;
+    void *here, *there;
+    const moth_test *ft, *gt;
+    uint32_t len, i, at, nf, ng;
+    uint64_t v = 0;
+    int faults = 0, left;
+
+    twice_mapped(tn, &here, &there);
+    cfg.tables = here;
+    CHECK_EQ(moth_state_new(&s, &cfg, &A), 0);
+    cfg.tables = there;
+    cfg.provider = &there_pv;
+    CHECK_EQ(moth_state_new(&t, &cfg, &A), 0);
+    f = kept_of(s, pack_src, &c, __LINE__);
+
+    /* the bytes it takes, written where they fit, at any address, and the
+       same whatever lay there: none is left as it was found */
+    len = moth_fn_pack(f, 0, 0);
+    raw = malloc(2 * len + 2);
+    image = raw + 1;
+    memset(raw, 0xa5, 2 * len + 2);
+    CHECK_EQ(moth_fn_pack(f, image, len - 1), len);
+    for (i = 0; i < len && image[i] == 0xa5; i++)
+        ;
+    CHECK_EQ(i, len);
+    CHECK_EQ(moth_fn_pack(f, image, len), len);
+    CHECK_EQ(image[len], 0xa5);
+    memset(image + len, 0x5a, len);
+    CHECK_EQ(moth_fn_pack(f, image + len, len), len);
+    CHECK_EQ(memcmp(image, image + len, len), 0);
+
+    CHECK_EQ(moth_fn_unpack(&g, t, image, len, 0, &A, &e), 0);
+    if (g == 0) {
+        printf("%s\n", e.what);
+        return;
+    }
+    memset(raw, 0, 2 * len + 2);                    /* it keeps nothing of the bytes */
+    CHECK_EQ(moth_fn_result(g), moth_fn_result(f));
+    CHECK_EQ(moth_fn_reads(g), moth_fn_reads(f));
+    ft = moth_fn_when(f, &nf);
+    gt = moth_fn_when(g, &ng);
+    CHECK(nf == 1 && ng == 1 && gt[0].k == 11 && ft[0].k == 11 && gt[0].off == 0 && gt[0].cmp == MOTH_NE);
+    for (i = 0; i < sizeof(in) / sizeof(in[0]); i++) {
+        run.ctx = &in[i];
+        memcpy(before, here, tn);
+        moth_fn_run(f, &run, &r);
+        memcpy(after, here, tn);
+        memcpy(here, before, tn);
+        moth_fn_run(g, &run, &q);
+        CHECK_EQ(memcmp(after, there, tn), 0);
+        CHECK(q.answer == r.answer && q.steps == r.steps && q.fault == r.fault && q.lang == r.lang &&
+              q.line == r.line && q.col == r.col && q.fault_pc == r.fault_pc);
+        CHECK_EQ(moth_when_pass(gt, ng, &in[i]), i != 1);
+        faults += r.lang != MOTH_LANG_NONE;
+        if (i == 0)
+            CHECK_EQ(q.answer, (780 + 13 + 1000 + 14) / 2 + 11);
+        if (i == 3)
+            CHECK(q.lang == MOTH_LANG_DIV0 && q.line == 18);
+        if (i == 4)
+            CHECK(q.lang == MOTH_LANG_RANGE && q.line == 13);
+    }
+    CHECK_EQ(faults, 2);
+    CHECK_EQ(there_calls, 3);                       /* but for the when and a[4] */
+    CHECK(moth_state_elem(s, 0, 0, &v) == 0 && v == 4);         /* n: every run but the when's */
+
+    /* packed again by the side that unpacked it, for a third */
+    CHECK_EQ(moth_fn_pack(g, image, len), len);
+    moth_fn_free(g, &A);
+    CHECK_EQ(moth_fn_unpack(&g, s, image, len, 0, &A, &e), 0);
+    run.ctx = &in[0];
+    CHECK(moth_fn_run(g, &run, &q) == 0 && q.answer == (780 + 13 + 1000 + 14) / 2 + 11);
+    moth_fn_free(g, &A);
+
+    /* no memory, wherever it runs out */
+    for (left = 0;; left++) {
+        int n = left;
+        moth_alloc few = { few_alloc, host_free, &n };
+
+        if (moth_fn_unpack(&g, t, image, len, 0, &few, &e) == 0)
+            break;
+        CHECK(g == 0 && e.what != 0);
+    }
+    CHECK(left > 3);
+    moth_fn_free(g, &A);
+
+    /* cut short, or a byte more */
+    for (i = 0; i < len; i++) {
+        uint8_t *cut = malloc(i ? i : 1);           /* so ASan sees a read past it */
+
+        memcpy(cut, image, i);
+        checks++;
+        if (moth_fn_unpack(&g, t, cut, i, 0, &A, &e) == 0) {
+            fails++;
+            printf("%s:%d: %u of %u bytes unpacked\n", __FILE__, __LINE__, i, len);
+            moth_fn_free(g, &A);
+        }
+        free(cut);
+    }
+    UNPACK_WHY(t, image, len + 1, 0, 0, "cut short");
+    image[0] ^= 2;
+    UNPACK_WHY(t, image, len, 0, 0, "this version of moth");
+    image[0] ^= 2;
+    /* a part changed: its when, 24 bytes a test after the block, moved past
+       its context's last byte, and a name longer than those that follow */
+    at = 64 + 8 * f->p->prog.n + f->p->env.cap_size;
+    for (i = 0; i <= 65; i++) {
+        image[at + 16] = (uint8_t)i;
+        UNPACK_WHY(t, image, len, 0, 0, i <= 56 ? "nothing" : "cut short or changed");
+    }
+    image[at + 16] = 0;
+    at += 24 * nf + 12 * f->p->nplaces;
+    image[at + 7] = 1;
+    UNPACK_WHY(t, image, len, 0, 0, "cut short or changed");
+    image[at + 7] = 0;
+    UNPACK_WHY(t, image, len, &((moth_lang_limits){ .cost = 100 }), 0, "longest run passes");
+    UNPACK_WHY(t, image, len, &((moth_lang_limits){ .insns = 8 }), 0, "past the instructions");
+    UNPACK_WHY(t, image, len, 0, 0, "nothing");
+    moth_fn_free(f, &A);
+    nevery--;
+    moth_chunk_free(c, &A);
+    moth_state_free(t, &A);
+    moth_state_free(s, &A);
+    munmap(here, tn);
+    munmap(there, tn);
+    free(raw);
+}
+
+/* What the side that runs a function has to have in common with the one
+   that compiled it, each thing it lacks refused by name. */
+static void test_unpack_refusals(void)
+{
+    static const struct { moth_hostfn fn; const char *want; } other[] = {
+        { { .name = "host.add", .fn = t_add3, .params = { MOTH_V_U64, MOTH_V_U64, MOTH_V_U64 },
+            .result = MOTH_V_U64, .flags = MOTH_AT_FN }, "does not have" },
+        { { .name = "host.add3", .fn = t_add3, .params = { MOTH_V_U64, MOTH_V_U64 },
+            .result = MOTH_V_U64, .flags = MOTH_AT_FN }, "other parameters" },
+        { { .name = "host.add3", .fn = t_add3, .params = { MOTH_V_U64, MOTH_P_U8_ARRAY },
+            .result = MOTH_V_U64, .flags = MOTH_AT_FN }, "other parameters" },
+        { { .name = "host.add3", .fn = t_add3, .params = { MOTH_V_U64, MOTH_V_U64, MOTH_V_U64 },
+            .result = MOTH_V_S64, .flags = MOTH_AT_FN }, "other parameters" },
+        { { .name = "host.add3", .fn = t_add3, .params = { MOTH_V_U64, MOTH_V_U64, MOTH_V_U64 },
+            .result = MOTH_V_U64, .flags = MOTH_AT_FN | MOTH_FAILS }, "other parameters" },
+        { { .name = "host.add3", .fn = t_add3, .params = { MOTH_V_U64, MOTH_V_U64, MOTH_V_U64 },
+            .result = MOTH_V_U64, .flags = MOTH_AT_TOP }, "top level only" },
+    };
+    static const moth_state_config sizes[] = {
+        { .globals = 5, .percpu = 2, .lanes = 2 }, { .globals = 4, .percpu = 3, .lanes = 2 },
+        { .globals = 4, .percpu = 2, .lanes = 3 }, { .globals = 4 },
+    };
+    /* the host's own hands a function on: a program of its chunk's */
+    static const moth_hostfn nest[] = {
+        { .name = "host.later", .fn = t_later, .cost = 1, .params = { MOTH_V_U64, MOTH_P_FN },
+          .result = MOTH_V_HANDLE, .flags = ANYWHERE, .ctx = &rec },
+    };
+    static const moth_provider nest_pv = { nest, 1, 0, 0 };
+    moth_state_config cfg = { .provider = &pv, .globals = 4, .percpu = 2, .lanes = 2 };
+    uint8_t image[1024];
+    moth_state *s, *t;
+    moth_chunk *c;
+    moth_fn *f;
+    uint32_t i, len, owned;
+
+    /* a host function not as it was where the function was compiled */
+    CHECK_EQ(moth_state_new(&s, &cfg, &A), 0);
+    f = kept_of(s, "host.later(1, fn(e) { return host.add3(e.x, 1, 2) })", &c, __LINE__);
+    len = moth_fn_pack(f, image, sizeof(image));
+    CHECK(len != 0 && len <= sizeof(image));
+    for (i = 0; i < sizeof(other) / sizeof(other[0]); i++) {
+        moth_provider p = { &other[i].fn, 1, 0, 0 };
+
+        cfg.provider = &p;
+        CHECK_EQ(moth_state_new(&t, &cfg, &A), 0);
+        UNPACK_WHY(t, image, len, 0, "host.add3", other[i].want);
+        moth_state_free(t, &A);
+    }
+    cfg.provider = 0;                               /* none at all */
+    CHECK_EQ(moth_state_new(&t, &cfg, &A), 0);
+    UNPACK_WHY(t, image, len, 0, "host.add3", "does not have");
+    moth_state_free(t, &A);
+    /* a state of other tables */
+    for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        cfg = sizes[i];
+        cfg.provider = &there_pv;
+        CHECK_EQ(moth_state_new(&t, &cfg, &A), 0);
+        UNPACK_WHY(t, image, len, 0, 0, "other globals, percpu or lanes");
+        moth_state_free(t, &A);
+    }
+    moth_fn_free(f, &A);
+    nevery--;
+    moth_chunk_free(c, &A);
+    moth_state_free(s, &A);
+
+    /* plain adds go only where a lane is one run's alone: atomics anywhere,
+       and a function that adds to no percpu value too */
+    cfg = (moth_state_config){ .provider = &pv, .globals = 4, .percpu = 2, .lanes = 2 };
+    CHECK_EQ(moth_state_new(&t, &cfg, &A), 0);
+    for (owned = 0; owned < 2; owned++) {
+        cfg.flags = owned ? MOTH_LANES_OWNED : 0;
+        CHECK_EQ(moth_state_new(&s, &cfg, &A), 0);
+        f = kept_of(s, "percpu p: u64\nhost.later(1, fn(e) { p += 1 })", &c, __LINE__);
+        len = moth_fn_pack(f, image, sizeof(image));
+        UNPACK_WHY(t, image, len, 0, 0, owned ? "owns its lanes" : "nothing");
+        UNPACK_WHY(s, image, len, 0, 0, "nothing");
+        moth_fn_free(f, &A);
+        nevery--;
+        moth_chunk_free(c, &A);
+        f = kept_of(s, "global g: u64\nhost.later(1, fn(e) { g += 1 })", &c, __LINE__);
+        len = moth_fn_pack(f, image, sizeof(image));
+        UNPACK_WHY(t, image, len, 0, 0, "nothing");
+        moth_fn_free(f, &A);
+        nevery--;
+        moth_chunk_free(c, &A);
+        moth_state_free(s, &A);
+    }
+    moth_state_free(t, &A);
+
+    cfg = (moth_state_config){ .provider = &nest_pv };
+    CHECK_EQ(moth_state_new(&s, &cfg, &A), 0);
+    f = kept_of(s, "host.later(1, fn(e) { host.later(2, fn(d) { return d.x })\nreturn 0 })", &c, __LINE__);
+    CHECK_EQ(moth_fn_pack(f, image, sizeof(image)), 0);
+    moth_fn_free(f, &A);
+    nevery--;
+    moth_chunk_free(c, &A);
+    moth_state_free(s, &A);
+}
+
 int main(void)
 {
     test_expressions();
@@ -4445,6 +4784,8 @@ int main(void)
     test_chain();
     test_limits();
     test_tables();
+    test_pack();
+    test_unpack_refusals();
     printf("lang: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

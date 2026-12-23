@@ -75,15 +75,6 @@ int moth_chunk_run(moth_chunk *c, void *user, moth_result *r)
 
 /* ---- a function the host keeps -------------------------------------------- */
 
-/* Its program, the block of what it captured, and its when, each test of a
-   name it captured given its value. */
-struct moth_fn {
-    const chunk_prog *p;        /* its chunk's */
-    uint32_t nwhen;
-    moth_test *when;            /* after the block, in the same allocation */
-    uint8_t cap[];
-};
-
 int moth_fn_keep(moth_fn **out, const moth_exec *x, uint64_t prog, uint64_t cap, const moth_alloc *a)
 {
     const moth_chunk *c = x->prog != 0 && x->prog->env != 0 ? x->prog->env->owner : 0;
@@ -101,8 +92,10 @@ int moth_fn_keep(moth_fn **out, const moth_exec *x, uint64_t prog, uint64_t cap,
     if ((f = a->alloc(a->ud, sizeof(*f) + size + p->nwhen * sizeof(*f->when))) == 0)
         return -1;
     f->p = p;
+    f->s = c->s;
+    f->own = 0;
     f->nwhen = p->nwhen;
-    f->when = (moth_test *)(f->cap + size);    /* the block is a multiple of 8 bytes */
+    f->when = (moth_test *)((uint8_t *)f->cap + size);  /* the block is a multiple of 8 bytes */
     if (size != 0)
         __builtin_memcpy(f->cap, (const void *)(uintptr_t)cap, size);
     moth_when_bind(p->when, p->nwhen, size != 0 ? f->cap : 0, f->when);
@@ -133,6 +126,9 @@ uint64_t moth_fn_reads(const moth_fn *f)
 
 void moth_fn_free(moth_fn *f, const moth_alloc *a)
 {
-    if (f != 0)
-        a->free(a->ud, f);
+    if (f == 0)
+        return;
+    if (f->own != 0)
+        moth_unload(&f->own->prog, a);
+    a->free(a->ud, f);
 }

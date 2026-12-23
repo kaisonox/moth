@@ -144,6 +144,7 @@ static inline int lang_too_deep(uintptr_t floor)
 
 int lang_eq(const char *a, uint32_t alen, const char *z);    /* a[0..alen) == z */
 int lang_same(const char *a, const char *b, uint32_t n);    /* memcmp(a, b, n) == 0 */
+uint32_t lang_len(const char *z);                           /* strlen(z) */
 
 /* ---- compiling ------------------------------------------------------------ */
 
@@ -208,6 +209,7 @@ static inline uint32_t lang_field_width(uint8_t type, int *sg)
 
 /* The helper id of the provider's host function i. */
 #define LANG_HOSTFN_ID(i)   ((int32_t)(i) + 1)
+#define LANG_HOSTFN_AT(id)  ((uint32_t)(id) - 1)        /* and back */
 
 #define LANG_H_FAULT    (MOTH_LANG_HELPERS + 1)     /* r1: a moth_lang_fault */
 #define LANG_H_SUM      (MOTH_LANG_HELPERS + 2)     /* r1: a percpu slot; r0: its sum */

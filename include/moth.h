@@ -12,8 +12,10 @@
 
 /* The shape of this API, for code built against more than one: 1, a
    provider is one table of moth_hostfn; 2, a state is made from a
-   moth_state_config; 3, this header is moth.h, and the VM's moth_vm.h. */
-#define MOTH_LANG_API   3
+   moth_state_config; 3, this header is moth.h, and the VM's moth_vm.h;
+   4, a state's values may lie in the host's memory, and a function is packed
+   and unpacked. */
+#define MOTH_LANG_API   4
 
 /* ---- what the embedder provides ------------------------------------------ */
 
@@ -191,8 +193,9 @@ typedef struct moth_state_config {
    and its `tables`; 0 for a config it cannot make.
 
    Two states over one memory, in one address space or each in its own, made
-   with the same `globals`, `percpu` and `lanes`, hold the same values. Slots are
-   given by a compile, so only one of them is compiled against. */
+   with the same `globals`, `percpu` and `lanes`, hold the same values: how a
+   function compiled against one runs on the other (moth_fn_unpack). Slots are given
+   by a compile, so only one of them is compiled against. */
 size_t moth_state_tables(const moth_state_config *cfg);
 
 /* 0, or -1 for a config it cannot make, a host function the provider
@@ -314,8 +317,9 @@ int moth_when_pass(const moth_test *t, uint32_t n, const void *ctx);
 
 /* A function a host function took, kept: its program, a copy of the block
    of what it captured, and its `when` as tests on its context, each that
-   compares with a name it captured given that name's value. It reads the
-   chunk it came from, which outlives it. */
+   compares with a name it captured given that name's value. One moth_fn_keep
+   gave reads the chunk it came from, which outlives it; one moth_fn_unpack
+   gave holds all of it, but for the state it runs on. */
 typedef struct moth_fn moth_fn;
 
 /* Inside the helper of a host function, run as `x`, that was handed a
@@ -353,6 +357,42 @@ const moth_test *moth_fn_when(const moth_fn *f, uint32_t *n);
 uint64_t moth_fn_reads(const moth_fn *f);
 
 void moth_fn_free(moth_fn *f, const moth_alloc *a);
+
+/* ---- a function in another address space ---------------------------------- */
+
+/* A function compiled in one address space runs in another, which holds no
+   compiler: the VM's sources, state.c, fn.c, image.c and when.c. One side
+   compiles, runs the top level and keeps the function, whose block is
+   filled only then, and packs it into bytes that hold no address. The other
+   unpacks them against a state of its own over the same `tables`, and has a
+   moth_fn as any other.
+
+   The bytes are for a side built from the same version of moth on the same
+   machine. They are trusted as the compiler is: what a program computes, it
+   hands to the host's functions, an address among it. So a host takes them
+   from no one it would not take a program from. */
+
+/* The function into `out`: the bytes it takes, written only where they are
+   at most `room`; or 0 for one that hands a function to a host function,
+   which is not packed. */
+uint32_t moth_fn_pack(const moth_fn *f, void *out, uint32_t room);
+
+/* The function moth_fn_pack wrote, `len` bytes at `image`, to run on `s`,
+   which outlives it. 0, or -1 and why in *e, with no line, the text being the
+   other side's, and with `name` in `image` where it is about a host function.
+
+   `s` is a state made with the same `globals`, `percpu` and `lanes`, over the
+   same memory, or the function finds other values than its chunk's. The host
+   functions it calls are found in its provider by name, each with the same
+   parameters, result and MOTH_FAILS, and MOTH_AT_FN; the provider needs no others.
+   One that uses a percpu value and was compiled with MOTH_LANES_OWNED needs
+   it of `s` too. It is loaded again, against the instructions and the cost of
+   `lim`, or their defaults, and each host function at this side's cost.
+
+   The chunk it was compiled in holds its slots of the state: that side frees
+   it only once this one has freed the function. */
+int moth_fn_unpack(moth_fn **out, const moth_state *s, const void *image, uint32_t len,
+                   const moth_lang_limits *lim, const moth_alloc *a, moth_lang_error *e);
 
 /* The functions on one event, each with its `when`, indexed: an event finds
    the ones its context passes without testing every one. One field, read
