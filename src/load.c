@@ -969,6 +969,35 @@ out:
     return r;
 }
 
+/* What each step above writes into the program's own copy, taken back: every
+   field it writes was refused unless it was 0, or says on its own what it
+   was. A second slot of a 64-bit immediate, its op 0, is as it was. */
+moth_insn moth_prog_insn(const moth_prog *p, uint32_t pc)
+{
+    moth_insn in = p->insns[pc];
+    uint32_t cls = ISA_CLASS(in.op), mode = ISA_MODE(in.op);
+
+    if (cls == ISA_LDX || cls == ISA_ST || cls == ISA_STX) {
+        if (mode == ISA_PROVEN)
+            mode = ISA_MEM;
+        else if (mode == ISA_PROVEN_X)
+            mode = cls == ISA_LDX ? ISA_MEMSX : ISA_ATOMIC;
+        in.op = (uint8_t)((in.op & ~0xe0) | mode);
+    } else if (load_is_call(&in)) {
+        in.regs = (uint8_t)(in.regs & 0xf0);
+        in.off = 0;
+        in.imm -= (int32_t)pc + 1;
+    } else if (in.op == (ISA_JMP | ISA_K | ISA_CALL)) {
+        in.imm = p->env->helpers[in.imm].id;
+    } else if (load_is_loop(&in)) {
+        in.regs = (uint8_t)ISA_DST(&in);
+    } else if (load_is_next(&in)) {
+        in.regs = (uint8_t)ISA_DST(&in);
+        in.imm = 0;
+    }
+    return in;
+}
+
 void moth_unload(moth_prog *p, const moth_alloc *a)
 {
     if (p->insns != 0)

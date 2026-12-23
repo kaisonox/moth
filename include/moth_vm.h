@@ -46,7 +46,8 @@ typedef struct moth_map {
     uint64_t len;               /* bytes one run can reach */
     uint64_t stride;            /* bytes between two lanes' copies, whole lines */
     uint8_t *data;              /* the first copy, on a line of its own */
-    void *mem;                  /* the block the allocator gave, data inside it */
+    void *mem;                  /* the block the allocator gave, data inside it; 0 for a map over
+                                   memory of the embedder's */
 } moth_map;
 
 struct moth_exec;
@@ -86,8 +87,23 @@ typedef struct moth_env {
 
 /* ---- maps ---------------------------------------------------------------- */
 
+#define MOTH_MAP_LINE   64      /* a map's data starts on a line of this many bytes, and so
+                                   does each lane's copy */
+
 int moth_map_init(moth_map *m, moth_map_type type, uint32_t value_size,
                   uint32_t max_entries, uint32_t nlanes, const moth_alloc *a);
+
+/* The bytes of data moth_map_init would allocate for such a map, whole lines;
+   0 for one it refuses. */
+uint64_t moth_map_bytes(moth_map_type type, uint32_t value_size, uint32_t max_entries, uint32_t nlanes);
+
+/* The same map over `data`, that many bytes the embedder has, on a line of
+   its own: memory another map may be over too, in this address space or
+   another's, a program on either seeing what one on the other wrote. It is
+   left as it is found, 0 where the embedder cleared it, and moth_map_fini
+   does not free it. 0, or -1. */
+int moth_map_over(moth_map *m, moth_map_type type, uint32_t value_size, uint32_t max_entries,
+                  uint32_t nlanes, void *data);
 void moth_map_fini(moth_map *m, const moth_alloc *a);
 /* The value a program on `lane` sees at `idx`, or 0. `lane` is ignored for
    an array every run shares. */
@@ -134,6 +150,11 @@ typedef struct moth_prog {
 moth_load_err moth_load(moth_prog *p, const moth_insn *insns, uint32_t n,
                         const moth_env *env, const moth_alloc *a, moth_error *e);
 void moth_unload(moth_prog *p, const moth_alloc *a);
+
+/* Instruction `pc`, below p->n, as moth_load was given it, where p->insns holds
+   what the load made of it for p's env: a program read out so loads again, against
+   another env or in another address space. */
+moth_insn moth_prog_insn(const moth_prog *p, uint32_t pc);
 
 /* ---- run ----------------------------------------------------------------- */
 

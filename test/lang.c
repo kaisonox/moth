@@ -5,10 +5,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include "moth.h"
 #include "../src/isa.h"
-#include "../src/lang.h"
+#include "../src/chunk.h"
 
 static int checks, fails;
 
@@ -209,6 +211,15 @@ static const moth_lang_limits lim = { 0, 0, 0, 0 };
 
 /* ---- harness -------------------------------------------------------------- */
 
+/* A state against `pv`, in memory of the allocator's. */
+static int new_state(moth_state **s, uint32_t globals, uint32_t percpu, uint32_t lanes, uint32_t flags)
+{
+    moth_state_config cfg = { .provider = &pv, .globals = globals, .percpu = percpu,
+                              .lanes = lanes, .flags = flags };
+
+    return moth_state_new(s, &cfg, &A);
+}
+
 /* One state for the chunks a test holds at once, made for the first and
    freed with the last, so each test starts from an empty one. */
 static moth_state *S;
@@ -218,7 +229,7 @@ static moth_chunk *compile(const char *src, moth_lang_error *e)
 {
     moth_chunk *c;
 
-    if (S == 0 && moth_state_new(&S, &(moth_state_config){ &pv, 32, 32, NCPU, 0 }, &A) != 0) {
+    if (S == 0 && new_state(&S, 32, 32, NCPU, 0) != 0) {
         printf("%s:%d: no state\n", __FILE__, __LINE__);
         exit(1);
     }
@@ -527,7 +538,7 @@ static void test_insns_limit(void)
     for (i = 0; i < 1500; i++)
         len += (size_t)sprintf(src + len, "s += 1\n");
     len += (size_t)sprintf(src + len, "return s");
-    if (moth_state_new(&s, &(moth_state_config){ &pv, 4, 0, 1, 0 }, &A) != 0)
+    if (new_state(&s, 4, 0, 1, 0) != 0)
         return;
     CHECK(moth_compile(&c, s, 0, src, len, &dflt, &A, &e) != 0);
     CHECK(e.what != 0 && strstr(e.what, "past the instructions it may have") != 0);
@@ -3076,7 +3087,7 @@ static void test_limits(void)
         n = 0;
         for (i = 0; i < 60; i++)
             n += sprintf(buf + n, "let v%d = %d + %d * %d\n", i, i, i, i);
-        CHECK(moth_state_new(&s, &(moth_state_config){ &pv, 1, 0, 1, 0 }, &A) == 0);
+        CHECK(new_state(&s, 1, 0, 1, 0) == 0);
         CHECK(moth_compile(&c, s, 0, buf, (size_t)n, &small, &A, &e) != 0);
         CHECK(e.what != 0 && strstr(e.what, "arena") != 0);
         moth_state_free(s, &A);
@@ -3090,7 +3101,7 @@ static void test_limits(void)
         moth_state *s;
         uint64_t r = 0;
 
-        CHECK(moth_state_new(&s, &(moth_state_config){ &pv, 1, 0, 1, 0 }, &A) == 0);
+        CHECK(new_state(&s, 1, 0, 1, 0) == 0);
         CHECK(moth_compile(&c, s, 0, "6 * 7", 5, 0, &A, &e) == 0);
         CHECK(top_run(c, 0, &r) == 0);
         CHECK_EQ(r, 42);
@@ -3114,7 +3125,7 @@ static void test_limits(void)
         for (i = 0; i < 30; i++)
             buf[n++] = ')';
         buf[n] = 0;
-        CHECK(moth_state_new(&s, &(moth_state_config){ &pv, 1, 0, 1, 0 }, &A) == 0);
+        CHECK(new_state(&s, 1, 0, 1, 0) == 0);
         CHECK(moth_compile(&c, s, 0, buf, (size_t)n, &tight, &A, &e) != 0);
         CHECK(e.what != 0 && strstr(e.what, "compiler's stack") != 0);
         CHECK(moth_compile(&c, s, 0, buf, (size_t)n, &roomy, &A, &e) == 0);
@@ -3211,7 +3222,7 @@ static void test_state(void)
     trec ctx;
 
     memset(&ctx, 0, sizeof(ctx));
-    CHECK(moth_state_new(&s, &(moth_state_config){ &pv, 3, 1, NCPU, 0 }, &A) == 0);
+    CHECK(new_state(&s, 3, 1, NCPU, 0) == 0);
 
     /* a counter goes on through a rerun; the program a host already holds
        writes the same slot as the new one */
@@ -3280,7 +3291,7 @@ static void test_state(void)
     moth_state_free(s, &A);
 
     /* a state of no percpu value has no table for one, and any CPU runs */
-    CHECK(moth_state_new(&s, &(moth_state_config){ &pv, 1, 0, 0, 0 }, &A) == 0);
+    CHECK(new_state(&s, 1, 0, 0, 0) == 0);
     REFUSE_IN(s, "percpu q: u64", 1, 8, "no more percpu values");
     if ((a = compile_in(s, 0, "global g: u64\nhost.later(1, fn(e) { g += 1 })", __LINE__)) != 0) {
         CHECK_EQ(top_run(a, &u, &r), 0);
@@ -3290,7 +3301,7 @@ static void test_state(void)
     }
     moth_state_free(s, &A);
 
-    CHECK(moth_state_new(&s, &(moth_state_config){ &pv, 1, 1, 0, 0 }, &A) != 0);   /* percpu values need a CPU */
+    CHECK(new_state(&s, 1, 1, 0, 0) != 0);   /* percpu values need a CPU */
 }
 
 /* Runs the top level of `src` against `s`, which ends with the fault the
@@ -3328,7 +3339,7 @@ static void test_state_arrays(void)
     uint32_t i;
 
     memset(&ctx, 0, sizeof(ctx));
-    CHECK(moth_state_new(&s, &(moth_state_config){ &pv, 16, 9, NCPU, 0 }, &A) == 0);
+    CHECK(new_state(&s, 16, 9, NCPU, 0) == 0);
 
     /* a histogram: each CPU adds to its own copy, the top level reads the sum */
     if ((a = compile_in(s, 0, hist, __LINE__)) == 0)
@@ -3402,7 +3413,7 @@ static void test_state_arrays(void)
 
     /* slots given again: an array takes a run of free ones, at 0, and none
        when the free ones are not one after another */
-    CHECK(moth_state_new(&s, &(moth_state_config){ &pv, 4, 0, 1, 0 }, &A) == 0);
+    CHECK(new_state(&s, 4, 0, 1, 0) == 0);
     CHECK_EQ(RUN_SP(s, 1, "global a3: u64[3]\na3[2] = 9\nreturn a3[2]"), 9);
     CHECK_EQ(RUN_SP(s, 2, "global one: u64 = 1\nreturn one"), 1);
     moth_state_forget(s, 1, &A);                        /* slots 0, 1, 2 free */
@@ -3480,9 +3491,9 @@ static void test_lanes(void)
     uint64_t r;
     uint32_t i;
 
-    CHECK(moth_state_new(&s, &(moth_state_config){ &pv, 1, 1, 1, 2 }, &A) != 0);       /* no such flag */
-    CHECK(moth_state_new(&s, &(moth_state_config){ &pv, 4, 4, NCPU, 0 }, &A) == 0);
-    CHECK(moth_state_new(&plain, &(moth_state_config){ &pv, 4, 4, NCPU, MOTH_LANES_OWNED }, &A) == 0);
+    CHECK(new_state(&s, 1, 1, 1, 2) != 0);       /* no such flag */
+    CHECK(new_state(&s, 4, 4, NCPU, 0) == 0);
+    CHECK(new_state(&plain, 4, 4, NCPU, MOTH_LANES_OWNED) == 0);
     if ((a = compile_in(s, 0, src, __LINE__)) == 0 || (b = compile_in(plain, 0, src, __LINE__)) == 0)
         return;
     /* the four adds by an atomic each, where the host owning its lanes leaves only the global's */
@@ -3568,8 +3579,7 @@ static void test_lane_sum(void)
         moth_result res;
         int bad = 0;
 
-        CHECK(moth_state_new(&s, &(moth_state_config){ &pv, 4, 4, NCPU, owned ? MOTH_LANES_OWNED : 0 },
-                             &A) == 0);
+        CHECK(new_state(&s, 4, 4, NCPU, owned ? MOTH_LANES_OWNED : 0) == 0);
         if ((c = compile_in(s, 0, src, __LINE__)) == 0 || (rd = compile_in(s, 0, "return sc", __LINE__)) == 0)
             return;
         CHECK_EQ(top_run(c, &u, &r), 0);
@@ -3631,8 +3641,7 @@ static void test_lane_read(void)
         trec ctx;
         uint64_t r;
 
-        CHECK(moth_state_new(&s, &(moth_state_config){ &pv, 4, 8, NCPU, owned ? MOTH_LANES_OWNED : 0 },
-                             &A) == 0);
+        CHECK(new_state(&s, 4, 8, NCPU, owned ? MOTH_LANES_OWNED : 0) == 0);
         if ((c = compile_in(s, 0, src, __LINE__)) == 0) {
             moth_state_free(s, &A);
             return;
@@ -3688,7 +3697,7 @@ static void test_fn_per_chunk(void)
 {
     moth_state *s;
 
-    CHECK(moth_state_new(&s, &(moth_state_config){ &pv, 4, 0, NCPU, 0 }, &A) == 0);
+    CHECK(new_state(&s, 4, 0, NCPU, 0) == 0);
 
     /* a chunk's own function, and no name of it in the state */
     CHECK_EQ(RUN_IN(s, "fn weigh(v: u64) -> u64 { return v * 3 }\nreturn weigh(4)"), 12);
@@ -3742,7 +3751,7 @@ static void test_spaces(void)
     uint64_t r;
 
     memset(&ctx, 0, sizeof(ctx));
-    CHECK(moth_state_new(&s, &(moth_state_config){ &pv, 5, 2, NCPU, 0 }, &A) == 0);
+    CHECK(new_state(&s, 5, 2, NCPU, 0) == 0);
 
     /* one name in two spaces is two names, of any types */
     CHECK_EQ(RUN_SP(s, 1, "global n: u64 = 5\npercpu p: u64\nreturn n"), 5);
@@ -3797,7 +3806,7 @@ static void test_slot_reuse(void)
     uint32_t cpu;
 
     memset(&ctx, 0, sizeof(ctx));
-    CHECK(moth_state_new(&s, &(moth_state_config){ &pv, 2, 1, NCPU, 0 }, &A) == 0);
+    CHECK(new_state(&s, 2, 1, NCPU, 0) == 0);
 
     /* a unit that is loaded, run, and unloaded, again and again, each time
        in a space of its own: past the table's size */
@@ -4300,7 +4309,7 @@ static void test_hostfn_table(void)
 
     for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         p.fns = &bad[i];
-        CHECK_EQ(moth_state_new(&s, &(moth_state_config){ &p, 1, 0, 1, 0 }, &A), -1);
+        CHECK_EQ(moth_state_new(&s, &(moth_state_config){ .provider = &p, .globals = 1 }, &A), -1);
     }
     /* no provider is one of no functions and no constants */
     CHECK_EQ(moth_state_new(&s, &(moth_state_config){ .globals = 1 }, &A), 0);
@@ -4312,7 +4321,7 @@ static void test_hostfn_table(void)
         moth_state_free(s, &A);
     }
     p.fns = good;
-    CHECK_EQ(moth_state_new(&s, &(moth_state_config){ &p, 1, 0, 1, 0 }, &A), 0);
+    CHECK_EQ(moth_state_new(&s, &(moth_state_config){ .provider = &p, .globals = 1 }, &A), 0);
     if (s != 0) {
         moth_lang_error e;
         moth_result r;
@@ -4325,6 +4334,63 @@ static void test_hostfn_table(void)
         }
         moth_state_free(s, &A);
     }
+}
+
+/* ---- two address spaces ---------------------------------------------------- */
+
+/* One memory at two addresses, as two address spaces see one they share:
+   `n` bytes of 0 at *a and at *b. */
+static void twice_mapped(size_t n, void **a, void **b)
+{
+    FILE *f = tmpfile();
+
+    if (f == 0 || ftruncate(fileno(f), (off_t)n) != 0 ||
+        (*a = mmap(0, n, PROT_READ | PROT_WRITE, MAP_SHARED, fileno(f), 0)) == MAP_FAILED ||
+        (*b = mmap(0, n, PROT_READ | PROT_WRITE, MAP_SHARED, fileno(f), 0)) == MAP_FAILED) {
+        printf("%s:%d: no shared memory\n", __FILE__, __LINE__);
+        exit(1);
+    }
+    fclose(f);
+}
+
+/* A state's values in the host's memory: another state over it reads what
+   the first wrote, it outlives both, and it is not cleared. */
+static void test_tables(void)
+{
+    static const char text[] = "global a: u64[9]\na[8] = 77";
+    moth_state_config cfg = { .provider = &pv, .globals = 9, .percpu = 3, .lanes = NCPU };
+    size_t n = moth_state_tables(&cfg);
+    void *here, *there;
+    moth_state *s, *t;
+    moth_lang_error e;
+    moth_result r;
+    moth_chunk *c;
+    uint64_t v = 0;
+
+    CHECK_EQ(n, 128 + 64 * NCPU);                   /* 72 bytes of globals, 24 a lane, in lines */
+    CHECK_EQ(moth_state_tables(&(moth_state_config){ .globals = 0 }), 64);
+    CHECK_EQ(moth_state_tables(&(moth_state_config){ .percpu = 1 }), 0);        /* no lane */
+    CHECK_EQ(moth_state_tables(&(moth_state_config){ .globals = 65537 }), 0);
+    CHECK_EQ(moth_state_tables(&(moth_state_config){ .percpu = 65536, .lanes = UINT32_MAX }), 0);
+
+    twice_mapped(n, &here, &there);
+    cfg.tables = (uint8_t *)here + 8;
+    CHECK_EQ(moth_state_new(&s, &cfg, &A), -1);     /* not on a line */
+    cfg.tables = here;
+    CHECK_EQ(moth_state_new(&s, &cfg, &A), 0);
+    CHECK_EQ(moth_compile(&c, s, 0, text, sizeof(text) - 1, 0, &A, &e), 0);
+    CHECK_EQ(moth_chunk_run(c, 0, &r), 0);
+    cfg.tables = there;
+    CHECK_EQ(moth_state_new(&t, &cfg, &A), 0);      /* and leaves what is there */
+    CHECK_EQ(*((uint64_t *)moth_map_value(&t->maps[MOTH_K_GLOBAL], 0, 0) + 8), 77);
+    *((uint64_t *)moth_map_value(&t->maps[MOTH_K_GLOBAL], 0, 0) + 8) = 78;
+    CHECK(moth_state_elem(s, 0, 8, &v) == 0 && v == 78);
+    moth_state_free(t, &A);
+    moth_chunk_free(c, &A);
+    moth_state_free(s, &A);
+    CHECK_EQ(((uint64_t *)here)[8], 78);
+    munmap(here, n);
+    munmap(there, n);
 }
 
 int main(void)
@@ -4378,6 +4444,7 @@ int main(void)
     test_refusals();
     test_chain();
     test_limits();
+    test_tables();
     printf("lang: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

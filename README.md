@@ -211,6 +211,7 @@ in [`examples/linux`](examples/linux).
 | supplies | `memset` and `memcpy` |
 | holds the CPU | for the whole of a run that reaches a per-lane map. moth reads `lane` once |
 | keeps the env | alive for as long as any program loaded against it |
+| shares the state | or not: its values lie in the allocator's memory, or in the host's `tables`, which another address space's state may lie over too |
 | keeps the state | made by `moth_state_new` and outliving every chunk compiled against it. Compiling, `moth_state_forget` and reading names are the host's to serialize; `moth_chunk_free` may run in any thread, even during a compile, once no run is inside the chunk |
 | bounds a helper | its `cost` is what the load counts it as; nothing measures it |
 | bounds the compiler | `moth_lang_limits`: the bytes of its tree, its stack, the instructions in one program (4096, up to 32768), the steps of the longest run (2²⁰ by default), and each nesting |

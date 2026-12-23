@@ -194,7 +194,8 @@ static void test_lang(void)
     struct event ev;
     int rc;
 
-    if (moth_state_new(&s, &(moth_state_config){ &provider, 8, 8, 2, 0 }, &alloc) != 0) {
+    if (moth_state_new(&s, &(moth_state_config){ .provider = &provider, .globals = 8, .percpu = 8,
+                                                 .lanes = 2 }, &alloc) != 0) {
         check(0, "lang: a state");
         return;
     }

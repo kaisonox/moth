@@ -333,7 +333,8 @@ static void lang_case(const char *name, const char *what, const char *src, uint3
     moth_lang_error e;
     moth_result r;
 
-    if (moth_state_new(&s, &(moth_state_config){ &net, 16, 16, 4, flags }, &A) != 0)
+    if (moth_state_new(&s, &(moth_state_config){ .provider = &net, .globals = 16, .percpu = 16,
+                                                 .lanes = 4, .flags = flags }, &A) != 0)
         exit(1);
     if (moth_compile(&c, s, 0, src, strlen(src), 0, &A, &e) != 0) {
         printf("%s: %u:%u: %s\n", name, e.line, e.col, e.what);
@@ -411,7 +412,8 @@ static void threads_case(const char *name, const char *what, const char *src, ui
     double best = 0;
     int round, i;
 
-    if (moth_state_new(&s, &(moth_state_config){ &net, 4, 4, THREADS, flags }, &A) != 0 ||
+    if (moth_state_new(&s, &(moth_state_config){ .provider = &net, .globals = 4, .percpu = 4,
+                                                 .lanes = THREADS, .flags = flags }, &A) != 0 ||
         moth_compile(&c, s, 0, src, strlen(src), 0, &A, &e) != 0 || moth_chunk_run(c, 0, &r) != 0)
         exit(1);
     for (round = 0; round < ROUNDS; round++) {

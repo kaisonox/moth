@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* libFuzzer: any bytes as a program. What the load accepts must run to EXIT or
    to a fault, inside its regions, under ASan and UBSan: an access the load
-   proved is made with no check at all, so ASan is what sees one it got wrong. */
+   proved is made with no check at all, so ASan is what sees one it got wrong.
+   And what it made of a program reads back as the program. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -52,6 +53,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     if (moth_load(&p, code, n, &env, &A, &e) == MOTH_OK) {
         uint32_t i, calls = 0;
 
+        for (i = 0; i < n; i++) {       /* the program reads out as it was given */
+            moth_insn in = moth_prog_insn(&p, i);
+
+            if (memcmp(&in, &code[i], sizeof(in)) != 0)
+                abort();
+        }
         for (i = 0; i < n; i++)
             if ((p.insns[i].op == (ISA_JMP | ISA_K | ISA_CALL) && ISA_SRCREG(&p.insns[i]) != 0) ||
                 p.insns[i].op == (ISA_JMP | ISA_K | ISA_MOTH_LOOP))

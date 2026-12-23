@@ -412,7 +412,8 @@ static void fz_way_run(fz_way *w, const char *src, size_t size, uint32_t unroll,
     int rc;
 
     memset(w, 0, sizeof(*w));
-    if (moth_state_new(&w->s, &(moth_state_config){ &pv, 8, 4, 2, flags }, &A) != 0)
+    if (moth_state_new(&w->s, &(moth_state_config){ .provider = &pv, .globals = 8, .percpu = 4,
+                                                     .lanes = 2, .flags = flags }, &A) != 0)
         abort();
     if (lang_compile(&c, w->s, 0, src, size, &lim, unroll, &A, &e) != 0) {
         w->refused = e.what;
@@ -533,7 +534,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     moth_name nm;
     uint32_t i;
 
-    if (moth_state_new(&s, &(moth_state_config){ &pv, 8, 4, 2, 0 }, &A) != 0)
+    if (moth_state_new(&s, &(moth_state_config){ .provider = &pv, .globals = 8, .percpu = 4, .lanes = 2 }, &A) != 0)
         abort();
     /* a copy of its own size, so ASan sees a read past the text */
     src = malloc(size ? size : 1);

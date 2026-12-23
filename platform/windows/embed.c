@@ -101,7 +101,7 @@ __declspec(dllexport) int moth_embed_selftest(void)
 
     /* the same answer from text, compiled here */
     memset(&provider, 0, sizeof(provider));
-    if (moth_state_new(&s, &(moth_state_config){ &provider, 1, 0, 1, 0 }, &alloc) != 0)
+    if (moth_state_new(&s, &(moth_state_config){ .provider = &provider, .globals = 1 }, &alloc) != 0)
         return 5;
     if (moth_compile(&c, s, 0, text, sizeof(text) - 1, 0, &alloc, &le) != 0)
         return 6;

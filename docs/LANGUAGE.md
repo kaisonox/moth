@@ -628,16 +628,17 @@ A chunk changes its space by meeting its own names again:
 
 A name only the space has, which the chunk does not mention, is left alone.
 
-**Where the state lives.** A program holds the address of every value it
-names, so nothing in the state moves once a program can reach it:
+**Where the state lives.** A program names each value by its slot in a
+table, which stays the value's while a program can reach it:
 
 | | |
 |---|---|
 | one state | the host makes it, and compiles every chunk against it. A name in it is visible to every later chunk of its space |
 | globals | one table of 8-byte slots, its size fixed when the state is made |
 | percpu values | one table of 8-byte slots for each lane, sized the same way |
+| the tables' memory | the allocator's, or the host's: `tables` in the config, `moth_state_tables` bytes on a line of 64, 0 before the first state over it, neither cleared nor freed by moth. Two states over it hold one set of values, each at its own address, and one alone is compiled against, which gives out the slots |
 | a full table | its slots are each given once, in order; past the last, a slot nothing holds goes to a new name, at 0 on every lane, and an array of N gets the first N one after another that nothing holds. The chunk that declares one name more than that is refused, naming it: an array is refused where the free slots are enough but not one after another |
-| what holds a slot | the name that has it, and each chunk whose programs name it, one each while the chunk lives. A program holds the slot's address, so a name forgotten while a chunk that named it is held keeps its slot for that chunk, which may still write it |
+| what holds a slot | the name that has it, and each chunk whose programs name it, one each while the chunk lives. A program names the slot, so a name forgotten while a chunk that named it is held keeps its slot for that chunk, which may still write it |
 | a chunk that compiles | its new names enter the state, each with a slot of its own, before its top level runs |
 | a chunk refused | no name of it enters the state, and it takes no slot |
 | a function rerun | a new program for the same name reads and writes the same slots, so a counter goes on from where the old one left it |

@@ -80,6 +80,13 @@ instruction, with no step taken, and not at the read, which its path might
 never have reached. `prog->needs_ctx` says which programs these are. A proved
 read of the block is the same, with `x->cap` and `prog->needs_cap`.
 
+The load writes its proofs, a helper's index, a loop's level and a frame's
+size over fields a program given to it must leave 0, or that say on their
+own what they were. So its copy reads back, an instruction at a time, as the
+program it was given: `moth_prog_insn`. The copy holds indexes into one env
+and is no program to load; what it reads back as is, against another env,
+in another address space.
+
 The proof reads each map's size at load: a map keeps the size it had when a
 program was loaded against it, for as long as that program lives. An atomic's
 alignment is still checked at run time.
@@ -103,6 +110,12 @@ run, and take 40 once each lane has lines of its own, as long as threads
 adding to one slot each take (`make bench`'s `t-percpu` with those adds and
 that allocator, on one Ryzen 5 7535HS). Copies 128 bytes apart, for a
 processor that fetches lines in pairs, took no less there.
+
+`moth_map_over` makes the same map over memory of the embedder's, on a line
+of its own, `moth_map_bytes` of it, which it neither clears nor frees. Two
+maps over one memory, at one address or at two, are one map to the programs
+on either: a program names a value by its map and its offset, and the run
+adds them to where its own side has the data.
 
 A lane's copy is written plainly only if no other run holds the lane while
 this one holds a pointer into it, as a CPU with preemption off. That is the embedder's to guarantee. moth reads `lane`
@@ -267,3 +280,4 @@ and one case moving alone is read as where the code fell, not what it does.
 | 8 | An access the load proved lands inside its region | `make test`; `make fuzz` under ASan, which sees the unchecked access, and which fails a proved access that faults |
 | 9 | A call returns to the instruction after it, with `r6` to `r10` as they were; a `NEXT` goes back to its loop's first instruction only while passes remain, of as many as its `LOOP` allowed | `make test`; `make fuzz`, seeded with calls and loops (`fuzz/seed-vm`) |
 | 10 | A program the load accepts costs no more than the env's `max_cost` | the load; `make test` at its edge |
+| 11 | What the load made of a program reads back as the program it was given, whatever the load writes in its copy | `moth_prog_insn` on every instruction of every program `make test` and `make fuzz` load |

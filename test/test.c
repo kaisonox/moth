@@ -60,6 +60,24 @@ static uint8_t cap[16] = { 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28,
 #define PROG(...) ((const moth_insn[]){ __VA_ARGS__ }), \
     (uint32_t)(sizeof((const moth_insn[]){ __VA_ARGS__ }) / sizeof(moth_insn))
 
+/* What the load made of a program reads back as the program it was given. */
+static void reads_back(const moth_prog *p, const moth_insn *c, int line)
+{
+    uint32_t i;
+
+    checks++;
+    for (i = 0; i < p->n; i++) {
+        moth_insn in = moth_prog_insn(p, i);
+
+        if (memcmp(&in, &c[i], sizeof(in)) != 0) {
+            printf("%s:%d: instruction %u reads back as %02x %02x %d %d\n", __FILE__, line, i,
+                   in.op, in.regs, in.off, in.imm);
+            fails++;
+            return;
+        }
+    }
+}
+
 /* load and run on `cpu`; the load must pass */
 static int run_(const moth_insn *c, uint32_t n, uint32_t cpu, uint64_t *r0, moth_exec *out, int line)
 {
@@ -73,6 +91,7 @@ static int run_(const moth_insn *c, uint32_t n, uint32_t cpu, uint64_t *r0, moth
         fails++;
         return -1000;
     }
+    reads_back(&p, c, line);
     memset(&x, 0, sizeof(x));
     x.prog = &p;
     x.ctx = ctx;
@@ -117,8 +136,10 @@ static moth_load_err load_(const moth_insn *c, uint32_t n)
     moth_error e;
     moth_load_err r = moth_load(&p, c, n, &env, &A, &e);
 
-    if (r == MOTH_OK)
+    if (r == MOTH_OK) {
+        reads_back(&p, c, __LINE__);
         moth_unload(&p, &A);
+    }
     return r;
 }
 
@@ -943,6 +964,89 @@ static void test_loops(void)
 }
 
 
+/* Everything a load writes into its copy, taken back: the program loads
+   again, here against an env whose helpers are in another order, which the
+   copy itself, a CALL's imm an index, would not. */
+static void test_reads_back(void)
+{
+    static const moth_helper other[] = {
+        { 9, 1, h_fail, "nine" }, { 2, 1, h_fail, "fail" }, { 1, 5, h_add3, "add3" },
+    };
+    static const moth_insn c[] = {
+        LDX(ISA_DW, 6, 1, 0),                       /* proved: the context */
+        STX(ISA_DW, 10, 6, -8),                     /* the stack */
+        LDMAP(7, 0, 8),
+        ATOM(ISA_DW, 7, 6, 0, ISA_ADD),           /* a map, by an atomic */
+        LDXSX(ISA_W, 8, 10, -8),                    /* its sign extended */
+        LD64(9, 0x9500000085ull),
+        MOV64_K(3, 3),
+        LOOP(3, 4, 5),
+        MOV64_K(1, 1), MOV64_K(2, 2), MOV64_K(4, 0),
+        CALL(1),
+        LCALL(2),
+        NEXT(3),
+        EXIT(),
+        MOV64_K(0, 0),
+        EXIT(),
+    };
+    uint32_t n = sizeof(c) / sizeof(c[0]), i;
+    moth_env env2 = env;
+    moth_insn back[sizeof(c) / sizeof(c[0])];
+    moth_prog p, q;
+    moth_error e;
+
+    if (moth_load(&p, c, n, &env, &A, &e) != MOTH_OK) {
+        printf("%s:%d: load refused at %u: %s\n", __FILE__, __LINE__, e.pc, e.what);
+        fails++;
+        return;
+    }
+    reads_back(&p, c, __LINE__);
+    for (i = 0; i < n; i++)
+        back[i] = moth_prog_insn(&p, i);
+    env2.helpers = other;
+    env2.nhelpers = 3;
+    CHECK_EQ(moth_load(&q, back, n, &env2, &A, &e), MOTH_OK);
+    CHECK_EQ(q.cost, p.cost);
+    CHECK_EQ(q.insns[13].imm, 2);
+    CHECK_EQ(p.insns[13].imm, 0);
+    reads_back(&q, c, __LINE__);
+    moth_unload(&q, &A);
+    moth_unload(&p, &A);
+}
+
+/* A map over the embedder's memory: what is in it stays, another map over it
+   sees what this one's programs write, and it is not freed. */
+static void test_map_over(void)
+{
+    static _Alignas(64) uint8_t mem[256 + 64];
+    moth_map a, b;
+    uint32_t lane;
+
+    CHECK_EQ(moth_map_bytes(MOTH_MAP_PERCPU_ARRAY, 8, 3, 4), 256);
+    CHECK_EQ(moth_map_bytes(MOTH_MAP_ARRAY, 72, 1, 4), 128);        /* one copy, whatever the lanes */
+    CHECK_EQ(moth_map_bytes(MOTH_MAP_ARRAY, 0, 1, 1), 0);
+    CHECK_EQ(moth_map_bytes(MOTH_MAP_ARRAY, 8, 0, 1), 0);
+    CHECK_EQ(moth_map_bytes(MOTH_MAP_PERCPU_ARRAY, 8, 1, 0), 0);
+    CHECK_EQ(moth_map_bytes((moth_map_type)3, 8, 1, 1), 0);
+    CHECK_EQ(moth_map_bytes(MOTH_MAP_PERCPU_ARRAY, 1u << 30, 1, 2), 0);
+    CHECK_EQ(moth_map_bytes(MOTH_MAP_PERCPU_ARRAY, UINT32_MAX, UINT32_MAX, UINT32_MAX), 0);
+
+    memset(mem, 7, sizeof(mem));
+    CHECK_EQ(moth_map_over(&a, MOTH_MAP_PERCPU_ARRAY, 8, 3, 4, mem + 8), -1);  /* not on a line */
+    CHECK_EQ(moth_map_over(&a, MOTH_MAP_PERCPU_ARRAY, 8, 3, 4, 0), -1);
+    CHECK_EQ(moth_map_over(&a, MOTH_MAP_PERCPU_ARRAY, 8, 3, 4, mem), 0);
+    CHECK_EQ(moth_map_over(&b, MOTH_MAP_PERCPU_ARRAY, 8, 3, 4, mem), 0);
+    for (lane = 0; lane < 4; lane++) {
+        CHECK_EQ(*(uint64_t *)moth_map_value(&a, lane, 2), 0x0707070707070707ull);
+        *(uint64_t *)moth_map_value(&a, lane, 2) = lane + 1;
+        CHECK_EQ(*(uint64_t *)moth_map_value(&b, lane, 2), lane + 1);
+    }
+    CHECK_EQ(mem[256], 7);
+    moth_map_fini(&a, &A);
+    moth_map_fini(&b, &A);
+    CHECK_EQ(mem[0], 7);
+}
+
 /* What a run took, counted as the load counts cost. */
 static void test_steps(void)
 {
@@ -995,6 +1099,8 @@ int main(void)
     test_insns_limit();
     test_local_calls();
     test_loops();
+    test_reads_back();
+    test_map_over();
     moth_map_fini(&arr, &A);
     moth_map_fini(&pcpu, &A);
     printf("%d checks, %d failed\n", checks, fails);

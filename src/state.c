@@ -122,17 +122,56 @@ static const moth_helper chunk_lang_helpers[] = {
 
 /* ---- the state ------------------------------------------------------------ */
 
+/* The slots a table of `n` has: a table of none is one a program never names,
+   and the VM wants a map. */
+static uint32_t state_slots(uint32_t n)
+{
+    return n != 0 ? n : 1;
+}
+
+/* 0, or -1 for a config whose tables or flags no state is made with. */
+static int state_config_ok(const moth_state_config *cfg)
+{
+    return cfg->globals <= LANG_MAX_SLOTS && cfg->percpu <= LANG_MAX_SLOTS &&
+           (cfg->percpu == 0 || cfg->lanes != 0) && (cfg->flags & ~MOTH_LANES_OWNED) == 0 ? 0 : -1;
+}
+
+size_t moth_state_tables(const moth_state_config *cfg)
+{
+    uint64_t pc = 0;
+
+    if (state_config_ok(cfg) != 0)
+        return 0;
+    if (cfg->percpu != 0 &&
+        (pc = moth_map_bytes(MOTH_MAP_PERCPU_ARRAY, 8 * cfg->percpu, 1, cfg->lanes)) == 0)
+        return 0;
+    return (size_t)(moth_map_bytes(MOTH_MAP_ARRAY, 8 * state_slots(cfg->globals), 1, 1) + pc);
+}
+
+/* One of the state's tables, a value of `slots` slots: at *at in the host's
+   memory, which it is moved past, or the allocator's where *at is 0. */
+static int state_table(moth_map *m, moth_map_type type, uint32_t slots, uint32_t nlanes, uint8_t **at,
+                       const moth_alloc *a)
+{
+    if (*at == 0)
+        return moth_map_init(m, type, 8 * slots, 1, nlanes, a);
+    if (moth_map_over(m, type, 8 * slots, 1, nlanes, *at) != 0)
+        return -1;
+    *at += m->stride * m->nlanes;
+    return 0;
+}
+
 int moth_state_new(moth_state **out, const moth_state_config *cfg, const moth_alloc *a)
 {
     static const moth_provider none = { 0, 0, 0, 0 };
     const moth_provider *pv = cfg->provider != 0 ? cfg->provider : &none;
-    uint32_t nglobals = cfg->globals, npercpu = cfg->percpu, nlanes = cfg->lanes, flags = cfg->flags;
+    uint32_t nglobals = cfg->globals, npercpu = cfg->percpu, nlanes = cfg->lanes;
+    uint8_t *tables = cfg->tables;
     moth_state *s;
     uint32_t i;
 
     *out = 0;
-    if (nglobals > LANG_MAX_SLOTS || npercpu > LANG_MAX_SLOTS || (npercpu != 0 && nlanes == 0) ||
-        (flags & ~MOTH_LANES_OWNED) != 0)
+    if (state_config_ok(cfg) != 0)
         return -1;
     for (i = 0; i < pv->nfns; i++)
         if (!chunk_hostfn_ok(&pv->fns[i]))
@@ -141,7 +180,7 @@ int moth_state_new(moth_state **out, const moth_state_config *cfg, const moth_al
         return -1;
     __builtin_memset(s, 0, sizeof(*s));
     s->pv = pv;
-    s->flags = flags;
+    s->flags = cfg->flags;
     s->cap[MOTH_K_GLOBAL] = nglobals;
     s->cap[MOTH_K_PERCPU] = npercpu;
     s->nhelpers = (uint32_t)CHUNK_NLANG + pv->nfns;
@@ -164,12 +203,11 @@ int moth_state_new(moth_state **out, const moth_state_config *cfg, const moth_al
             goto fail;
         __builtin_memset(s->refs, 0, (nglobals + npercpu) * sizeof(*s->refs));
     }
-    /* a table of no slots is one a program never names; the VM wants a map */
-    if (moth_map_init(&s->maps[MOTH_K_GLOBAL], MOTH_MAP_ARRAY, 8 * (nglobals ? nglobals : 1), 1, 1, a) != 0)
+    if (state_table(&s->maps[MOTH_K_GLOBAL], MOTH_MAP_ARRAY, state_slots(nglobals), 1, &tables, a) != 0)
         goto fail;
     s->nmaps = 1;
     if (npercpu != 0) {
-        if (moth_map_init(&s->maps[MOTH_K_PERCPU], MOTH_MAP_PERCPU_ARRAY, 8 * npercpu, 1, nlanes, a) != 0)
+        if (state_table(&s->maps[MOTH_K_PERCPU], MOTH_MAP_PERCPU_ARRAY, npercpu, nlanes, &tables, a) != 0)
             goto fail;
         s->nmaps = GEN_NKINDS;
     }

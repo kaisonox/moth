@@ -181,7 +181,19 @@ typedef struct moth_state_config {
     uint32_t percpu;            /* 8-byte slots for percpu values in each lane, at most 65536 */
     uint32_t lanes;             /* the copies of each percpu value: at least 1 for any */
     uint32_t flags;             /* MOTH_LANES_OWNED */
+    void *tables;               /* where the values lie: 0 for memory of the allocator's, or
+                                   moth_state_tables bytes of the host's, on a line of
+                                   MOTH_MAP_LINE bytes and all 0 before the first state over
+                                   it. Not freed with the state, which it outlives */
 } moth_state_config;
+
+/* The bytes of `tables` a state of this config takes, whatever its provider
+   and its `tables`; 0 for a config it cannot make.
+
+   Two states over one memory, in one address space or each in its own, made
+   with the same `globals`, `percpu` and `lanes`, hold the same values. Slots are
+   given by a compile, so only one of them is compiled against. */
+size_t moth_state_tables(const moth_state_config *cfg);
 
 /* 0, or -1 for a config it cannot make, a host function the provider
    declares wrong among them, or no memory. */
