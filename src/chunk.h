@@ -1,0 +1,97 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* What a compile leaves and a run reads: the state, a chunk, and what a run
+   of each of its programs needs. state.c and fn.c, which a host that only
+   runs functions links with the VM and without the compiler, need this and
+   lang.h, and nothing of the code generator's. */
+#ifndef MOTH_CHUNK_H
+#define MOTH_CHUNK_H
+
+#include "lang.h"
+
+#define GEN_MAX_PROGS   16      /* the top level and fifteen functions */
+#define GEN_MAX_CAPS    8       /* the names a literal captures: its block at most 64 bytes */
+
+/* ---- the state ------------------------------------------------------------ */
+
+/* The kinds of name the state holds, each with a table of 8-byte slots that
+   is the env map of the same index: MOTH_K_GLOBAL is map 0 and MOTH_K_PERCPU
+   is map 1, so a kind indexes `cap`, `used` and `maps` alike. A kind that
+   brings a map of its own takes an index from GEN_NKINDS up, and this
+   correspondence is what it has to answer to; none does yet. */
+#define GEN_NKINDS      2
+
+/* A name in the state: its slot, 8 bytes into its kind's table, is its for as
+   long as the state lives. */
+typedef struct chunk_name {
+    char *name;                 /* the state's own copy */
+    uint32_t nlen;
+    uint32_t space;
+    uint8_t kind;               /* moth_kind */
+    uint8_t type;               /* an array's element's */
+    uint32_t slot;              /* an array's first */
+    uint32_t count;             /* 0, or an array's N, its slots one after another */
+} chunk_name;
+
+struct moth_state {
+    const moth_provider *pv;
+    moth_helper *helpers;
+    uint32_t nhelpers;
+    moth_map maps[MOTH_MAX_MAPS];
+    moth_map *mapp[MOTH_MAX_MAPS];
+    uint32_t nmaps;             /* 1 when it holds no percpu value */
+    uint32_t cap[GEN_NKINDS], used[GEN_NKINDS];     /* slots, by moth_kind; used is the most
+                                                       ever given, each slot past it new */
+    chunk_name *names;          /* cap[0] + cap[1] of them */
+    uint32_t nnames;
+    uint32_t *refs;             /* for each slot, gen_ref's: what holds it */
+    uint32_t flags;             /* MOTH_LANES_OWNED, or 0 */
+};
+
+/* Where in `s->refs` the count of slot `idx` of `kind` is: what holds the
+   slot, a name of the state that has it and each chunk whose programs name
+   it, one each. A slot whose count is 0 is free to give another name. Only
+   a compile and a forget add to a count or read one, and the host
+   serializes those; a chunk freed takes its own from any thread, at once,
+   so every change is atomic. A kind's counts follow the kinds' before it. */
+static inline uint32_t gen_ref(const moth_state *s, uint8_t kind, uint32_t idx)
+{
+    uint32_t k;
+
+    for (k = 0; k < kind; k++)
+        idx += s->cap[k];
+    return idx;
+}
+
+/* ---- a chunk -------------------------------------------------------------- */
+
+/* A fault the language names, at `pc` in its program, and the place in the
+   text of what makes it. */
+typedef struct chunk_place {
+    uint32_t pc;
+    uint32_t line, col;
+} chunk_place;
+
+/* A program, and all a run of it reads: a function the host keeps points at
+   its own. */
+typedef struct chunk_prog {
+    moth_prog prog;
+    moth_env env;               /* what it is loaded against: its own record's size, and its block's */
+    const moth_test *when;      /* a literal's when: a test of MOTH_CAP not given its value */
+    uint32_t nwhen;
+    uint32_t nplaces;
+    const chunk_place *places;
+    uint64_t reads;             /* the fields of its context it reads */
+    uint8_t result;             /* moth_type */
+} chunk_prog;
+
+struct moth_chunk {
+    const moth_state *s;        /* what it was compiled against, which outlives it */
+    moth_test *tests;           /* every program's when, one after another */
+    chunk_place *places;        /* and every program's faults, the same way */
+    uint32_t *slots;            /* where in the state's counts that of each slot its programs name is */
+    uint32_t nslots;            /* each holding one of those counts */
+    uint32_t nprogs;
+    chunk_prog progs[];         /* 0 is the top level */
+};
+
+#endif

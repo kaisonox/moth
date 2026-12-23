@@ -582,8 +582,6 @@ __attribute__((__noinline__)) int gen_compile_fn(gen_comp *g, gen_code *outer, c
     if (ctx != 0) {
         c.cname = lit->a->name;
         c.cnlen = lit->a->nlen;
-        if (ctx->size > g->ctx_size)
-            g->ctx_size = ctx->size;
         if (gen_emit(g, &c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, GEN_CTX, 1, 0, 0)) != 0)
             goto fail;
     }

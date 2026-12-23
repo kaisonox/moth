@@ -131,6 +131,7 @@ lang_node *parse_chunk(lang_parser *ps);
 
 int lang_fail(moth_lang_error *e, uint32_t line, uint32_t col, const char *what,
               const char *name, uint32_t namelen);
+int lang_fail_load(moth_lang_error *e, moth_load_err r, const moth_error *le);
 #define LANG_FAIL_AT(e, n, what) lang_fail((e), (n)->line, (n)->col, (what), (n)->name, (n)->nlen)
 
 /* Whether this frame is below `floor`, the lowest the stack may reach; 0 is

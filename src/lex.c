@@ -3,39 +3,6 @@
    at top level and inside braces, not inside parentheses or brackets. */
 #include "lang.h"
 
-int lang_fail(moth_lang_error *e, uint32_t line, uint32_t col, const char *what,
-              const char *name, uint32_t namelen)
-{
-    if (e != 0 && e->what == 0) {
-        e->line = line;
-        e->col = col;
-        e->what = what;
-        e->name = name;
-        e->namelen = name != 0 ? namelen : 0;
-    }
-    return -1;
-}
-
-int lang_eq(const char *a, uint32_t alen, const char *z)
-{
-    uint32_t i;
-
-    for (i = 0; i < alen; i++)
-        if (z[i] == 0 || z[i] != a[i])
-            return 0;
-    return z[alen] == 0;
-}
-
-int lang_same(const char *a, const char *b, uint32_t n)
-{
-    uint32_t i;
-
-    for (i = 0; i < n; i++)
-        if (a[i] != b[i])
-            return 0;
-    return 1;
-}
-
 static const struct { const char *s; lang_tok t; } lex_keywords[] = {
     { "fn", T_FN }, { "let", T_LET }, { "global", T_GLOBAL }, { "percpu", T_PERCPU }, { "if", T_IF },
     { "else", T_ELSE }, { "return", T_RETURN }, { "true", T_TRUE }, { "false", T_FALSE },
