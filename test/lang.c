@@ -4286,6 +4286,64 @@ static void test_reads(void)
     READS_OF("host.many(1, fn(e) when e.f69 == 1 { return e.f1 })", 0, 2 | (1ull << 63));
 }
 
+/* What host.opt was handed last. */
+static uint64_t opt_got[5];
+
+static uint64_t t_opt(moth_exec *x, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
+{
+    opt_got[0] = a;
+    opt_got[1] = b;
+    opt_got[2] = c;
+    opt_got[3] = d;
+    opt_got[4] = e;
+    return 9;
+}
+
+/* A parameter left out is 0 to the host function, in each register it takes,
+   whatever the registers held before the call. */
+static void test_left_out(void)
+{
+    static const moth_hostfn opt[] = {
+        { .name = "h.later", .fn = t_later, .cost = 1, .params = { MOTH_V_U64, MOTH_P_FN },
+          .result = MOTH_V_HANDLE, .flags = MOTH_AT_TOP, .ctx = &rec },
+        { .name = "h.opt", .fn = t_opt, .cost = 1, .params = { MOTH_V_U64, MOTH_P_FN, MOTH_P_U8_ARRAY },
+          .nopt = 3, .result = MOTH_V_U64, .flags = MOTH_AT_FN },
+        { .name = "h.wide", .fn = t_opt, .cost = 1,
+          .params = { MOTH_V_U64, MOTH_V_U64, MOTH_V_U64, MOTH_V_U64, MOTH_V_U64 },
+          .nopt = 4, .result = MOTH_V_U64, .flags = MOTH_AT_FN },
+    };
+    static const struct { const char *src; uint64_t first; } in[] = {
+        { "h.later(1, fn(e) { return h.opt() })", 0 },
+        { "h.later(1, fn(e) { h.wide(1, 2, 3, 4, 5)\nreturn h.opt(7) })", 7 },
+        { "h.later(1, fn(e) { h.wide(1, 2, 3, 4, 5)\nreturn h.wide(e.x) })", 3 },
+    };
+    static const moth_provider p = { opt, 3, 0, 0 };
+    static const trec ctx = { 3, { 0 }, 0 };
+    moth_input run = { &ctx, 0, 0 };
+    moth_lang_error e;
+    moth_result r;
+    moth_state *s;
+    moth_chunk *c;
+    uint32_t i, j;
+
+    CHECK_EQ(moth_state_new(&s, &(moth_state_config){ .provider = &p, .globals = 1 }, &A), 0);
+    for (i = 0; i < sizeof(in) / sizeof(in[0]); i++) {
+        tuser u = { 0 };
+
+        CHECK_EQ(moth_compile(&c, s, 0, in[i].src, strlen(in[i].src), 0, &A, &e), 0);
+        CHECK(moth_chunk_run(c, &u, &r) == 0 && u.nkept == 1);
+        memset(opt_got, 0xff, sizeof(opt_got));
+        CHECK(moth_fn_run(u.fn[0], &run, &r) == 0 && r.answer == 9);
+        CHECK_EQ(opt_got[0], in[i].first);
+        for (j = 1; j < 5; j++)
+            CHECK_EQ(opt_got[j], 0);
+        moth_fn_free(u.fn[0], &A);
+        nevery--;
+        moth_chunk_free(c, &A);
+    }
+    moth_state_free(s, &A);
+}
+
 /* A state takes only a provider whose every host function it can number
    and a compile can call. */
 static void test_hostfn_table(void)
@@ -4746,6 +4804,7 @@ int main(void)
     test_fault_where();
     test_fn_keep();
     test_hostfn_table();
+    test_left_out();
     test_globals();
     test_functions();
     test_swap_cas();

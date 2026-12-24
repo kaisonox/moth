@@ -458,7 +458,7 @@ provider when the chunk is compiled.
 
 | The provider declares | Each with | So the compiler can |
 |---|---|---|
-| **host functions** | one `moth_hostfn` each: name, which may hold dots; its C function; parameter types (`MOTH_V_` values, or `MOTH_P_FN` and `MOTH_P_U8_ARRAY`) and a result type; cost; and flags: where it may be called, `MOTH_AT_TOP` and `MOTH_AT_FN`, and whether it may have no answer, `MOTH_FAILS`. moth numbers their helpers | type-check `host.later(1, fn(e) {…})`, demand `else`, refuse a call in the wrong place |
+| **host functions** | one `moth_hostfn` each: name, which may hold dots; its C function; parameter types (`MOTH_V_` values, or `MOTH_P_FN` and `MOTH_P_U8_ARRAY`) and a result type; how many trailing parameters a call may leave out, `nopt`, each then 0 in every register it takes; cost; and flags: where it may be called, `MOTH_AT_TOP` and `MOTH_AT_FN`, and whether it may have no answer, `MOTH_FAILS`. moth numbers their helpers | type-check `host.later(1, fn(e) {…})`, demand `else`, refuse a call in the wrong place |
 | **context types** | the fields of the record a function it takes is run with: name, offset, type, and a count for an indexed one. A field's type is its width and sign, `MOTH_W_U8` … `MOTH_W_U64` and `MOTH_W_S8` … `MOTH_W_S64`, and whether it is stored big-endian, `MOTH_BE` | compile `e.x`, `e.v(1)` and `e.v(i)`; refuse `e.z` |
 | **constants** | name, value | `SIZES`, `EFAULT` |
 
