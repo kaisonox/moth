@@ -36,6 +36,7 @@ typedef struct gen_weigh {
     gen_seen seen;
     gen_comp *g;
     gen_code *c;
+    const lang_node *loop;      /* and that loop: its name is in scope inside it */
 } gen_weigh;
 
 static const gen_weigh *gen_weigh_of(const gen_seen *s)
@@ -43,6 +44,53 @@ static const gen_weigh *gen_weigh_of(const gen_seen *s)
     while (s->up != 0)
         s = s->up;
     return (const gen_weigh *)s;
+}
+
+/* Whether `s`, a statement of kind `kind`, declares `name`. */
+static int gen_weigh_names(const lang_node *s, lang_kind kind, const lang_node *name)
+{
+    return s->kind == kind && s->nlen == name->nlen && lang_same(s->name, name->name, name->nlen);
+}
+
+/* Whether `n`, in the range of loop `at` or the count of let `at`, is an
+   integer before the loops around it are compiled: one written as such, or a
+   constant's name, which no let before `at` and no loop around it has taken;
+   into *k. */
+static int gen_weigh_int(const lang_node *n, const lang_node *at, const gen_seen *up, int64_t *k)
+{
+    const gen_weigh *w = gen_weigh_of(up);
+    int inside = up->up != 0;       /* the loop the weighing began at, and is not it */
+    const lang_node *s;
+    gen_meaning m;
+
+    if (n->kind == N_INT) {
+        *k = (int64_t)n->ival;
+        return 1;
+    }
+    if (n->kind != N_NAME || (inside && gen_weigh_names(w->loop, N_FOR, n)))
+        return 0;
+    for (; up->up != 0; up = up->up, at = 0) {
+        if (at == 0 && gen_weigh_names(at = up->at, N_FOR, n))
+            return 0;
+        for (s = up->first; s != at; s = s->next)
+            if (gen_weigh_names(s, N_LET, n))
+                return 0;
+    }
+    if (gen_name_of(w->g, w->c, n, &m) != GEN_NAME_CONST || !gen_is_int(m.type))
+        return 0;
+    *k = m.k;
+    return 1;
+}
+
+/* The count of `n`, a loop's max or a let's N, as gen_count_of will find it;
+   what it will refuse weighs as 1. */
+static uint64_t gen_weigh_max(const lang_node *n, const gen_seen *up)
+{
+    int64_t k;
+
+    if (n->op != T_NAME)
+        return n->ival;
+    return gen_weigh_int(n->count, n, up, &k) && k > 0 && k <= LANG_MAX_TRIPS ? (uint64_t)k : 1;
 }
 
 /* The count of the array `a` a walk names, as the names in scope say: a
@@ -86,24 +134,26 @@ static uint32_t gen_walk_trips(const lang_node *a, const gen_seen *up)
                 if (s->kind == N_LET && s->nlen == a->nlen && lang_same(s->name, a->name, a->nlen))
                     let = s;
             if (let != 0)
-                return gen_array_width(let->type) != 0 ? (uint32_t)let->ival : 0;
+                return gen_array_width(let->type) != 0 ? (uint32_t)gen_weigh_max(let, up) : 0;
         }
     return gen_walk_count(w->g, w->c, a);
 }
 
 /* The copies a loop is weighed by before it is compiled: its max, or the
-   span of a range of two integers written as such when that is fewer. A
-   bound that is a constant only once compiled, a name or a sum, does not
-   lower it: then a loop around this one, weighing it before it is compiled,
-   sees what it will be. A walk's is its array's count. */
+   span of a range of two integers, or constants by name, when that is fewer.
+   A bound that is a constant only once compiled, a sum, does not lower it:
+   then a loop around this one, weighing it before it is compiled, sees what
+   it will be. A walk's is its array's count. */
 static uint64_t gen_trips(const lang_node *n, const gen_seen *up)
 {
-    uint64_t trips = n->ival;
+    uint64_t trips;
+    int64_t from, to;
 
     if (gen_is_walk(n))
         return gen_walk_trips(n->a, up);
-    if (n->kind == N_FOR && n->a->kind == N_INT && n->a->next->kind == N_INT) {
-        int64_t span = (int64_t)n->a->next->ival - (int64_t)n->a->ival;
+    trips = gen_weigh_max(n, up);
+    if (n->kind == N_FOR && gen_weigh_int(n->a, n, up, &from) && gen_weigh_int(n->a->next, n, up, &to)) {
+        int64_t span = (int64_t)((uint64_t)to - (uint64_t)from);
 
         if (span < 0)
             span = 0;
@@ -337,13 +387,18 @@ static int gen_walk_elem(gen_comp *g, gen_code *c, gen_walk *w, const gen_local 
 static int gen_loop_range(gen_comp *g, gen_code *c, const lang_node *n, gen_range *rg, int rolls)
 {
     const lang_node *from, *to;
+    uint32_t max;
     gen_val a, b;
 
     __builtin_memset(rg, 0, sizeof(*rg));
     rg->rolls = (uint8_t)rolls;
     rg->start = c->n;
-    rg->trips = n->ival;
     rg->cut = 1;
+    if (!gen_is_walk(n)) {
+        if (gen_count_of(g, c, n, &max) != 0)
+            return -1;
+        rg->trips = max;
+    }
     if (n->kind != N_FOR)
         return 0;
     if (gen_local_find(c, n->name, n->nlen) != 0)
@@ -669,6 +724,7 @@ __attribute__((__noinline__)) static int gen_loop_repeats(gen_comp *g, gen_code 
     w.seen.up = 0;
     w.g = g;
     w.c = c;
+    w.loop = n;
     return gen_loop_rolls(n, gen_loop_body(n, &w.seen), &weight, &w.seen);
 }
 

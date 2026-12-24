@@ -507,13 +507,16 @@ __attribute__((__noinline__)) static int gen_assign(gen_comp *g, gen_code *c, co
 __attribute__((__noinline__)) static int gen_let_array(gen_comp *g, gen_code *c, const lang_node *n)
 {
     const lang_node *list = n->type == MOTH_V_VOID ? n->a : 0;
-    uint32_t count = list != 0 ? (uint32_t)list->ival : (uint32_t)n->ival;
-    uint32_t elem = list != 0 ? 8u : n->elem;
-    uint32_t size = (count * elem + 7u) & ~7u;
+    uint32_t count, elem = list != 0 ? 8u : n->elem, size;
     uint8_t type;
     gen_local *l;
     int slot;
 
+    if (list != 0)
+        count = (uint32_t)list->ival;
+    else if (gen_count_of(g, c, n, &count) != 0)
+        return -1;
+    size = (count * elem + 7u) & ~7u;
     if (size > LANG_MAX_BYTES)
         return gen_fail_plain(g, list, "a list of more than 32 values is past what an array of u64 "
                                        "holds: name a narrower one, let a: u8[N] = [...]");
@@ -581,7 +584,7 @@ static int gen_name_check(gen_comp *g, const lang_node *n, uint8_t kind)
 {
     const gen_sym *sym;
 
-    if (gen_const_find(g, n->name, n->nlen) != 0)
+    if (gen_const_find(g, n->name, n->nlen, 0))
         return gen_fail(g, n, "a declaration by the name of a constant");
     sym = gen_sym_find(g, n->name, n->nlen);
     if (g->e->what != 0)
@@ -647,14 +650,23 @@ static gen_sym *gen_sym_new(gen_comp *g, const lang_node *n, uint8_t kind, uint8
     return sym;
 }
 
+/* An array the state is to hold: its count, and its element's type. */
+static int gen_array_shape(gen_comp *g, gen_code *c, const lang_node *n, uint32_t *count, uint8_t *type)
+{
+    if (n->type != MOTH_P_U8_ARRAY)
+        return 0;
+    *type = n->esign ? MOTH_V_S64 : MOTH_V_U64;
+    return gen_count_of(g, c, n, count);
+}
+
 __attribute__((__noinline__)) static int gen_global_decl(gen_comp *g, gen_code *c, const lang_node *n)
 {
     gen_sym *sym;
     gen_val v;
-    uint32_t count = n->type == MOTH_P_U8_ARRAY ? (uint32_t)n->ival : 0;
-    uint8_t type = count != 0 ? (n->esign ? MOTH_V_S64 : MOTH_V_U64) : n->type;
+    uint32_t count = 0;
+    uint8_t type = n->type;
 
-    if (gen_name_check(g, n, MOTH_K_GLOBAL) != 0)
+    if (gen_name_check(g, n, MOTH_K_GLOBAL) != 0 || gen_array_shape(g, c, n, &count, &type) != 0)
         return -1;
     /* its own initializer reads what the state holds, or cannot name it */
     if (n->a != 0) {
@@ -678,6 +690,38 @@ __attribute__((__noinline__)) static int gen_global_decl(gen_comp *g, gen_code *
     return n->a != 0 ? gen_store_global(g, c, sym, &v, n) : 0;
 }
 
+/* `const name = e` at top level: the chunk's own, as a function with a name
+   is, and in one namespace with the same. Its value is worked out here, so
+   the name is no more than the value written again, and nothing runs. */
+__attribute__((__noinline__)) static int gen_const_decl(gen_comp *g, gen_code *c, const lang_node *n)
+{
+    gen_const *k;
+    gen_val v;
+
+    if (gen_const_find(g, n->name, n->nlen, 0) != 0)
+        return gen_fail(g, n, "a declaration by the name of a constant");
+    if (gen_fn_find(g, n->name, n->nlen) != 0)
+        return gen_fail(g, n, "a function by this name is already in the chunk");
+    if (gen_sym_find(g, n->name, n->nlen) != 0)
+        return gen_fail(g, n, "a declaration by the name of a value in the state");
+    if (g->e->what != 0 || gen_expr(g, c, n->a, &v) != 0)
+        return -1;
+    if (v.known != GEN_AT_COMPILE)
+        return gen_fail(g, n, "a constant is worked out as the chunk compiles: an integer, true or false, "
+                              "or an expression of integers and constants");
+    if (n->type != MOTH_V_VOID && !gen_compatible(n->type, v.type))
+        return gen_fail(g, n, "a value of another type than the constant says");
+    if ((k = gen_new(g, n, sizeof(*k))) == 0)
+        return -1;
+    k->name = n->name;
+    k->nlen = n->nlen;
+    k->type = n->type != MOTH_V_VOID ? n->type : v.type;
+    k->k = v.k;
+    k->next = g->consts;
+    g->consts = k;
+    return 0;
+}
+
 /* `fn name(p: T, …) -> T …` at top level: the chunk's own, which its code
    from here on may call. One namespace with the state's names, the
    provider's functions and its constants. It is not in the state, so a
@@ -698,7 +742,7 @@ __attribute__((__noinline__)) static int gen_fn_decl(gen_comp *g, const lang_nod
     if (gen_builtin(n->name, n->nlen, 0, 0) != GEN_BUILTIN_NONE)
         return gen_fail(g, n, "a declaration by the name of one of the language's own functions, "
                               "which a call by the name reaches first");
-    if (gen_const_find(g, n->name, n->nlen) != 0)
+    if (gen_const_find(g, n->name, n->nlen, 0))
         return gen_fail(g, n, "a declaration by the name of a constant");
     if (gen_hostfn_find(g, &as_name) != 0)
         return gen_fail(g, n, "a declaration by the name of a host function");
@@ -725,13 +769,13 @@ __attribute__((__noinline__)) static int gen_fn_decl(gen_comp *g, const lang_nod
     return 0;
 }
 
-__attribute__((__noinline__)) static int gen_percpu_decl(gen_comp *g, const lang_node *n)
+__attribute__((__noinline__)) static int gen_percpu_decl(gen_comp *g, gen_code *c, const lang_node *n)
 {
     gen_sym *sym;
-    uint32_t count = n->type == MOTH_P_U8_ARRAY ? (uint32_t)n->ival : 0;
-    uint8_t type = count != 0 ? (n->esign ? MOTH_V_S64 : MOTH_V_U64) : n->type;
+    uint32_t count = 0;
+    uint8_t type = n->type;
 
-    if (gen_name_check(g, n, MOTH_K_PERCPU) != 0)
+    if (gen_name_check(g, n, MOTH_K_PERCPU) != 0 || gen_array_shape(g, c, n, &count, &type) != 0)
         return -1;
     if ((sym = gen_sym_of(g, n->name, n->nlen, MOTH_K_PERCPU)) != 0) {
         if (sym->type != type || sym->count != count)
@@ -790,7 +834,11 @@ int gen_stmt(gen_comp *g, gen_code *c, const lang_node *n)
     case N_PERCPU:
         if (c->in_fn)
             return gen_fail(g, n, "a percpu value is declared at top level");
-        return gen_percpu_decl(g, n);
+        return gen_percpu_decl(g, c, n);
+    case N_CONST:
+        if (c->in_fn)
+            return gen_fail(g, n, "a constant is declared at top level");
+        return gen_const_decl(g, c, n);
     case N_FN:
         if (c->in_fn)
             return gen_fail(g, n, "a function with a name is declared at top level");

@@ -5109,6 +5109,179 @@ static void test_nested_refusals(void)
     moth_state_free(s, &A);
 }
 
+/* Two chunks compile to the same programs, as the compiler chooses to have
+   their loops, all repeated by the VM, or all unrolled, which may be past the
+   instructions of a program for both. */
+static void same_code(const char *a, const char *b, int line)
+{
+    static const uint32_t unroll[] = { GEN_UNROLL_NODES, 0, UINT32_MAX };
+    const char *src[2] = { a, b };
+    uint32_t w, k, i;
+
+    for (w = 0; w < 3; w++) {
+        moth_state *s[2] = { 0, 0 };
+        moth_chunk *c[2] = { 0, 0 };
+        moth_lang_error e[2] = { { 0 }, { 0 } };
+        int same = 1;
+
+        for (k = 0; k < 2; k++)
+            if (new_state(&s[k], 32, 32, 1, 0) != 0 ||
+                lang_compile(&c[k], s[k], 0, src[k], strlen(src[k]), &lim, unroll[w], &A, &e[k]) != 0)
+                c[k] = 0;
+        if (c[0] == 0 || c[1] == 0) {
+            same = w == 2 && c[0] == c[1] && strcmp(e[0].what, e[1].what) == 0;
+            if (!same)
+                printf("%s:%d: %s, and %s\n", __FILE__, line, e[0].what ? e[0].what : "compiled",
+                       e[1].what ? e[1].what : "compiled");
+        } else {
+            same = moth_chunk_nprogs(c[0]) == moth_chunk_nprogs(c[1]);
+        }
+        for (i = 0; same && c[0] != 0 && i < moth_chunk_nprogs(c[0]); i++) {
+            const moth_prog *p = moth_chunk_prog(c[0], i), *q = moth_chunk_prog(c[1], i);
+
+            same = p->n == q->n && memcmp(p->insns, q->insns, p->n * sizeof(p->insns[0])) == 0;
+        }
+        checks++;
+        if (!same) {
+            fails++;
+            printf("%s:%d: other code, way %u\n", __FILE__, line, w);
+        }
+        for (k = 0; k < 2; k++) {
+            if (c[k] != 0)
+                moth_chunk_free(c[k], &A);
+            if (s[k] != 0)
+                moth_state_free(s[k], &A);
+        }
+    }
+}
+
+#define SAME_CODE(a, b) same_code((a), (b), __LINE__)
+
+/* A constant's name is its value written again: the same code, wherever an
+   integer goes, a loop's max and an array's N included. */
+static void test_const(void)
+{
+    static const trec t443 = { 443, { 3 }, 0 }, t9 = { 9, { 3 }, 0 };
+    const char *body = "let s = 0\nlet t = e.x\ns += t * 3 + t * 5 + t * 7 + t * 11 + t * 13\n";
+    char a[1024], b[1024];
+    moth_state *s;
+    moth_chunk *c;
+    moth_lang_error e;
+    moth_result r;
+    tuser u = { .nkept = 0 };
+    moth_input in = { &t443, 0, &u };
+    uint32_t was = nevery;
+
+    EVAL("const N = 4\nconst M = (N << 2) - 1\nreturn M * N", 60);
+    EVAL("const BELOW = -5\nreturn BELOW / 2 == -2 && BELOW < 0", 1);
+    EVAL("const TOP: u64 = -1\nreturn TOP > 5", 1);                 /* unsigned, as it says */
+    EVAL("const TOP = 0xffffffffffffffff\nreturn TOP > 5", 1);
+    EVAL("const ON = true\nconst OFF: bool = false\nif OFF || !ON { return 1 }\nreturn 2", 2);
+    EVAL("const X = log2(K) * 2 + u8(300)\nreturn X", 54);          /* K is the provider's, 56 */
+    EVAL("let t = 0\nfor i in 0..100 max K { t += 1 }\nreturn t", 56);
+    /* from where it is declared, and in a function called after */
+    EVAL("fn f(a: u64) -> u64 { return a * N }\nconst N = 6\nreturn f(7)", 42);
+    /* a let of its name hides it, as it does a global */
+    EVAL("const N = 6\nlet N = N + 1\nreturn N", 7);
+    EVAL("const N = 3\nlet t = 0\nfor N in 0..N max N { t += N }\nreturn t", 3);
+
+    SAME_CODE("const N = 4\nconst LAST = N - 1\nglobal h: u64[N]\npercpu q: s64[N]\nlet a: u16[N] = [N, 7]\n"
+              "for i in 0..N max N { a[i] += h[i] }\nlet t = 0\nfor x in a { t += x }\n"
+              "while t > N max 300 { t -= N }\nhost.later(N, fn(e) { q[LAST] += e.v(N) + 1 })\nreturn t / N",
+              "global h: u64[4]\npercpu q: s64[4]\nlet a: u16[4] = [4, 7]\n"
+              "for i in 0..4 max 4 { a[i] += h[i] }\nlet t = 0\nfor x in a { t += x }\n"
+              "while t > 4 max 300 { t -= 4 }\nhost.later(4, fn(e) { q[3] += e.v(4) + 1 })\nreturn t / 4");
+    /* a loop that holds one weighs it by the constant, unless a let before
+       it, or a loop around, has the name: then as it does by any other */
+    snprintf(a, sizeof(a), "const N = 2\nlet z = 0\n"
+             "host.later(1, fn(e) { for i in 0..5 max 5 { for j in 0..N max 90 {\n%s} } })", body);
+    snprintf(b, sizeof(b), "let z = 0\n"
+             "host.later(1, fn(e) { for i in 0..5 max 5 { for j in 0..2 max 90 {\n%s} } })", body);
+    SAME_CODE(a, b);
+    snprintf(a, sizeof(a), "const N = 2\nlet z = 0\n"
+             "host.later(1, fn(e) { for i in 0..5 max 5 { let N = e.x\nfor j in 0..N max 90 {\n%s} } })", body);
+    snprintf(b, sizeof(b), "let z = 0\n"
+             "host.later(1, fn(e) { for i in 0..5 max 5 { let M = e.x\nfor j in 0..M max 90 {\n%s} } })", body);
+    SAME_CODE(a, b);
+    snprintf(a, sizeof(a), "const N = 2\nlet z = 0\n"
+             "host.later(1, fn(e) { for N in 0..5 max 5 { for j in 0..N max 90 {\n%s} } })", body);
+    snprintf(b, sizeof(b), "let z = 0\n"
+             "host.later(1, fn(e) { for M in 0..5 max 5 { for j in 0..M max 90 {\n%s} } })", body);
+    SAME_CODE(a, b);
+    snprintf(a, sizeof(a), "const N = 2\nlet z = 0\n"
+             "host.later(1, fn(e) { for i in 0..2 max 2 { for N in 0..5 max 5 { for j in 0..N max 90 {\n%s} } } })", body);
+    snprintf(b, sizeof(b), "let z = 0\n"
+             "host.later(1, fn(e) { for i in 0..2 max 2 { for M in 0..5 max 5 { for j in 0..M max 90 {\n%s} } } })", body);
+    SAME_CODE(a, b);
+    snprintf(a, sizeof(a), "const N = 2\nlet z = 0\n"
+             "host.later(1, fn(e) { for i in 0..5 max 5 { let a: u8[N]\nlet N = 9\nfor x in a {\n%s} } })", body);
+    snprintf(b, sizeof(b), "let z = 0\n"
+             "host.later(1, fn(e) { for i in 0..5 max 5 { let a: u8[2]\nlet N = 9\nfor x in a {\n%s} } })", body);
+    SAME_CODE(a, b);
+
+    /* and a loop's own name is not in scope in its range */
+    snprintf(a, sizeof(a), "const N = 2\nlet z = 0\nhost.later(1, fn(e) { for N in 0..N max 90 {\n%s} })", body);
+    snprintf(b, sizeof(b), "let z = 0\nhost.later(1, fn(e) { for M in 0..2 max 90 {\n%s} })", body);
+    SAME_CODE(a, b);
+
+    /* in a when, a constant and not a capture; the chunk's own, so a later
+       chunk has no such name, and may give it to something else */
+    CHECK_EQ(new_state(&s, 8, 8, 1, 0), 0);
+    c = compile_in(s, 0, "const PORT = 443\nhost.later(1, fn(e) when e.x == PORT { return e.v(0) + PORT })", __LINE__);
+    CHECK(c != 0 && moth_chunk_run(c, &u, &r) == 0 && u.nkept == 1);
+    if (u.nkept == 1) {
+        uint32_t n;
+        const moth_test *t = moth_fn_when(u.fn[0], &n);
+
+        CHECK(n == 1 && t[0].k == 443 && t[0].cmp == MOTH_EQ);
+        CHECK(moth_fn_run(u.fn[0], &in, &r) == 0 && r.answer == 446);
+        in.ctx = &t9;
+        CHECK(moth_fn_run(u.fn[0], &in, &r) == 0 && r.answer == 0);
+        moth_fn_free(u.fn[0], &A);
+    }
+    nevery = was;
+    moth_chunk_free(c, &A);
+    c = 0;
+    CHECK(moth_compile(&c, s, 0, "return PORT + 1", 15, 0, &A, &e) != 0 && strcmp(e.what, "no such name") == 0);
+    CHECK_EQ(run_in(s, 0, "global PORT: u64 = 5\nreturn PORT", __LINE__), 5);
+    CHECK(moth_compile(&c, s, 0, "const PORT = 1\nreturn PORT", 26, 0, &A, &e) != 0 && e.line == 1 && e.col == 7);
+    moth_state_free(s, &A);
+
+    REFUSE("const N = 4\nN = 3", 2, 1, "a constant is not assigned");
+    REFUSE("const N = 4\nconst N = 4", 2, 7, "by the name of a constant");
+    REFUSE("const K = 4", 1, 7, "by the name of a constant");
+    REFUSE("const g = 4\nglobal g: u64", 2, 8, "by the name of a constant");
+    REFUSE("const g = 4\npercpu g: u64", 2, 8, "by the name of a constant");
+    REFUSE("const f = 4\nfn f() -> u64 { return 1 }", 2, 1, "by the name of a constant");
+    REFUSE("fn f() -> u64 { return 1 }\nconst f = 4", 2, 7, "a function by this name");
+    REFUSE("global g: u64\nconst g = 4", 2, 7, "by the name of a value in the state");
+    REFUSE("const N = N + 1", 1, 11, "no such name");
+    REFUSE("return N\nconst N = 1", 1, 8, "no such name");
+    /* its value is one the compile knows, however the loops around compile */
+    REFUSE("let x = 3\nconst N = x", 2, 7, "worked out as the chunk compiles");
+    REFUSE("const N = host.add3(1, 2, 3)", 1, 7, "worked out as the chunk compiles");
+    REFUSE("const N = 3 > 2", 1, 7, "worked out as the chunk compiles");
+    REFUSE("const N = 1 / 0", 1, 13, "a division by a constant 0");
+    REFUSE("const N: bool = 1", 1, 7, "another type than the constant says");
+    REFUSE("const N: u64[2] = 1", 1, 17, "one value, not an array");
+    REFUSE("const N: u64", 1, 13, "= after const's name");
+    REFUSE("const = 3", 1, 7, "a name after const");
+    REFUSE("if true { const N = 3 }", 1, 11, "at top level");
+    REFUSE("host.later(1, fn(e) { const N = 3 })", 1, 23, "at top level");
+    /* a count is an integer or a constant, in bounds as the integer would be */
+    REFUSE("const N = 0\nfor i in 0..3 max N { }", 2, 19, "max is from 1 to 32767");
+    REFUSE("const N = 32768\nlet x = 0\nwhile x > 1 max N { }", 3, 17, "max is from 1 to 32767");
+    REFUSE("const N = -1\nlet a: u8[N]", 2, 11, "no more than 256 bytes");
+    REFUSE("const N = 33\nlet a: u64[N]", 2, 12, "no more than 256 bytes");
+    REFUSE("const N = 65536\nglobal a: u64[N]", 2, 15, "N from 1 to 65535");
+    REFUSE("const N = 0\npercpu a: u64[N]", 2, 15, "N from 1 to 65535");
+    REFUSE("const N = true\nlet a: u8[N]", 2, 11, "the name of a constant");
+    REFUSE("let n = 4\nlet a: u8[n]", 2, 11, "the name of a constant");
+    REFUSE("const N = 3\nlet N = 5\nlet a: u8[N]", 3, 11, "the name of a constant");
+    REFUSE("for i in 1..4 max 4 { for j in 0..3 max i { } }", 1, 41, "the name of a constant");
+    REFUSE("for i in 0..3 max \"a\" { }", 1, 19, "max takes a number");
+}
+
 /* The instructions of program `p` that load from its stack or store there,
    those the load proved too. */
 static uint32_t on_stack(const moth_prog *p)
@@ -5411,6 +5584,7 @@ int main(void)
     test_pack_nested();
     test_unpack_refusals();
     test_nested_refusals();
+    test_const();
     test_opt();
     printf("lang: %d checks, %d failed\n", checks, fails);
     return fails != 0;

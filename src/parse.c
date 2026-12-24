@@ -82,6 +82,30 @@ static int parse_is_width(const lang_token *t)
     return 0;
 }
 
+/* The count of `n`, a loop's max or an array's N: an integer from 1 to
+   `most`, else refused as `why`; or a name, which is a constant's or refused
+   as `n` compiles. `what` is anything else's refusal. */
+static int parse_count(lang_parser *ps, lang_node *n, uint32_t most, const char *what, const char *why)
+{
+    lang_node *name;
+
+    if (PS_TOK(ps).t == T_NAME) {
+        if ((name = parse_node(ps, N_NAME, PS_POS(ps))) == 0)
+            return -1;
+        name->name = PS_TOK(ps).s;
+        name->nlen = PS_TOK(ps).len;
+        n->op = T_NAME;
+        n->count = name;
+        return parse_next(ps);
+    }
+    if (PS_TOK(ps).t != T_INT)
+        return parse_fail(ps, what), -1;
+    if (PS_TOK(ps).ival == 0 || PS_TOK(ps).ival > most)
+        return parse_fail(ps, why), -1;
+    n->ival = PS_TOK(ps).ival;
+    return parse_next(ps);
+}
+
 /* `w[N]`: N elements of a width, at most 256 bytes of them in a let; in the
    state, of 8 bytes each, a slot, and at most as many as a table holds. */
 __attribute__((__noinline__)) static int parse_array(lang_parser *ps, const lang_token *name, lang_node *n)
@@ -105,19 +129,12 @@ __attribute__((__noinline__)) static int parse_array(lang_parser *ps, const lang
             lang_fail(ps->e, name->line, name->col, "an array in the state is of u64 or s64, a slot each", 0, 0);
             return -1;
         }
-        if (PS_TOK(ps).t != T_INT || PS_TOK(ps).ival == 0 || PS_TOK(ps).ival >= LANG_MAX_SLOTS) {
-            parse_fail(ps, "w[N], N from 1 to 65535");
+        if (parse_count(ps, n, LANG_MAX_SLOTS - 1, LANG_WHY_STATE, LANG_WHY_STATE) != 0)
             return -1;
-        }
-    } else if (PS_TOK(ps).t != T_INT || PS_TOK(ps).ival == 0 ||
-               PS_TOK(ps).ival * n->elem > LANG_MAX_BYTES) {
-        parse_fail(ps, "w[N], N at least 1 and no more than 256 bytes of them");
+    } else if (parse_count(ps, n, LANG_MAX_BYTES / n->elem, LANG_WHY_LET, LANG_WHY_LET) != 0) {
         return -1;
     }
-    n->ival = PS_TOK(ps).ival;
     n->type = MOTH_P_U8_ARRAY;          /* an array; `elem` says of what */
-    if (parse_next(ps) != 0)
-        return -1;
     return parse_expect(ps, T_RBRACK, "] after w[N");
 }
 
@@ -599,7 +616,7 @@ __attribute__((__noinline__)) static lang_node *parse_decl(lang_parser *ps, lang
     if (n == 0 || parse_next(ps) != 0)
         return 0;
     if (PS_TOK(ps).t != T_NAME)
-        return parse_fail(ps, kind == N_LET ? "a name after let" :
+        return parse_fail(ps, kind == N_LET ? "a name after let" : kind == N_CONST ? "a name after const" :
                               kind == N_GLOBAL ? "a name after global" : "a name after percpu");
     n->name = PS_TOK(ps).s;
     n->nlen = PS_TOK(ps).len;
@@ -611,6 +628,8 @@ __attribute__((__noinline__)) static lang_node *parse_decl(lang_parser *ps, lang
         if (parse_next(ps) != 0 || parse_type(ps, n) != 0)
             return 0;
     }
+    if (kind == N_CONST && n->type == MOTH_P_U8_ARRAY)
+        return parse_fail(ps, "a constant is one value, not an array");
     if (n->type == MOTH_P_U8_ARRAY && kind != N_LET) {
         if (PS_TOK(ps).t == T_ASSIGN)
             return parse_fail(ps, "an array in the state starts at 0, every element");
@@ -629,8 +648,9 @@ __attribute__((__noinline__)) static lang_node *parse_decl(lang_parser *ps, lang
         parse_skip_nl(ps, &ok);
         if (!ok || (n->a = parse_expr(ps)) == 0)
             return 0;
-    } else if (kind == N_LET || n->type == MOTH_V_VOID) {
-        return parse_fail(ps, kind == N_LET ? "= after let's name" : ": type or = after global's name");
+    } else if (kind == N_LET || kind == N_CONST || n->type == MOTH_V_VOID) {
+        return parse_fail(ps, kind == N_LET ? "= after let's name" : kind == N_CONST ? "= after const's name" :
+                              ": type or = after global's name");
     }
     return n;
 }
@@ -642,12 +662,7 @@ static int parse_max(lang_parser *ps, lang_node *n)
         return parse_fail(ps, "max N after a loop, the most times it runs"), -1;
     if (parse_next(ps) != 0)
         return -1;
-    if (PS_TOK(ps).t != T_INT)
-        return parse_fail(ps, "max takes a number"), -1;
-    if (PS_TOK(ps).ival == 0 || PS_TOK(ps).ival > 32767)
-        return parse_fail(ps, "max is from 1 to 32767"), -1;
-    n->ival = PS_TOK(ps).ival;
-    return parse_next(ps);
+    return parse_count(ps, n, LANG_MAX_TRIPS, LANG_WHAT_TRIPS, LANG_WHY_TRIPS);
 }
 
 /* The body, and the `else` a loop that runs out of its `max` falls into. */
@@ -727,6 +742,10 @@ static lang_node *parse_stmt(lang_parser *ps)
         if (ps->block_depth > 0)
             return parse_fail(ps, "a global is declared at top level");
         return parse_decl(ps, N_GLOBAL);
+    case T_CONST:
+        if (ps->block_depth > 0)
+            return parse_fail(ps, "a constant is declared at top level");
+        return parse_decl(ps, N_CONST);
     case T_PERCPU:
         if (ps->block_depth > 0)
             return parse_fail(ps, "a percpu value is declared at top level");

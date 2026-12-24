@@ -154,8 +154,8 @@ __attribute__((__noinline__)) static int gen_name(gen_comp *g, gen_code *c, cons
         return gen_emit(g, c, GEN_INSN(ISA_LDX | ISA_MEM | ISA_DW, v->reg, v->reg, 0, 0));
     case GEN_NAME_CONST:
         v->known = GEN_AT_COMPILE;
-        v->k = m.k->value;
-        v->type = MOTH_V_S64;
+        v->k = m.k;
+        v->type = m.type;
         v->reg = GEN_NOREG;
         return 0;
     case GEN_NAME_HIDDEN:
