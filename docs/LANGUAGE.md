@@ -251,15 +251,17 @@ compiler knows which function writes which name, and reports it.
 
 A `const` holds no place at all: `const N = 16` at top level is a name for
 a value worked out as the chunk compiles, an integer, `true` or `false`, or
-an expression of integers and constants, though not a comparison. Its type
-is the value's unless it says one, `const TOP: u64 = -1`. It goes wherever
-the value does and compiles as it: in a `when`, where a `let` would be a
-capture; as a loop's `max`; as an array's `N`, `global h: u64[N]`. It is
-the chunk's own, as a named function is: seen from where it is declared to
-the end of the chunk, named functions included, and not in the state, so a
-later chunk writes it again. It shares one namespace with the chunk's
-functions, the state's names and the provider's constants, and is refused
-by the name of any of them.
+an expression of integers and constants, a condition included:
+`const LOUD = LEVEL > 2 && !QUIET`. Each part of a condition is a constant
+too, one that another part decides included. Its type is the value's unless
+it says one, `const TOP: u64 = -1`. It goes wherever the value does and
+compiles as it: in a `when`, where a `let` would be a capture; as a loop's
+`max`; as an array's `N`, `global h: u64[N]`. It is the chunk's own, as a
+named function is: seen from where it is declared to the end of the chunk,
+named functions included, and not in the state, so a later chunk writes it
+again. It shares one namespace with the chunk's functions, the state's
+names and the provider's constants, and is refused by the name of any of
+them.
 
 A name means what the first of these that has it says, in the order they
 nest: the context of the function the host runs; a `let` of the code it is

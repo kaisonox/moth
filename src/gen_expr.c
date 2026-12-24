@@ -807,6 +807,30 @@ __attribute__((__noinline__)) static int gen_string_test(gen_comp *g, gen_code *
     return 0;
 }
 
+/* How `a op b` compares: 1 as signed, 0 as unsigned or as what only == and !=
+   tell apart, or -1, refused at `at`. */
+static int gen_compare_sign(gen_comp *g, const lang_node *at, int op, const gen_val *a, const gen_val *b)
+{
+    if (gen_is_int(a->type) && gen_is_int(b->type))
+        return gen_arith_type(a->type, b->type) == MOTH_V_S64;
+    if (a->type == b->type && (op == T_EQ || op == T_NE) && a->type != MOTH_V_VOID)
+        return 0;
+    return gen_fail_plain(g, at, "a comparison of two things that do not compare");
+}
+
+/* Whether `x op y`, of two constants. */
+static int gen_holds(int op, int sg, int64_t x, int64_t y)
+{
+    switch (op) {
+    case T_EQ: return x == y;
+    case T_NE: return x != y;
+    case T_LT: return sg ? x < y : (uint64_t)x < (uint64_t)y;
+    case T_LE: return sg ? x <= y : (uint64_t)x <= (uint64_t)y;
+    case T_GT: return sg ? x > y : (uint64_t)x > (uint64_t)y;
+    default: return sg ? x >= y : (uint64_t)x >= (uint64_t)y;
+    }
+}
+
 /* A comparison as a jump to `l` when it is `when`: a jump of the VM, or none
    or one always where both sides are constants. */
 __attribute__((__noinline__)) static int gen_compare(gen_comp *g, gen_code *c, const lang_node *n,
@@ -822,32 +846,15 @@ __attribute__((__noinline__)) static int gen_compare(gen_comp *g, gen_code *c, c
 
     if (gen_expr(g, c, n->a, &a) != 0 || gen_expr(g, c, n->b, &b) != 0)
         return -1;
-    if (gen_is_int(a.type) && gen_is_int(b.type)) {
-        sg = gen_arith_type(a.type, b.type) == MOTH_V_S64;
-    } else if (a.type == b.type && (op == T_EQ || op == T_NE) && a.type != MOTH_V_VOID) {
-        sg = 0;
-    } else {
-        return gen_fail_plain(g, n, "a comparison of two things that do not compare");
-    }
+    if ((sg = gen_compare_sign(g, n, op, &a, &b)) < 0)
+        return -1;
     if (!when) {
         for (i = 0; cmp[i].op != op; i++)
             ;
         op = cmp[i].inv;
     }
-    if (gen_konst(&a) && gen_konst(&b)) {
-        int64_t x = a.k, y = b.k;
-        int r;
-
-        switch (op) {
-        case T_EQ: r = x == y; break;
-        case T_NE: r = x != y; break;
-        case T_LT: r = sg ? x < y : (uint64_t)x < (uint64_t)y; break;
-        case T_LE: r = sg ? x <= y : (uint64_t)x <= (uint64_t)y; break;
-        case T_GT: r = sg ? x > y : (uint64_t)x > (uint64_t)y; break;
-        default: r = sg ? x >= y : (uint64_t)x >= (uint64_t)y; break;
-        }
-        return r ? gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, l) : 0;
-    }
+    if (gen_konst(&a) && gen_konst(&b))
+        return gen_holds(op, sg, a.k, b.k) ? gen_jump(g, c, ISA_JMP | ISA_JA, -1, -1, 0, l) : 0;
     if (gen_konst(&a)) {   /* k < x is x > k */
         gen_val t = a;
 
@@ -1035,3 +1042,62 @@ int gen_branch(gen_comp *g, gen_code *c, const lang_node *n, int when, gen_label
     return 0;
 }
 
+/* An operand of `!`, `&&` or `||` in a constant's value. */
+static int gen_const_bool(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+{
+    if (gen_const_value(g, c, n, v) != 0)
+        return -1;
+    return v->type == MOTH_V_BOOL ? 0 : gen_fail_start(g, n, "a condition is a bool: write x != 0");
+}
+
+/* The value of `n`, a constant's: as gen_expr's, but a condition is decided
+   here, as gen_branch would decide it, and not made code. Each part of one is
+   worked out though another decides it, so what a branch refuses is refused.
+   Where a part is no constant, neither is `v`, and the rest is left. */
+int gen_const_value(gen_comp *g, gen_code *c, const lang_node *n, gen_val *v)
+{
+    const lang_node *m = n, *e;
+    int in, sg, r = 0;
+    gen_val b;
+
+    v->k = 0;
+    if (lang_too_deep(g->floor))
+        return gen_fail_plain(g, n, "a condition " LANG_TOO_DEEP);
+    if (n->kind == N_UNARY && n->op == T_BANG) {
+        if (gen_const_bool(g, c, n->a, v) != 0)
+            return -1;
+        v->k = v->k == 0;
+        return 0;
+    }
+    if (n->kind != N_BINARY || !(n->op == T_ANDAND || n->op == T_OROR || n->op == T_IN || gen_is_compare(n->op)))
+        return gen_expr(g, c, n, v);
+    if (n->op == T_ANDAND || n->op == T_OROR) {
+        while ((e = lang_link(m)) != 0)
+            m = e;
+        if (gen_const_bool(g, c, m->a, v) != 0)
+            return -1;
+        for (; v->known == GEN_AT_COMPILE; m = m->up) {
+            if (gen_const_bool(g, c, m->b, &b) != 0)
+                return -1;
+            v->known = b.known;
+            v->k = n->op == T_ANDAND ? v->k != 0 && b.k != 0 : v->k != 0 || b.k != 0;
+            if (m == n)
+                break;
+        }
+        return 0;
+    }
+    /* `x in [a, b]` is x == a || x == b */
+    in = n->op == T_IN;
+    if (gen_const_value(g, c, n->a, v) != 0)
+        return -1;
+    for (e = in ? n->b->a : n->b; e != 0 && v->known == GEN_AT_COMPILE; e = in ? e->next : 0) {
+        if (gen_const_value(g, c, e, &b) != 0 ||
+            (sg = gen_compare_sign(g, in ? e : n, in ? T_EQ : n->op, v, &b)) < 0)
+            return -1;
+        r |= gen_holds(in ? T_EQ : n->op, sg, v->k, b.k);
+        v->known = b.known;
+    }
+    v->k = r;
+    v->type = MOTH_V_BOOL;
+    return 0;
+}

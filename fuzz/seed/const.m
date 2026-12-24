@@ -2,7 +2,7 @@ const N = 4
 const PORT: u64 = 0x1bb
 const MASK = (1 << N) - 1
 const LOW = -5000000000
-const LOUD = false
+const LOUD = N > 9 || LOW in [PORT, 3 - N] && !(MASK != 15)
 global h: u64[N]
 percpu q: u64[N]
 fn f(a: u64) -> u64 { let t = 0
