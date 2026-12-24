@@ -81,8 +81,8 @@ typedef struct moth_env {
     uint32_t cap_size;          /* r2 points at this many bytes, read-only: the block of what
                                    the program captured, 0 for none */
     const void *owner;          /* the chunk whose programs are loaded against it, which
-                                   moth_compile sets; 0 for one the embedder makes. The VM
-                                   does not read it */
+                                   moth_compile and moth_fn_unpack set; 0 for one the
+                                   embedder makes. The VM does not read it */
 } moth_env;
 
 /* ---- maps ---------------------------------------------------------------- */

@@ -221,8 +221,10 @@ moth_fn_run(f, &in, &r);                                /* counts in the same se
 ```
 
 The program is checked and loaded again there, and host functions are found
-by name. The side that compiled keeps the chunk until the other has freed the
-function. The bytes are trusted as the compiler is (`LANGUAGE.md` §10).
+by name. A callback that hands others to a host function takes them along, so
+a hook only the other side has is called from a callback that runs there. The
+side that compiled keeps the chunk until the other has freed the function and
+those. The bytes are trusted as the compiler is (`LANGUAGE.md` §10).
 
 [`include/moth.h`](include/moth.h) is the whole API. It includes
 [`include/moth_vm.h`](include/moth_vm.h), the VM, which a host that loads
@@ -276,7 +278,7 @@ The language:
 | functions | `fn` with a name at top level, typed, inlined when small with no loop, otherwise compiled once per program and called |
 | host functions | a call; `else` on one that can fail (a value, `return`, or a block that leaves, with `err`); a `u8[N]` filled with `"…"`, passed to one, and tested with `==` and `starts` |
 | callbacks | `fn(e) { … }` passed to a host function; a captured `let` is a constant in an unrolled copy, otherwise a value of a block of up to 8 the host copies per run; its context's fields, any width, sign or byte order, a `u8` array compared with a string; kept with `moth_fn_keep`, run with `moth_fn_run`, whose `moth_result` holds the answer, steps, fault, and the line and column of a fault the language names |
-| another address space | a kept callback packed with `moth_fn_pack` and run with no compiler, `moth_fn_unpack`, on a state over the same memory; not one that hands a callback to a host function |
+| another address space | a kept callback packed with `moth_fn_pack` and run with no compiler, `moth_fn_unpack`, on a state over the same memory, with every callback it hands to a host function |
 | `when` | tests of fields against constants or captured names, with `&&` `\|\|` `!`; read with `moth_fn_when`, tested with `moth_when_pass`, indexed with `moth_hook` (about 20 ns for 100 functions, 50 for 1000); the fields a function may read, by `moth_fn_reads` |
 | refuses | the rest of the language, at its line and column |
 

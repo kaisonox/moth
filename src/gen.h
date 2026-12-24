@@ -102,6 +102,8 @@ typedef struct gen_code {
     const char *hidden;         /* that name, while a function with a name is
                                    compiled here: out of scope, and said so */
     uint32_t hiddenlen;
+    uint32_t hands;             /* the programs a program's code hands host functions, bit i
+                                   for progs[i] */
     gen_local *locals;
     gen_touch *touched;
     struct gen_label *exit;
