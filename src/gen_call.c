@@ -780,6 +780,7 @@ static int gen_host_arg(gen_comp *g, gen_code *c, const moth_hostfn *fn, uint8_t
             return gen_fail_start(g, arg, "a function literal goes here: fn(e) { … }");
         if (gen_compile_fn(g, c, fn->ctx, arg, &idx) != 0)
             return -1;
+        c->prog->hands |= 1u << idx;
         a->known = GEN_AT_COMPILE;
         a->k = idx;
         a->type = MOTH_V_U64;

@@ -84,6 +84,10 @@ typedef struct chunk_prog {
     uint32_t nplaces;
     const chunk_place *places;
     uint64_t reads;             /* the fields of its context it reads */
+    uint32_t hands;             /* bit i: a run of it may hand a host function program i, by that
+                                   index, which its instructions hold. A literal is compiled
+                                   before the end of the code it is in, so a function's are all
+                                   below its own */
     uint8_t result;             /* moth_type */
 } chunk_prog;
 

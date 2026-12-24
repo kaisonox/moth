@@ -150,6 +150,7 @@ static int chunk_build(moth_chunk *c, moth_state *s, gen_comp *g, const moth_all
                 c->places[nplaces++].col = g->faults[j].col;
             }
         p->reads = g->reads[i];
+        p->hands = gc->hands;
         p->result = gc->answer;
         chunk_env(&p->env, s, gc->ctx != 0 ? gc->ctx->size : 0, 8 * gc->nblock, g->max_insns, g->max_cost);
         p->env.owner = c;

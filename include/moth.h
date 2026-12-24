@@ -319,8 +319,9 @@ int moth_when_pass(const moth_test *t, uint32_t n, const void *ctx);
 /* A function a host function took, kept: its program, a copy of the block
    of what it captured, and its `when` as tests on its context, each that
    compares with a name it captured given that name's value. One moth_fn_keep
-   gave reads the chunk it came from, which outlives it; one moth_fn_unpack
-   gave holds all of it, but for the state it runs on. */
+   gave reads the chunk it came from, which outlives it. One moth_fn_unpack
+   gave, and any kept in a run of that one, reads only the state it runs on,
+   which outlives it: what they share goes with the last of them freed. */
 typedef struct moth_fn moth_fn;
 
 /* Inside the helper of a host function, run as `x`, that was handed a
@@ -357,6 +358,8 @@ const moth_test *moth_fn_when(const moth_fn *f, uint32_t *n);
    no context. */
 uint64_t moth_fn_reads(const moth_fn *f);
 
+/* Once no run is inside it. One unpacked, or kept in a run of one that was, is
+   freed with the allocator that moth_fn_unpack was given. */
 void moth_fn_free(moth_fn *f, const moth_alloc *a);
 
 /* ---- a function in another address space ---------------------------------- */
@@ -374,8 +377,10 @@ void moth_fn_free(moth_fn *f, const moth_alloc *a);
    from no one it would not take a program from. */
 
 /* The function into `out`: the bytes it takes, written only where they are
-   at most `room`; or 0 for one that hands a function to a host function,
-   which is not packed. */
+   at most `room`; or 0 for one that takes 4 GB. With it goes every function
+   a run of it may hand to a host function, and every one those may: a host
+   function there keeps one with moth_fn_keep as it would here, and what it
+   captured is what that run gave it. */
 uint32_t moth_fn_pack(const moth_fn *f, void *out, uint32_t room);
 
 /* The function moth_fn_pack wrote, `len` bytes at `image`, to run on `s`,
@@ -384,14 +389,17 @@ uint32_t moth_fn_pack(const moth_fn *f, void *out, uint32_t room);
 
    `s` is a state made with the same `globals`, `percpu` and `lanes`, over the
    same memory, or the function finds other values than its chunk's. The host
-   functions it calls are found in its provider by name, each with the same
-   parameters, result and MOTH_FAILS, and MOTH_AT_FN; the provider needs no others.
+   functions it calls, and those the functions it hands on call, are found in
+   its provider by name, each with the same parameters, result and MOTH_FAILS,
+   a context of the same size for the function it takes, and MOTH_AT_FN; the
+   provider needs no others.
    One that uses a percpu value and was compiled with MOTH_LANES_OWNED needs
    it of `s` too. It is loaded again, against the instructions and the cost of
    `lim`, or their defaults, and each host function at this side's cost.
 
    The chunk it was compiled in holds its slots of the state: that side frees
-   it only once this one has freed the function. */
+   it only once this one has freed the function, and every one kept in a run
+   of it. */
 int moth_fn_unpack(moth_fn **out, const moth_state *s, const void *image, uint32_t len,
                    const moth_lang_limits *lim, const moth_alloc *a, moth_lang_error *e);
 
