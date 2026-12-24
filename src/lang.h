@@ -156,6 +156,12 @@ uint32_t lang_len(const char *z);                           /* strlen(z) */
 int lang_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *src, size_t len,
                  const moth_lang_limits *lim, uint32_t unroll, const moth_alloc *a, moth_lang_error *e);
 
+/* The same, each program left as the code generator lays it out, without
+   what gen_opt.c does: as slow as it is plain, and what a test holds the
+   other to. */
+int lang_compile_plain(moth_chunk **out, moth_state *s, uint32_t space, const char *src, size_t len,
+                       const moth_lang_limits *lim, uint32_t unroll, const moth_alloc *a, moth_lang_error *e);
+
 /* ---- a chunk, under the API ---------------------------------------------- */
 
 /* What moth_fn is made of, which tests and fuzzers reach to look at what the

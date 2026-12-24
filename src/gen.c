@@ -515,7 +515,8 @@ static int gen_lay(gen_comp *g, gen_code *prog)
 }
 
 /* Lays out program `idx`, and moves each of its faults to where its call
-   now is. */
+   now is; and makes one the host runs shorter. The top level runs once,
+   which is not worth the time that takes. */
 static int gen_link(gen_comp *g, gen_code *prog, uint32_t idx)
 {
     uint32_t i;
@@ -532,7 +533,7 @@ static int gen_link(gen_comp *g, gen_code *prog, uint32_t idx)
         f->in = 0;
         f->from = 0;
     }
-    return 0;
+    return prog->in_fn && !g->plain ? gen_opt(g, prog, idx) : 0;
 }
 
 /* The block of what literal `c` captured, copied onto its stack where it

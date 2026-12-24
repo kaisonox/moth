@@ -174,8 +174,9 @@ static int chunk_build(moth_chunk *c, moth_state *s, gen_comp *g, const moth_all
     return 0;
 }
 
-int lang_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *src, size_t len,
-                 const moth_lang_limits *lim, uint32_t unroll, const moth_alloc *a, moth_lang_error *e)
+static int chunk_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *src, size_t len,
+                         const moth_lang_limits *lim, uint32_t unroll, int plain, const moth_alloc *a,
+                         moth_lang_error *e)
 {
     lang_arena ar = { a, 0, 0, 0 };
     uint32_t arena = lim != 0 ? lim->arena : 0;      /* no limits is every default */
@@ -216,6 +217,7 @@ int lang_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *sr
     g->max_insns = insns;
     g->max_cost = lim != 0 ? lim->cost : 0;
     g->unroll = unroll;
+    g->plain = plain != 0;
     if (gen_chunk(g, chunk) != 0)
         goto out;
     if ((c = a->alloc(a->ud, sizeof(*c) + g->nprogs * sizeof(c->progs[0]))) == 0) {
@@ -244,6 +246,18 @@ out:
     }
     lang_arena_free(&ar);
     return rc;
+}
+
+int lang_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *src, size_t len,
+                 const moth_lang_limits *lim, uint32_t unroll, const moth_alloc *a, moth_lang_error *e)
+{
+    return chunk_compile(out, s, space, src, len, lim, unroll, 0, a, e);
+}
+
+int lang_compile_plain(moth_chunk **out, moth_state *s, uint32_t space, const char *src, size_t len,
+                       const moth_lang_limits *lim, uint32_t unroll, const moth_alloc *a, moth_lang_error *e)
+{
+    return chunk_compile(out, s, space, src, len, lim, unroll, 1, a, e);
 }
 
 int moth_compile(moth_chunk **out, moth_state *s, uint32_t space, const char *src, size_t len,

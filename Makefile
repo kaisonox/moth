@@ -20,7 +20,7 @@ ifeq ($(origin CC),default)
 CC        := clang
 endif
 BUILD     ?= build
-SRCS      := src/vm.c src/load.c src/map.c src/lex.c src/parse.c src/gen.c src/gen_expr.c src/gen_call.c src/gen_stmt.c src/gen_loop.c src/gen_when.c src/chunk.c src/state.c src/fn.c src/image.c src/when.c
+SRCS      := src/vm.c src/load.c src/map.c src/lex.c src/parse.c src/gen.c src/gen_expr.c src/gen_call.c src/gen_stmt.c src/gen_loop.c src/gen_when.c src/gen_opt.c src/chunk.c src/state.c src/fn.c src/image.c src/when.c
 # What a host that only runs functions links, without the compiler.
 RUN_SRCS  := src/vm.c src/load.c src/map.c src/state.c src/fn.c src/image.c src/when.c
 HDRS      := include/moth.h include/moth_vm.h src/isa.h src/lang.h src/chunk.h src/gen.h src/gen_int.h

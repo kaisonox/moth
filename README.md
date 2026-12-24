@@ -36,7 +36,7 @@ global hook = net.on_packet(fn(p) {       // compiled to a program of its own
 The language owns none of `net.on_packet`, `net.quota`, `p.len` or `TCP`.
 They are this host's: [binding](#binding-your-library) shows the C that
 declares them. The callback compiles to one program whose cost the host
-reads before running it: 48 steps, `net.quota` counted at the cost the host
+reads before running it: 33 steps, `net.quota` counted at the cost the host
 declared. A later chunk reads what this one left behind:
 
 ```
@@ -53,7 +53,7 @@ Running the first chunk again replaces the callback and keeps `seen`,
 | **Bounded** | the steps of the longest path are known at load, and a program past the host's limit is refused; `x->steps` says what a run took | no jump goes backward: every loop has a `max N`, and is unrolled or repeated by the VM up to N times |
 | **Wait-free** | a run finishes in those steps, whatever other threads do | no lock and no retry: a shared write is one atomic, and `cas` answers whether it won. A host function is as wait-free as the host wrote it |
 | **No heap** | a run allocates nothing; the library needs only `memset` and `memcpy` | a run touches its 512-byte stack, its read-only context and block, and the state; any other address is a fault |
-| **Race-free by declaration** | a callback that writes no `global` writes no memory another thread writes | `let` is on the stack, `percpu` one copy per lane, `global` shared and written only by an atomic. Reading a `global` and setting it with `=` in one callback is refused |
+| **Race-free by declaration** | a callback that writes no `global` writes no memory another thread writes | `let` is the run's own, in a register or on its stack, `percpu` one copy per lane, `global` shared and written only by an atomic. Reading a `global` and setting it with `=` in one callback is refused |
 | **Checked before anything runs** | a call in the wrong place, a fallible call with no `else`, or a field the context lacks is a compile error at its line and column | the host declares every name the language may reach, its types and where it may be called |
 
 A *lane* is which copy of a percpu value a run uses, `moth_input.lane`: a
@@ -277,7 +277,7 @@ The language:
 | control | `if`/`else`, `&&` `\|\|`, `e in [a, b, c]`; `for i in a..b max N`, `for x in a` over an array or a list, `while e max N`, unrolled when small and repeated by the VM when not, with `break`, `continue` and an `else` the bound falls into; `return`; a chunk that is one expression |
 | functions | `fn` with a name at top level, typed, inlined when small with no loop, otherwise compiled once per program and called |
 | host functions | a call; `else` on one that can fail (a value, `return`, or a block that leaves, with `err`); a `u8[N]` filled with `"…"`, passed to one, and tested with `==` and `starts` |
-| callbacks | `fn(e) { … }` passed to a host function; a captured `let` is a constant in an unrolled copy, otherwise a value of a block of up to 8 the host copies per run; its context's fields, any width, sign or byte order, a `u8` array compared with a string; kept with `moth_fn_keep`, run with `moth_fn_run`, whose `moth_result` holds the answer, steps, fault, and the line and column of a fault the language names |
+| callbacks | `fn(e) { … }` passed to a host function, its `let`s in registers as far as they fit; a captured `let` is a constant in an unrolled copy, otherwise a value of a block of up to 8 the host copies per run; its context's fields, any width, sign or byte order, a `u8` array compared with a string; kept with `moth_fn_keep`, run with `moth_fn_run`, whose `moth_result` holds the answer, steps, fault, and the line and column of a fault the language names |
 | another address space | a kept callback packed with `moth_fn_pack` and run with no compiler, `moth_fn_unpack`, on a state over the same memory, with every callback it hands to a host function |
 | `when` | tests of fields against constants or captured names, with `&&` `\|\|` `!`; read with `moth_fn_when`, tested with `moth_when_pass`, indexed with `moth_hook` (about 20 ns for 100 functions, 50 for 1000); the fields a function may read, by `moth_fn_reads` |
 | refuses | the rest of the language, at its line and column |
@@ -294,7 +294,7 @@ Both:
 
 | | |
 |---|---|
-| a loop with no bound | cannot be written. A long loop is repeated by the VM up to its `max`, at about 1.5 times the time of an unrolled copy, and an index by its count is checked as it runs. One whose bound times its body passes what a run may take is refused |
+| a loop with no bound | cannot be written. A long loop is repeated by the VM up to its `max`: each pass takes about 3 ns on one machine that an unrolled copy does not, and an index by its count is checked as it runs. One whose bound times its body passes what a run may take is refused |
 | the cost of a memory check | an access through `r10`, a map's value, the context or the block at a constant offset is proved at load and runs unchecked. One at an index that is not a constant scans the stack, the context and each map, at 1.5 to 2 times a proved one |
 
 ## Build

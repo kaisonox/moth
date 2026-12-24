@@ -449,9 +449,10 @@ static int fz_one(moth_state *s, const moth_state *t, uint32_t space, const char
     return 0;
 }
 
-/* ---- one chunk, its loops compiled three ways, and its lanes owned -------- */
+/* ---- one chunk, its loops compiled three ways, its lanes owned, and plain - */
 
-#define FZ_WAYS     4
+#define FZ_WAYS     5
+#define FZ_PLAIN    4               /* the way whose programs are left as they are laid out */
 #define FZ_RUNS     (1 + 2 * 16)    /* the top level, and up to 16 functions on 2 CPUs */
 #define FZ_NAMES    16
 
@@ -463,6 +464,7 @@ typedef struct fz_end {
     moth_lang_fault lang;
     uint32_t line, col;
     uint64_t answer;
+    uint64_t steps;                 /* compared only with the same loops' */
 } fz_end;
 
 typedef struct fz_way {
@@ -488,16 +490,18 @@ static fz_end fz_end_of(const moth_chunk *c, uint32_t idx, int rc, const moth_re
     e.lang = e.ok ? MOTH_LANG_NONE : r->lang;
     e.line = r->line;
     e.col = r->col;
+    e.steps = r->steps;
     if (e.ok && moth_chunk_result(c, idx) != MOTH_V_VOID)
         e.answer = r->answer;
     return e;
 }
 
 /* Compiles `src` in a state of its own, its loops weighed against `unroll`,
-   and runs the top level and then each function the host took, in the order
-   it took them, with its block: those the functions run here hand on after
-   those the top level did. */
-static void fz_way_run(fz_way *w, const char *src, size_t size, uint32_t unroll, uint32_t flags)
+   its programs left as they are laid out if `plain`, and runs the top level
+   and then each function the host took, in the order it took them, with its
+   block: those the functions run here hand on after those the top level
+   did. */
+static void fz_way_run(fz_way *w, const char *src, size_t size, uint32_t unroll, uint32_t flags, int plain)
 {
     static const moth_lang_limits lim = { 16 << 10, 0, 0, 0 };
     uint64_t ctx[8];
@@ -514,7 +518,7 @@ static void fz_way_run(fz_way *w, const char *src, size_t size, uint32_t unroll,
     if (moth_state_new(&w->s, &(moth_state_config){ .provider = &pv, .globals = 8, .percpu = 4,
                                                      .lanes = 2, .flags = flags }, &A) != 0)
         abort();
-    if (lang_compile(&c, w->s, 0, src, size, &lim, unroll, &A, &e) != 0) {
+    if ((plain ? lang_compile_plain : lang_compile)(&c, w->s, 0, src, size, &lim, unroll, &A, &e) != 0) {
         w->refused = e.what;
         return;
     }
@@ -584,18 +588,21 @@ static int fz_same_name(const moth_name *a, const moth_name *b)
    each copy where it unrolls and one the VM repeats where it does not, so
    the functions the host took are compared in the order it took them, each
    with its block, and a handle is that order, not a program's index (L6).
-   The last way is the
+   The fourth way is the
    first in a state whose host owns its lanes: its percpu adds are plain,
-   and on one thread mean what the atomics mean (L17). */
+   and on one thread mean what the atomics mean (L17). The last is the first
+   without what gen_opt.c does to a program, which then takes as many steps
+   or more (L20). */
 static void fz_ways(const char *src, size_t size)
 {
-    static const uint32_t unroll[FZ_WAYS] = { GEN_UNROLL_NODES, 0, UINT32_MAX, GEN_UNROLL_NODES };
-    static const uint32_t flags[FZ_WAYS] = { 0, 0, 0, MOTH_LANES_OWNED };
+    static const uint32_t unroll[FZ_WAYS] = { GEN_UNROLL_NODES, 0, UINT32_MAX, GEN_UNROLL_NODES,
+                                              GEN_UNROLL_NODES };
+    static const uint32_t flags[FZ_WAYS] = { 0, 0, 0, MOTH_LANES_OWNED, 0 };
     fz_way w[FZ_WAYS];
     uint32_t i, j;
 
     for (i = 0; i < FZ_WAYS; i++)
-        fz_way_run(&w[i], src, size, unroll[i], flags[i]);
+        fz_way_run(&w[i], src, size, unroll[i], flags[i], i == FZ_PLAIN);
     for (i = 0; i < FZ_WAYS; i++)
         for (j = i + 1; j < FZ_WAYS; j++) {
             uint32_t k;
@@ -608,7 +615,8 @@ static void fz_ways(const char *src, size_t size)
             if (w[i].ntakes != w[j].ntakes || w[i].nruns != w[j].nruns || w[i].nnames != w[j].nnames)
                 abort();
             for (k = 0; k < w[i].nruns; k++)
-                if (!fz_same_end(&w[i].runs[k], &w[j].runs[k]))
+                if (!fz_same_end(&w[i].runs[k], &w[j].runs[k]) ||
+                    (i == 0 && j == FZ_PLAIN && w[i].runs[k].steps > w[j].runs[k].steps))
                     abort();
             for (k = 0; k < w[i].nnames; k++)
                 if (!fz_same_name(&w[i].names[k], &w[j].names[k]))
