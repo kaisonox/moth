@@ -48,20 +48,12 @@ void moth_chunk_free(moth_chunk *c, const moth_alloc *a)
 
     if (c == 0)
         return;
-    for (i = 0; i < c->nprogs; i++)
-        moth_unload(&c->progs[i].prog, a);
-    if (c->tests != 0)
-        a->free(a->ud, c->tests);
-    if (c->places != 0)
-        a->free(a->ud, c->places);
     /* the slots its programs named: once no name and no chunk holds one, a
        compile may clear it and give it another name. The host frees a chunk
        once no run is inside it, so what its runs stored comes before this */
     for (i = 0; i < c->nslots; i++)
         __atomic_fetch_sub(&c->s->refs[c->slots[i]], 1, __ATOMIC_RELEASE);
-    if (c->slots != 0)
-        a->free(a->ud, c->slots);
-    a->free(a->ud, c);
+    chunk_free(c, a);
 }
 
 /* Slot `idx` of `kind` as a new name finds it: 0, on every lane's copy. */

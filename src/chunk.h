@@ -87,22 +87,38 @@ typedef struct chunk_prog {
     uint8_t result;             /* moth_type */
 } chunk_prog;
 
+/* What a compile makes, or an unpack: what moth_fn_keep finds a function in, by
+   the index the run hands on. */
 struct moth_chunk {
-    const moth_state *s;        /* what it was compiled against, which outlives it */
-    moth_test *tests;           /* every program's when, one after another */
-    chunk_place *places;        /* and every program's faults, the same way */
+    const moth_state *s;        /* what its programs run on, which outlives it */
+    uint32_t fns;               /* one unpacked: the functions of it there are, the last freed
+                                   taking it along; 0 for one compiled, the host's to free */
+    moth_test *tests;           /* every program's when, one after another; and */
+    chunk_place *places;        /* every program's faults, the same way: each 0 for one
+                                   unpacked, which has them after its programs */
     uint32_t *slots;            /* where in the state's counts that of each slot its programs name is */
     uint32_t nslots;            /* each holding one of those counts */
     uint32_t nprogs;
-    chunk_prog progs[];         /* 0 is the top level */
+    chunk_prog progs[];         /* 0 is the top level; one unpacked has none there, and no
+                                   program, `n` 0, at each index its bytes did not hold */
 };
+
+/* Its programs, what they need and itself, with no slot of the state's let go. */
+void chunk_free(moth_chunk *c, const moth_alloc *a);
+
+/* One function of `c`, one unpacked, fewer, and `c` freed with the last. */
+void chunk_put(moth_chunk *c, const moth_alloc *a);
+
+/* A function of program `prog` of `c`, with a copy of the block at `cap`, as
+   many bytes as the program has one of, and its when bound to it: 0, or -1
+   for no memory. */
+int chunk_fn(moth_fn **out, moth_chunk *c, uint32_t prog, const void *cap, const moth_alloc *a);
 
 /* A function the host keeps: its program, the block of what it captured, and
    its when, each test of a name it captured given its value. */
 struct moth_fn {
-    const chunk_prog *p;        /* its chunk's, or `own` */
-    const moth_state *s;        /* what it runs on, which outlives it */
-    chunk_prog *own;            /* the program of one unpacked, and its to unload; else 0 */
+    const chunk_prog *p;        /* its chunk's, which p->env.owner is */
+    moth_chunk *own;            /* that chunk, for one unpacked, and one of its `fns`; else 0 */
     uint32_t nwhen;
     moth_test *when;            /* after the block, in the same allocation */
     uint64_t cap[];

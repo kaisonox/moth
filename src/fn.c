@@ -75,32 +75,61 @@ int moth_chunk_run(moth_chunk *c, void *user, moth_result *r)
 
 /* ---- a function the host keeps -------------------------------------------- */
 
-int moth_fn_keep(moth_fn **out, const moth_exec *x, uint64_t prog, uint64_t cap, const moth_alloc *a)
+void chunk_free(moth_chunk *c, const moth_alloc *a)
 {
-    const moth_chunk *c = x->prog != 0 && x->prog->env != 0 ? x->prog->env->owner : 0;
-    const chunk_prog *p;
-    uint32_t size;
+    uint32_t i;
+
+    for (i = 0; i < c->nprogs; i++)
+        moth_unload(&c->progs[i].prog, a);
+    if (c->tests != 0)
+        a->free(a->ud, c->tests);
+    if (c->places != 0)
+        a->free(a->ud, c->places);
+    if (c->slots != 0)
+        a->free(a->ud, c->slots);
+    a->free(a->ud, c);
+}
+
+/* Each function of it is freed once no run is inside it, on any thread: the
+   last to go sees what every other did before it went. */
+void chunk_put(moth_chunk *c, const moth_alloc *a)
+{
+    if (__atomic_sub_fetch(&c->fns, 1, __ATOMIC_ACQ_REL) == 0)
+        chunk_free(c, a);
+}
+
+int chunk_fn(moth_fn **out, moth_chunk *c, uint32_t prog, const void *cap, const moth_alloc *a)
+{
+    const chunk_prog *p = &c->progs[prog];
+    uint32_t size = p->env.cap_size;
     moth_fn *f;
 
-    *out = 0;
-    if (c == 0 || prog == 0 || prog >= c->nprogs)
-        return -1;
-    p = &c->progs[prog];
-    size = p->env.cap_size;
-    if ((size != 0) != (cap != 0))
-        return -1;
     if ((f = a->alloc(a->ud, sizeof(*f) + size + p->nwhen * sizeof(*f->when))) == 0)
         return -1;
     f->p = p;
-    f->s = c->s;
     f->own = 0;
+    if (__atomic_load_n(&c->fns, __ATOMIC_RELAXED) != 0) {
+        __atomic_fetch_add(&c->fns, 1, __ATOMIC_RELAXED);
+        f->own = c;
+    }
     f->nwhen = p->nwhen;
     f->when = (moth_test *)((uint8_t *)f->cap + size);  /* the block is a multiple of 8 bytes */
     if (size != 0)
-        __builtin_memcpy(f->cap, (const void *)(uintptr_t)cap, size);
+        __builtin_memcpy(f->cap, cap, size);
     moth_when_bind(p->when, p->nwhen, size != 0 ? f->cap : 0, f->when);
     *out = f;
     return 0;
+}
+
+int moth_fn_keep(moth_fn **out, const moth_exec *x, uint64_t prog, uint64_t cap, const moth_alloc *a)
+{
+    moth_chunk *c = x->prog != 0 && x->prog->env != 0 ? (moth_chunk *)x->prog->env->owner : 0;
+
+    *out = 0;
+    if (c == 0 || prog == 0 || prog >= c->nprogs || c->progs[prog].prog.n == 0 ||
+        (c->progs[prog].env.cap_size != 0) != (cap != 0))
+        return -1;
+    return chunk_fn(out, c, (uint32_t)prog, (const void *)(uintptr_t)cap, a);
 }
 
 int moth_fn_run(const moth_fn *f, const moth_input *in, moth_result *r)
@@ -126,9 +155,12 @@ uint64_t moth_fn_reads(const moth_fn *f)
 
 void moth_fn_free(moth_fn *f, const moth_alloc *a)
 {
+    moth_chunk *c;
+
     if (f == 0)
         return;
-    if (f->own != 0)
-        moth_unload(&f->own->prog, a);
+    c = f->own;
     a->free(a->ud, f);
+    if (c != 0)
+        chunk_put(c, a);
 }

@@ -118,7 +118,7 @@ static int image_uses_percpu(const moth_prog *p)
 uint32_t moth_fn_pack(const moth_fn *f, void *out, uint32_t room)
 {
     const chunk_prog *p = f->p;
-    const moth_state *s = f->s;
+    const moth_state *s = ((const moth_chunk *)p->env.owner)->s;
     uint8_t *b = out;
     image_head h;
     image_at at;
@@ -315,13 +315,15 @@ int moth_fn_unpack(moth_fn **out, const moth_state *s, const void *image, uint32
     const uint8_t *b = image;
     moth_insn *code = 0;
     image_bind *bind;
-    moth_fn *f = 0;
+    moth_chunk *c = 0;
     chunk_prog *p;
     moth_load_err r;
     moth_error le;
+    moth_test *t;
     image_head h;
     image_at at;
     size_t size;
+    int rc = -1;
 
     __builtin_memset(e, 0, sizeof(*e));
     *out = 0;
@@ -333,44 +335,43 @@ int moth_fn_unpack(moth_fn **out, const moth_state *s, const void *image, uint32
     at = image_layout(&h);
 
     /* each part is inside `len` bytes, so no size here passes a few of it */
-    size = sizeof(*f) + h.cap_size + h.nwhen * sizeof(*f->when) + sizeof(*p) +
-           h.nplaces * sizeof(*p->places);
+    size = sizeof(*c) + 2 * sizeof(*p) + h.nwhen * sizeof(*t) + h.nplaces * sizeof(*p->places);
     if ((code = a->alloc(a->ud, h.ninsns * sizeof(*code) + h.nhostfns * sizeof(*bind) + 1)) == 0 ||
-        (f = a->alloc(a->ud, size)) == 0) {
+        (c = a->alloc(a->ud, size)) == 0) {
         lang_fail(e, 0, 0, "no memory for the function", 0, 0);
-        goto fail;
+        goto out;
     }
-    __builtin_memset(f, 0, size);
+    __builtin_memset(c, 0, size);
+    c->s = s;
+    c->fns = 1;                         /* this, until the function is made */
+    c->nprogs = 2;
+    p = &c->progs[1];
+    t = (moth_test *)(c->progs + 2);
     bind = (image_bind *)(code + h.ninsns);
-    f->when = (moth_test *)((uint8_t *)f->cap + h.cap_size);
-    p = f->own = (chunk_prog *)(f->when + h.nwhen);
     __builtin_memcpy(code, b + at.insns, h.ninsns * sizeof(*code));
     if (image_hostfns(&h, b, s, bind, e) != 0 || image_calls(code, h.ninsns, bind, h.nhostfns, e) != 0 ||
-        image_when(&h, b, f->when, e) != 0)
-        goto fail;
-    f->p = p;
-    f->s = s;
-    f->nwhen = h.nwhen;
-    if (h.cap_size != 0)
-        __builtin_memcpy(f->cap, b + at.cap, h.cap_size);
+        image_when(&h, b, t, e) != 0)
+        goto out;
+    p->when = t;
+    p->nwhen = h.nwhen;
     if ((p->nplaces = h.nplaces) != 0) {
-        p->places = (chunk_place *)(p + 1);
-        __builtin_memcpy(p + 1, b + at.places, h.nplaces * sizeof(*p->places));
+        p->places = (chunk_place *)(t + h.nwhen);
+        __builtin_memcpy(t + h.nwhen, b + at.places, h.nplaces * sizeof(*p->places));
     }
     p->reads = h.reads;
     p->result = (uint8_t)h.result;
     chunk_env(&p->env, s, h.ctx_size, h.cap_size, lim != 0 ? lim->insns : 0, lim != 0 ? lim->cost : 0);
+    p->env.owner = c;
     if ((r = moth_load(&p->prog, code, h.ninsns, &p->env, a, &le)) != MOTH_OK) {
         lang_fail_load(e, r, &le);
-        goto fail;
+        goto out;
     }
-    a->free(a->ud, code);
-    *out = f;
-    return 0;
-fail:
+    if ((rc = chunk_fn(out, c, 1, b + at.cap, a)) != 0)
+        lang_fail(e, 0, 0, "no memory for the function", 0, 0);
+out:
     if (code != 0)
         a->free(a->ud, code);
-    if (f != 0)
-        a->free(a->ud, f);
-    return -1;
+    if (c != 0)
+        chunk_put(c, a);
+    return rc;
 }
