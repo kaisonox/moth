@@ -512,24 +512,22 @@ __attribute__((__noinline__)) static int gen_let_array(gen_comp *g, gen_code *c,
     uint32_t size = (count * elem + 7u) & ~7u;
     uint8_t type;
     gen_local *l;
+    int slot;
 
     if (size > LANG_MAX_BYTES)
         return gen_fail_plain(g, list, "a list of more than 32 values is past what an array of u64 "
                                        "holds: name a narrower one, let a: u8[N] = [...]");
-    if (c->frame + size > MOTH_STACK)
+    if ((slot = gen_held(c, size)) == 0)
         return gen_fail(g, n, "a program's values past its 512-byte stack");
     if ((l = gen_new(g, n, sizeof(*l))) == 0)
         return -1;
-    c->frame += size;
-    if (c->frame > c->frame_max)
-        c->frame_max = c->frame;
     l->name = n->name;
     l->nlen = n->nlen;
     l->type = MOTH_P_U8_ARRAY;
     l->count = count;
     l->elem = (uint8_t)elem;
     l->esign = n->esign;
-    l->slot = -(int)c->frame;
+    l->slot = slot;
     if (list != 0) {
         if (gen_array_list(g, c, l, list, &type) != 0)
             return -1;

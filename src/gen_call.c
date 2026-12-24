@@ -254,8 +254,9 @@ __attribute__((__noinline__)) static int gen_fallible(gen_comp *g, gen_code *c, 
         return gen_fail_start(g, alt, "a call that answers nothing takes else return or else { … }");
     if (alt->kind == N_BLOCK && !gen_leaves(alt))
         return gen_fail_plain(g, alt, "this else must leave: its every path ends in return");
-    if ((slot = gen_slot(g, c, n)) == 0 ||
-        gen_emit(g, c, GEN_INSN(ISA_ST | ISA_MEM | ISA_DW, GEN_FP, 0, slot, 0)) != 0 ||
+    if ((slot = gen_held(c, 8)) == 0)
+        return gen_fail_plain(g, n, "a program's values past its 512-byte stack");
+    if (gen_emit(g, c, GEN_INSN(ISA_ST | ISA_MEM | ISA_DW, GEN_FP, 0, slot, 0)) != 0 ||
         (r = gen_reg(g, c, n)) < 0 ||
         gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, r, GEN_FP, 0, 0)) != 0 ||
         gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_K | ISA_ADD, r, 0, 0, slot)) != 0)
@@ -714,7 +715,7 @@ __attribute__((__noinline__)) static int gen_lane(gen_comp *g, gen_code *c, cons
 __attribute__((__noinline__)) static int gen_cap_block(gen_comp *g, gen_code *c, const gen_code *f,
                                                    const lang_node *at, gen_val *a)
 {
-    int base = 0, r, b = 0;
+    int base, r, b = 0;
     uint32_t i;
 
     a->type = MOTH_V_U64;
@@ -724,9 +725,8 @@ __attribute__((__noinline__)) static int gen_cap_block(gen_comp *g, gen_code *c,
         a->k = 0;
         return 0;
     }
-    for (i = 0; i < f->nblock; i++)     /* each below the last: the block runs up from the last */
-        if ((base = gen_slot(g, c, at)) == 0)
-            return -1;
+    if ((base = gen_held(c, 8u * f->nblock)) == 0)
+        return gen_fail_plain(g, at, "a program's values past its 512-byte stack");
     if ((r = gen_reg(g, c, at)) < 0)
         return -1;
     for (i = 0; i < f->ncap; i++) {

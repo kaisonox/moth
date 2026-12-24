@@ -123,6 +123,7 @@ void gen_place(gen_code *c, gen_label *l);
 int gen_reg(gen_comp *g, gen_code *c, const lang_node *at);
 void gen_free(gen_code *c, gen_val *v);
 int gen_slot(gen_comp *g, gen_code *c, const lang_node *at);
+int gen_held(gen_code *c, uint32_t size);
 int gen_fits32(int64_t k);
 int gen_mov_k(gen_comp *g, gen_code *c, int dst, int64_t k);
 int gen_inreg(gen_comp *g, gen_code *c, gen_val *v, const lang_node *at);

@@ -231,14 +231,8 @@ __attribute__((__noinline__)) static int gen_walk_values(gen_comp *g, gen_code *
         w->ran[i] = rolls || !gen_konst(&v);
         if (!w->ran[i])
             continue;
-        if (w->arr.slot == 0) {
-            if (c->frame + size > MOTH_STACK)
-                return gen_fail_plain(g, list, "a program's values past its 512-byte stack");
-            c->frame += size;
-            if (c->frame > c->frame_max)
-                c->frame_max = c->frame;
-            w->arr.slot = -(int)c->frame;
-        }
+        if (w->arr.slot == 0 && (w->arr.slot = gen_held(c, size)) == 0)
+            return gen_fail_plain(g, list, "a program's values past its 512-byte stack");
         if (gen_konst(&v) && gen_fits32(v.k)) {
             if (gen_emit(g, c, GEN_INSN(ISA_ST | ISA_MEM | ISA_DW, GEN_FP, 0, w->arr.slot + (int)i * 8,
                                         (int32_t)v.k)) != 0)

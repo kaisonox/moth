@@ -131,6 +131,22 @@ int gen_slot(gen_comp *g, gen_code *c, const lang_node *at)
     return -(int)c->frame;
 }
 
+/* `size` bytes of the frame, whole slots, that an address will reach: where
+   the lowest is, or 0 when the stack has no room for them. */
+int gen_held(gen_code *c, uint32_t size)
+{
+    uint32_t i;
+
+    if (c->frame + size > MOTH_STACK)
+        return 0;
+    for (i = c->frame / 8; i < (c->frame + size) / 8; i++)
+        c->held |= 1ull << i;
+    c->frame += size;
+    if (c->frame > c->frame_max)
+        c->frame_max = c->frame;
+    return -(int)c->frame;
+}
+
 int gen_fits32(int64_t k)
 {
     return k >= -2147483648LL && k <= 2147483647LL;
