@@ -57,7 +57,7 @@ typedef struct opt_code {
     uint8_t ctx;                /* r6 is its context */
     uint64_t *live;             /* the locations whose value is wanted before it runs */
     uint32_t *state;            /* where in `pool` a label's webs are, one for each of `live` */
-    uint16_t *pool;
+    uint16_t *pool;             /* 0 where none is wanted at any label */
     uint32_t npool;
     uint16_t *to;               /* where a jump lands; a NEXT's is its loop's first */
     uint16_t *wd, *ws;          /* the webs dst and src name */
@@ -424,16 +424,15 @@ static void opt_web_new(opt_code *o, uint32_t id, uint8_t home, uint32_t pc)
    says: what is wanted there is the same web on every way in. */
 static void opt_meet(opt_code *o, uint32_t pc, const uint16_t *cur)
 {
-    uint16_t *st = o->pool + o->state[pc];
+    uint32_t l, at = o->state[pc];
     uint64_t v;
-    uint32_t l;
 
-    for (v = o->live[pc]; v != 0; v &= v - 1, st++) {
+    for (v = o->live[pc]; v != 0; v &= v - 1, at++) {
         l = (uint32_t)__builtin_ctzll(v);
-        if (!(o->flag[pc] & OPT_SEEN) || *st == OPT_NOWEB)
-            *st = cur[l];
+        if (!(o->flag[pc] & OPT_SEEN) || o->pool[at] == OPT_NOWEB)
+            o->pool[at] = cur[l];
         else
-            opt_join(o, *st, cur[l]);
+            opt_join(o, o->pool[at], cur[l]);
     }
     o->flag[pc] |= OPT_SEEN;
 }
@@ -482,12 +481,10 @@ static int opt_find_webs(opt_code *o)
         if (!(o->flag[pc] & OPT_REACH))
             continue;
         if (o->flag[pc] & OPT_LABEL) {
-            const uint16_t *st = o->pool + o->state[pc];
-
             if (falls)
                 opt_meet(o, pc, cur);
-            for (v = o->live[pc]; v != 0; v &= v - 1)
-                cur[__builtin_ctzll(v)] = *st++;
+            for (v = o->live[pc], i = o->state[pc]; v != 0; v &= v - 1, i++)
+                cur[__builtin_ctzll(v)] = o->pool[i];
         }
         for (v = o->live[pc]; v != 0; v &= v - 1) {
             i = cur[__builtin_ctzll(v)];
