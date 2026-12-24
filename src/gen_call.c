@@ -193,7 +193,7 @@ __attribute__((__noinline__)) static int gen_cas(gen_comp *g, gen_code *c, const
 
 /* The registers a host function's parameters take: an array, and a
    function with the block of what it captured, take two. */
-static int gen_fn_regs(const moth_hostfn *fn)
+int gen_fn_regs(const moth_hostfn *fn)
 {
     uint32_t p, n = lang_hostfn_params(fn);
     int r = 0;

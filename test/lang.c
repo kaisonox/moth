@@ -11,6 +11,7 @@
 #include "moth.h"
 #include "../src/isa.h"
 #include "../src/chunk.h"
+#include "../src/gen.h"           /* GEN_UNROLL_NODES */
 
 static int checks, fails;
 
@@ -5108,6 +5109,251 @@ static void test_nested_refusals(void)
     moth_state_free(s, &A);
 }
 
+/* The instructions of program `p` that load from its stack or store there,
+   those the load proved too. */
+static uint32_t on_stack(const moth_prog *p)
+{
+    uint32_t i, n = 0;
+
+    for (i = 0; i < p->n; i++) {
+        moth_insn in = moth_prog_insn(p, i);
+
+        if (in.op == ISA_LD_IMM64)
+            i++;
+        else if (ISA_CLASS(in.op) == ISA_LDX)
+            n += in.regs >> 4 == 10;
+        else if (ISA_CLASS(in.op) == ISA_ST || ISA_CLASS(in.op) == ISA_STX)
+            n += (in.regs & 15) == 10;
+    }
+    return n;
+}
+
+/* Those that load or store where the load could not prove they land. */
+static uint32_t unproved(const moth_prog *p)
+{
+    uint32_t i, n = 0;
+
+    for (i = 0; i < p->n; i++) {
+        uint8_t cls = ISA_CLASS(p->insns[i].op), mode = ISA_MODE(p->insns[i].op);
+
+        if (p->insns[i].op == ISA_LD_IMM64)
+            i++;
+        else
+            n += (cls == ISA_LDX || cls == ISA_ST || cls == ISA_STX) &&
+                 (mode == ISA_MEM || mode == ISA_ATOMIC || mode == ISA_MEMSX);
+    }
+    return n;
+}
+
+/* One chunk as gen_opt.c leaves it and as it is laid out: the function each
+   hands host.later runs with every record to the same end, in no more steps,
+   and leaves the state the same, and the load proves as much of it. Into *n its instructions and those on its
+   stack: made shorter, then plain. */
+static void opt_same(const char *src, uint32_t n[2][2], int line)
+{
+    static const trec in[] = {
+        { 0, { 0 }, 0 },
+        { 1, { 1, 2, 3, 4, 5, 6 }, -1 },
+        { 2, { 7, 0, 7, 0, 7, 0 }, 9 },
+        { 5, { 1ull << 63, 1ull << 32, 65536, 255, 100, 3 }, -300 },
+        { 6, { 6, 5, 4, 3, 2, 1 }, 1 },
+        { UINT64_MAX, { UINT64_MAX, 8, 64, 1000, 0, 1 }, INT64_MIN },
+    };
+    moth_lang_limits wide = { .arena = 256 << 10, .insns = 32768 };
+    moth_state *s[2] = { 0, 0 };
+    moth_chunk *c[2] = { 0, 0 };
+    moth_lang_error e = { 0 };
+    tuser u[2] = { { .nkept = 0 }, { .nkept = 0 } };
+    uint32_t i, k, was = nevery;
+    moth_result r[2];
+
+    memset(n, 0, 4 * sizeof(uint32_t));
+    for (k = 0; k < 2; k++) {
+        int rc = new_state(&s[k], 16, 16, 1, 0);
+
+        if (rc == 0)
+            rc = k == 0 ? lang_compile(&c[k], s[k], 0, src, strlen(src), &wide, GEN_UNROLL_NODES, &A, &e)
+                        : lang_compile_plain(&c[k], s[k], 0, src, strlen(src), &wide, GEN_UNROLL_NODES, &A, &e);
+        checks++;
+        if (rc != 0 || moth_chunk_run(c[k], &u[k], &r[k]) != 0 || u[k].nkept != 1) {
+            fails++;
+            printf("%s:%d: %s: %u:%u %s\n", __FILE__, line, k == 0 ? "shorter" : "plain", e.line, e.col,
+                   e.what ? e.what : "its top level");
+            goto out;
+        }
+        n[k][0] = moth_chunk_prog(c[k], (uint32_t)u[k].kept[0][1])->n;
+        n[k][1] = on_stack(moth_chunk_prog(c[k], (uint32_t)u[k].kept[0][1]));
+    }
+    CHECK(moth_chunk_prog(c[0], 1)->cost <= moth_chunk_prog(c[1], 1)->cost && n[0][0] <= n[1][0]);
+    CHECK(unproved(moth_chunk_prog(c[0], 1)) <= unproved(moth_chunk_prog(c[1], 1)));
+    for (i = 0; i < sizeof(in) / sizeof(in[0]); i++) {
+        for (k = 0; k < 2; k++) {
+            moth_input run = { &in[i], 0, &u[k] };
+
+            u[k].nput = 0;
+            moth_fn_run(u[k].fn[0], &run, &r[k]);
+        }
+        checks++;
+        if (r[0].fault != r[1].fault || r[0].lang != r[1].lang || r[0].line != r[1].line ||
+            r[0].col != r[1].col || r[0].steps > r[1].steps ||
+            (r[0].fault == MOTH_FAULT_NONE && r[0].answer != r[1].answer) || u[0].nput != u[1].nput ||
+            memcmp(u[0].put, u[1].put, sizeof(u[0].put)) != 0 ||
+            state_value(s[0], "g") != state_value(s[1], "g")) {
+            fails++;
+            printf("%s:%d: record %u: shorter %llu, fault %d at %u:%u, %llu steps; plain %llu, fault %d at %u:%u, "
+                   "%llu steps\n", __FILE__, line, i, (unsigned long long)r[0].answer, (int)r[0].lang, r[0].line,
+                   r[0].col, (unsigned long long)r[0].steps, (unsigned long long)r[1].answer, (int)r[1].lang,
+                   r[1].line, r[1].col, (unsigned long long)r[1].steps);
+        }
+    }
+out:
+    for (k = 0; k < 2; k++) {
+        if (u[k].nkept != 0)
+            moth_fn_free(u[k].fn[0], &A);
+        if (c[k] != 0)
+            moth_chunk_free(c[k], &A);
+        if (s[k] != 0)
+            moth_state_free(s[k], &A);
+    }
+    nevery = was;
+}
+
+#define OPT_SAME(src) opt_same((src), n, __LINE__)
+
+/* A program the host runs is made shorter once it is laid out: the same
+   program, by every record it is run with, and one that keeps what fits of
+   its lets off the stack. */
+static void test_opt(void)
+{
+    static const char some[] =
+        "global g: u64\npercpu p: u64\nlet k = host.add3(1, 2, 3)\n"
+        "fn f(a: u64) -> u64 { let s = a\nfor i in 0..(a & 7) max 200 { s += i * a }\nreturn s }\n"
+        "host.later(1, fn(e) {\nlet a: u64[4]\na[e.x & 3] = k\nlet q = host.read(e.x) else { g += err\nreturn 1 }\n"
+        "p += q\nreturn f(q) + f(a[1] + e.v(2)) / e.v(1) })";
+    char src[2048], *b;
+    uint32_t n[2][2], i;
+    moth_lang_error e;
+    moth_chunk *c;
+    moth_state *s;
+    int left;
+
+    /* a let is a register, a constant is in the instruction that uses it, and
+       one nothing reads is not there: r6 = e, e's two loads, * 3, the sum, the
+       EXIT */
+    OPT_SAME("host.later(1, fn(e) {\nlet a = 3\nlet c = e.x\nlet b = c * a\nlet d = c * 9\nreturn b + e.v(0) })");
+    CHECK_EQ(n[0][0], 6);
+    CHECK_EQ(n[0][1], 0);
+    CHECK(n[1][1] >= 6);
+    /* one written twice, on one way of two, or both */
+    OPT_SAME("host.later(1, fn(e) {\nlet a = 3\nif e.x > 1 { a = e.v(0) }\nlet b = a\na += 1\nreturn a * b })");
+    CHECK_EQ(n[0][1], 0);
+    OPT_SAME("host.later(1, fn(e) {\nlet a = 0\nif e.x > 1 { a = 7 } else { a = 9 }\nreturn a - e.x })");
+    CHECK_EQ(n[0][1], 0);
+    /* two that swap, where a copy may not share a register */
+    OPT_SAME("host.later(1, fn(e) {\nlet a = e.x\nlet b = e.v(0)\nlet t = a\na = b\nb = t\nreturn a * 3 + b })");
+    CHECK_EQ(n[0][1], 0);
+
+    /* more than the registers hold: what does not fit stays on the stack */
+    b = src + sprintf(src, "global g: u64\nhost.later(1, fn(e) {\n");
+    for (i = 0; i < 20; i++)
+        b += sprintf(b, "let a%u = e.v(%u) + %u\n", i, i % 6, i);
+    for (i = 0; i < 20; i++)
+        b += sprintf(b, "if a%u > a%u { a%u ^= a%u * a%u }\n", i, (i + 7) % 20, (i + 3) % 20, i, (i + 11) % 20);
+    b += sprintf(b, "g += a3\nreturn a0");
+    for (i = 1; i < 20; i++)
+        b += sprintf(b, " + a%u * %u", i, i);
+    sprintf(b, " })");
+    OPT_SAME(src);
+    CHECK(n[0][1] > 0 && n[0][1] < n[1][1]);
+
+    /* over a call r6 to r9 are kept, and r6 is e while it is read again: three
+       fit, and a fourth is written to the stack and read back */
+    OPT_SAME("host.later(1, fn(e) {\nlet a = e.x\nlet b = e.v(0)\nlet c = e.v(1)\nhost.put(a)\n"
+             "return a + b * c - e.v(3) })");
+    CHECK_EQ(n[0][1], 0);
+    OPT_SAME("host.later(1, fn(e) {\nlet a = e.x\nlet b = e.v(0)\nlet c = e.v(1)\nlet d = e.v(2)\nhost.put(a)\n"
+             "return a + b * c - d - e.v(3) })");
+    CHECK_EQ(n[0][1], 2);
+    /* and an answer nothing reads still takes r0 */
+    OPT_SAME("host.later(1, fn(e) {\nlet a = e.x * 5\nhost.read(e.x) else 1\nhost.put(a)\nreturn a })");
+
+    /* a load nothing reads the value of still writes a register */
+    OPT_SAME("let k = host.add3(1, 2, 3)\nhost.later(1, fn(e) {\nlet a = e.x\na = k\nlet b = e.x\n"
+             "return a + b * 2 })");
+    /* a let whose register a value over a call needs gives it up */
+    OPT_SAME("global g: u64\nlet k = host.add3(1, 2, 3)\nhost.later(1, fn(e) {\nlet a = e.x\n"
+             "a |= k + (e.x & e.x + host.add3(e.x, k, g))\nreturn a })");
+    /* a copy shares a register only with the value it is a copy of */
+    OPT_SAME("global g: u64\nfn f(a: u64) -> u64 {\nif !(1 != a && 1 != 1) { }\nreturn host.add3(g, a, 1) }\n"
+             "host.later(1, fn(e) {\nlet a = e.x\nlet b = e.x\nlet c = host.add3(1, f(e.x), 1)\n"
+             "return a + b + c })");
+
+    /* a loop the VM repeats, inside another: what one pass leaves the next
+       finds, its name written too, and one that leaves on its first pass */
+    OPT_SAME("host.later(1, fn(e) {\nlet s = 0\nlet t = 1\nfor i in 0..(e.x & 63) max 300 {\nlet w = t\n"
+             "for j in 0..(i & 3) max 200 { s += w * j\nt ^= s }\nif s > 100000 { break }\nif t == 9 { continue }\n"
+             "t += i }\nreturn s + t })");
+    CHECK_EQ(n[0][1], 0);
+    OPT_SAME("host.later(1, fn(e) {\nlet n = e.x & 15\nlet s = 0\nwhile n > 0 max 300 { n -= 1\ns += e.v(n % 6) }\n"
+             "return s })");
+    OPT_SAME("host.later(1, fn(e) {\nlet s = e.x\nfor i in 0..s max 300 { s += 2\nbreak } else { s = 0 }\nreturn s })");
+
+    /* a function of its own: its arguments, r6 to r9 free in it, two callers */
+    OPT_SAME("fn f(a: u64, b: u64, c: u64) -> u64 { let s = a\nlet h = b\nfor i in 0..(c & 7) max 200 {\n"
+             "s += h * i\nh ^= s >> 3 }\nreturn s - c }\n"
+             "host.later(1, fn(e) {\nlet a = f(e.x, e.v(0), e.v(1))\nreturn a * 3 + f(e.v(2), a, e.x) })");
+    CHECK_EQ(n[0][1], 0);
+    /* and one that calls another, with a value over it */
+    OPT_SAME("fn h(a: u64) -> u64 { let s = 0\nfor i in 0..(a & 7) max 200 { s += i ^ a }\nreturn s }\n"
+             "fn f(a: u64, b: u64) -> u64 { let s = 1\nfor i in 0..(b & 3) max 200 { s += h(a + i) * b }\nreturn s }\n"
+             "host.later(1, fn(e) { return f(e.x, e.v(0)) + h(e.v(1)) + f(3, e.v(2)) })");
+
+    /* what an address reaches is on the stack: an array, an error, a block */
+    OPT_SAME("host.later(1, fn(e) {\nlet a: u8[7]\nlet b: s16[3]\nlet k = e.x & 1\na[k] = 200\na[6] = e.v(0)\nb[k] = -5\n"
+             "b[2] += 3\nlet t = 0\nfor x in a { t += x }\nfor x in b { t += x }\nreturn t + a[k + 5] })");
+    CHECK(n[0][1] > 0);
+    OPT_SAME("host.later(1, fn(e) {\nlet a = e.x + 1\nlet q = host.read(e.x) else { return err * 100 + a }\n"
+             "let r = host.read(q) else a\nreturn q * a + r })");
+    OPT_SAME("host.later(1, fn(e) {\nlet b: u8[8]\nlet l = host.cstr(e.x, b) else { return err }\nlet k = l & 7\n"
+             "return l * 256 + b[k] })");
+    OPT_SAME("let a = host.add3(1, 2, 3)\nlet b = host.add3(4, 5, 6)\nlet z = host.add3(7, 8, 9)\n"
+             "host.later(1, fn(e) { if e.x > 1 { return a * b }\nreturn a + b + a * z })");
+
+    /* cas's old value and its answer are in r0 */
+    OPT_SAME("global g: u64\nhost.later(1, fn(e) {\nlet a = e.x\nlet b = e.v(0)\nlet was = a * 2\n"
+             "if cas(g, a, b) { b += 1 }\nlet o = swap(g, b + was)\nreturn o + a + b * was })");
+    CHECK_EQ(n[0][1], 0);
+
+    /* a fault is where it was: past an array, by 0, in a function, in a loop */
+    OPT_SAME("global g: u64\nhost.later(1, fn(e) {\nlet i = e.x\nlet d = i + 1\ng += 1\nlet t = e.v(i)\ng += 1\n"
+             "return t / d + 7 % (i - 1) })");
+    OPT_SAME("fn f(a: u64, b: u64) -> u64 {\nlet s = 0\nfor i in 0..5 max 200 {\ns += a / (b - i) }\nreturn s }\n"
+             "host.later(1, fn(e) {\nlet a: u64[4]\nlet i = e.x\na[i] = 1\n"
+             "return f(e.v(0), e.v(1)) + f(a[0], i) })");
+
+    /* a loop left with values over calls, which want r6 once nothing reads e:
+       the load still knows that r6 is e in the passes */
+    OPT_SAME("host.later(1, fn(e) {\nlet s = 0\nfor i in 0..e.x max 300 {\ns += e.v(0) + e.v(1)\n"
+             "if s > 9 {\nlet a = s * 3\nlet b = s ^ 5\nlet c = s >> 1\nlet d = s | 64\nhost.put(a)\n"
+             "return a * b + c * d + s }\n}\nreturn s })");
+
+    /* no memory, wherever it runs out: nothing is left of the chunk */
+    for (left = 0;; left++) {
+        int room = left;
+        moth_alloc few = { few_alloc, host_free, &room };
+
+        CHECK_EQ(new_state(&s, 8, 8, 1, 0), 0);
+        if (moth_compile(&c, s, 0, some, strlen(some), 0, &few, &e) == 0)
+            break;
+        CHECK(e.what != 0 && state_value(s, "g") == 0xbad);
+        moth_state_free(s, &A);
+    }
+    CHECK(left > 20);
+    moth_chunk_free(c, &A);
+    moth_state_free(s, &A);
+    OPT_SAME(some);
+}
+
 int main(void)
 {
     test_expressions();
@@ -5165,6 +5411,7 @@ int main(void)
     test_pack_nested();
     test_unpack_refusals();
     test_nested_refusals();
+    test_opt();
     printf("lang: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

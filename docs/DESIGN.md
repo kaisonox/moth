@@ -235,11 +235,11 @@ A step is not a unit of time. `make bench` times each kind on its own; on
 one laptop an instruction on registers is about 2 ns, and a load or store the
 load proved, to the stack, the context or any map, about 1.7; one it did not
 prove about 3, an atomic about 3, and a call of the program's own about 2 to
-2.5, with as much again for the `EXIT` back. A loop the VM repeats takes
-about one and a half times the time of an unrolled one, a `NEXT` and the
-name's store and load each pass (`make bench`, `unroll` and `rolled`: 60
-additions, about 6.5 ns each unrolled and 9.5 repeated on one machine), in a
-tenth of the instructions.
+2.5, with as much again for the `EXIT` back. A loop the VM repeats takes a
+`NEXT` more each pass than an unrolled one, and its name is a value where a
+copy has a constant (`make bench`, `unroll` and `rolled`: 60 additions, about
+1.2 ns each unrolled and 4 repeated on an i7-14700K), in a seventh of the
+instructions.
 
 What several CPUs share costs more than any instruction. The `t-` cases of
 `make bench` run one program on four threads at once, each pinned to one of

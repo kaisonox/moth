@@ -12,6 +12,8 @@
      gen_loop.c  loops, unrolled or repeated by the VM
      gen_when.c  a literal's when: its tests of the context, as clauses the
                  host is given, and the test its program starts with
+     gen_opt.c   a program the host runs, once it is laid out: its lets in
+                 registers, and what then does nothing left out
 
    They call one another round: an expression holds a call, a call to a
    function of the chunk's own inlines its block, a block holds statements,
@@ -197,6 +199,7 @@ int gen_string_piece(const gen_bytes *b, const lang_node *str, uint32_t m, uint3
 /* ---- gen_call.c --------------------------------------------------------- */
 
 int gen_builtin(const char *name, uint32_t len, int *bits, int *sg);
+int gen_fn_regs(const moth_hostfn *fn);
 int gen_call_helper(gen_comp *g, gen_code *c, int32_t id, gen_val *args, int nargs, uint8_t result,
                     gen_val *out, const lang_node *at, gen_ool *to);
 int gen_small(const lang_node *n, int budget);
@@ -215,5 +218,9 @@ int gen_loop(gen_comp *g, gen_code *c, const lang_node *n);
 /* ---- gen_when.c --------------------------------------------------------- */
 
 int gen_when(gen_comp *g, gen_code *c, const lang_node *n);
+
+/* ---- gen_opt.c ---------------------------------------------------------- */
+
+int gen_opt(gen_comp *g, gen_code *prog, uint32_t idx);
 
 #endif
