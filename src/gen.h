@@ -73,6 +73,8 @@ struct gen_ool;
 
 struct gen_label;
 
+typedef char gen_hands_fit[GEN_MAX_PROGS <= 16 ? 1 : -1];
+
 /* A global a function reads, or sets with `=`: one that does both is refused. */
 typedef struct gen_touch {
     const gen_sym *sym;
@@ -83,8 +85,14 @@ typedef struct gen_touch {
 typedef struct gen_code {
     moth_insn *insns;
     uint32_t n, cap;
-    uint32_t frame;             /* stack bytes in use */
-    uint32_t frame_max;         /* and the most at once */
+    uint16_t frame;             /* stack bytes in use */
+    uint16_t frame_max;         /* and the most at once */
+    uint16_t hands;             /* the programs a program's code hands host functions, bit i
+                                   for progs[i] */
+    uint8_t ncap;               /* the names a literal captured, at `caps`, each way its loops compile */
+    uint8_t nblock;             /* and those its block holds, in this order: all but the constants */
+    uint64_t held;              /* the 8 bytes of it, bit i for those at r10 - 8 * (i + 1), an
+                                   address reaches: an array's, an error's, a block's */
     uint16_t busy;              /* registers holding a value */
     uint8_t in_fn;              /* a function the host runs, not the top level */
     uint8_t answer;             /* what its returns answer, moth_type */
@@ -97,13 +105,9 @@ typedef struct gen_code {
     struct gen_code *outer;
     const char *cname;          /* the name its context parameter goes by */
     uint32_t cnlen;
-    uint8_t ncap;               /* the names a literal captured, at `caps`, each way its loops compile */
-    uint8_t nblock;             /* and those its block holds, in this order: all but the constants */
+    uint32_t hiddenlen;
     const char *hidden;         /* that name, while a function with a name is
                                    compiled here: out of scope, and said so */
-    uint32_t hiddenlen;
-    uint32_t hands;             /* the programs a program's code hands host functions, bit i
-                                   for progs[i] */
     gen_local *locals;
     gen_touch *touched;
     struct gen_label *exit;
