@@ -114,7 +114,7 @@ host.later(1, fn(e) { … })
 | why a literal the host runs writes no type | its types are the host's, not its own: its parameter is the context the host function declares, and what it answers is one word whose meaning the host gives (`1` is drop). Writing them would repeat the host and could only disagree with it, so `fn(e: …)` and `fn(e) -> …` are refused. A function with a name is called from many places: its parameters and result are what each call is checked against, so it writes them |
 | a call | to a small function, of no loop and a dozen nodes or fewer, inlined: its body compiled where it is called. To any other, a call: its body compiled once for each program that calls it, laid after that program's body, and entered with `CALL` as the VM's own (`DESIGN.md` §4a). Either way it means the same; the second keeps a function called in many places from being copied into each. A call graph with a cycle is refused, so there is no recursion |
 | calls inside calls | at most 8 open at once, a loop the VM runs counted as one while it is open (§11), and their frames share the 512-byte stack: a chunk that passes either is refused at the function or loop that would |
-| what a named function sees | its parameters, and the state's names and the provider's: not a `let` of the code around the call, and not the context of a function it is called inside — those are a capture, which is the literal's. So the same function called in two places reads the same names in both, and is checked against each place it is called |
+| what a named function sees | its parameters, the chunk's constants, and the state's names and the provider's: not a `let` of the code around the call, and not the context of a function it is called inside — those are a capture, which is the literal's. So the same function called in two places reads the same names in both, and is checked against each place it is called |
 | a function as a value | held in a `let`, passed to a function or a host function. Not stored in a global or a table: it is a program, not data |
 | why a later chunk does not see it | a function's code is copied into each program that calls it, when that program compiles, so a chunk kept in the state as a name to call would hand out versions, not a value: changing it would leave every program already compiled against it running the body it had, and the callbacks a host holds for one event, which come from the chunks its units loaded, would run two bodies under one name with nothing to say so. A global is data — one slot every program names — so it cannot skew that way, and it is how chunks share. What a host wants every chunk to call it writes as a provider function; what one chunk's callbacks share is that chunk's own `fn` |
 | a capture | a literal may read a `let` of the code around it, of `u64`, `s64`, `bool` or `handle`: not an array, which §14 leaves open. It reads the value **at the moment the host function took the function**, and may not write it. One literal captures at most eight names, counted the same however its loops compile, so its block fits in 64 bytes |
@@ -156,7 +156,7 @@ the host's, and the function means the same either way (L14).
 | its shape | tests joined by `&&`, `\|\|` and `!`, in any nesting, as in an `if`. The program tests it whole. The host is given it as clauses joined by `&&`, each one test or tests joined by `\|\|`, as a host can index them: a clause of `==` on one field is a set of keys. The compiler makes them: `a \|\| b && c` is `(a \|\| b) && (a \|\| c)`, and `!` turns each test under it to its opposite, `!(a == 1 && b < 2)` is `a != 1 \|\| b >= 2`. A test written twice is one test; a clause that holds a test and its opposite is dropped, since it always holds, and so is one another clause implies |
 | what the host is given | every clause, when they fit in 16 tests, and the host's test then holds exactly when the `when` does. When they do not, as an `\|\|` of several `&&` can make many, as many of the clauses with the fewest tests as fit: a test every context that passes the `when` passes, so the host skips only runs the program would answer 0 for, and the program tests the rest. Parentheses are for grouping only: the test itself, like an `if`'s, takes none |
 | a test | a field of the context and a constant, compared by `==` `!=` `<` `<=` `>` `>=`, the field on either side. The field is `c.f`, or `c.f(K)` with a constant index; it may be read through one conversion, `s32(c.f)`, and masked, `c.f & K != 0` — `&` binds tighter than a comparison (§6). Signed or not as §8 says for the same comparison in a body. Or a field of `u8` that takes an index and a string, `c.comm == "bash"`, `c.comm != "sh"` or `starts(c.comm, "ba")`, as a body compares them: the host is given the pieces a body loads, each a test of a word's bytes under a mask, or of a narrower width at the field's end, none of them past the field; `==` is a clause for each, `!=` one clause of them all turned to `!=`. Each counts among the 16 |
-| a constant | an integer, a constant of the provider's, or an expression of them that folds. Or a name the literal captured, as it is: `when c.tgid == pid`. Its value is the one the host function took, which the host puts into the test then (§10), and from there the test holds still as one of a constant does. Not an expression of one, `pid + 1`, which a test of the host's cannot hold: a `let` around the literal can, `let p = pid + 1`. Not a global: the host may have read the test before a write the run would see. Not a `let` of the literal's own, whose value comes as the run does |
+| a constant | an integer, a constant of the chunk's or the provider's, or an expression of them that folds. Or a name the literal captured, as it is: `when c.tgid == pid`. Its value is the one the host function took, which the host puts into the test then (§10), and from there the test holds still as one of a constant does. Not an expression of one, `pid + 1`, which a test of the host's cannot hold: a `let` around the literal can, `let p = pid + 1`. Not a global: the host may have read the test before a write the run would see. Not a `let` of the literal's own, whose value comes as the run does |
 | not in it | a call. A host function's may fail and costs what the host declared: it is the work a run is for, and it belongs in the body. A named function's body is code the host cannot read. A string a field points at, which only a host function can copy, and which may fail to be: the body's, after the `when` has passed |
 | how many | at most 16 tests, counting a test written twice, or its opposite, once |
 | cost | the test is the program's first code, and counts toward its cost as any other does |
@@ -171,7 +171,7 @@ the host's, and the function means the same either way (L14).
 | a statement ends | at a newline or `;`. Inside `( )` and `[ ]`, and after a binary operator, a newline is not an end |
 | integer | decimal, `0x` hex, `'c'`. A literal is `s64` until context narrows it |
 | string | `"..."` with `\n \t \\ \" \0 \xNN`, up to 256 bytes. It is compared with a `u8` array, or passed to `starts` |
-| keyword | `fn let global percpu drop if else for in while max break continue return true false when` |
+| keyword | `fn let const global percpu drop if else for in while max break continue return true false when` |
 
 ---
 
@@ -188,13 +188,14 @@ arena holds, and each operand nests on its own. Comparisons do not chain:
 chunk     = expr | { stmt }
 
 stmt      = "let" NAME [ ":" type ] "=" expr
+          | "const" NAME [ ":" type ] "=" expr
           | "global" NAME ( ":" type [ "=" expr ] | "=" expr )
           | "percpu" NAME ":" type
           | "drop" NAME
           | "fn" NAME "(" params ")" [ "->" type ] block
           | "if" expr block [ "else" ( block | "if" … ) ]
-          | "for" NAME [ "," NAME ] "in" ( expr ".." expr "max" INT | expr ) block [ "else" block ]
-          | "while" expr "max" INT block [ "else" block ]
+          | "for" NAME [ "," NAME ] "in" ( expr ".." expr "max" count | expr ) block [ "else" block ]
+          | "while" expr "max" count block [ "else" block ]
           | "break" | "continue" | "return" [ expr ]
           | expr [ ( "=" | "+=" | "-=" | "|=" | "&=" | "^=" ) expr ]
 
@@ -212,8 +213,9 @@ primary   = INT | STRING | "true" | "false" | NAME
           | "fn" "(" params ")" [ "->" type ] [ "when" expr ] block
 
 width     = "u8" | "u16" | "u32" | "u64" | "s8" | "s16" | "s32" | "s64"
-type      = width | "bool" | "handle" | width "[" INT "]"
-          | "map" "[" type { "," type } "]" type "max" INT
+type      = width | "bool" | "handle" | width "[" count "]"
+          | "map" "[" type { "," type } "]" type "max" count
+count     = INT | NAME          the name a constant's
 ```
 
 The order is C's but for `&`, `^` and `|`, which C puts below the
@@ -247,19 +249,31 @@ concurrency model.
 **A function that writes no global writes no line another CPU writes.** The
 compiler knows which function writes which name, and reports it.
 
+A `const` holds no place at all: `const N = 16` at top level is a name for
+a value worked out as the chunk compiles, an integer, `true` or `false`, or
+an expression of integers and constants, though not a comparison. Its type
+is the value's unless it says one, `const TOP: u64 = -1`. It goes wherever
+the value does and compiles as it: in a `when`, where a `let` would be a
+capture; as a loop's `max`; as an array's `N`, `global h: u64[N]`. It is
+the chunk's own, as a named function is: seen from where it is declared to
+the end of the chunk, named functions included, and not in the state, so a
+later chunk writes it again. It shares one namespace with the chunk's
+functions, the state's names and the provider's constants, and is refused
+by the name of any of them.
+
 A name means what the first of these that has it says, in the order they
 nest: the context of the function the host runs; a `let` of the code it is
 in; a `let` of the code around a literal, which is a capture; a name of the
-state; a constant of the provider's. So a `let` hides a global of its name
-from the code inside it, function literals included: there `x += 1` is a
-write of the captured `let`, refused, and not an add to the global. A name
-means the same however it is used — read, assigned, given to `swap`, `cas`
-or `starts`, or with a dot after it, which reads a field of the context
-where the name means the context and is refused where it means anything
-else. A name of the provider's may hold a dot, and that is not a name with
-a dot after it but one name, which §10 says how the compiler reads. A named
-function's code is its own:
-its parameters, then the state, wherever it is called (§4).
+state; a constant, the chunk's or the provider's. So a `let` hides a global
+of its name from the code inside it, function literals included: there
+`x += 1` is a write of the captured `let`, refused, and not an add to the
+global. A name means the same however it is used — read, assigned, given to
+`swap`, `cas` or `starts`, or with a dot after it, which reads a field of
+the context where the name means the context and is refused where it means
+anything else. A name of the provider's may hold a dot, and that is not a
+name with a dot after it but one name, which §10 says how the compiler
+reads. A named function's code is its own: its parameters, then the state,
+wherever it is called (§4).
 
 A `let` is 8 bytes of the 512 a run's stack has, or an array's rounded up
 to 8, and a block gives back what it took: its names are out of scope after
@@ -636,7 +650,7 @@ takes, for the chunk to compile against, and never calls it.
 | memory | one arena for the compile, freed when it ends; programs allocated when the chunk is built; the state's tables when the host makes it. Nothing is allocated while a function runs |
 | recursion | the parser's depth, counted — §6; and the stack below the compiler, if the host bounds it |
 | output | one program for the top level, and one per function a host function takes |
-| loops | the VM has no backward jump, so `max` (1 to 32767) is not a hint but what lets a loop be written. A loop whose `max` times its size, in nodes, is 256 or less is unrolled. Its `max` counts as the span of a range when that is fewer and both ends are integers written as such, not names or sums; its size counts a loop inside it as that loop compiles, its body once if the VM repeats it and once a copy if it unrolls, so loops nested deep unroll only as far as their copies stay few: a range of two constants costs no test and gives each copy its name as a constant, so `a[i]` in it is proved and folds; one that ends at a value is tested once a copy. Any other is compiled once, where it stands, between a `LOOP` and a `NEXT` that the VM runs up to `max` times (`DESIGN.md` §4b): its name is then a value, a pass takes about 3 ns on one machine that a copy does not, and an index by it is checked when it runs. Either way it means the same, `break`, `continue`, `return` and `else` included. A loop of either kind counts toward what a run may take: a program whose longest run passes `moth_lang_limits`' `cost`, 2²⁰ steps unless the host says, is refused, and so is an unrolled loop whose copies pass the instructions a program may have |
+| loops | the VM has no backward jump, so `max` (1 to 32767) is not a hint but what lets a loop be written. A loop whose `max` times its size, in nodes, is 256 or less is unrolled. Its `max` counts as the span of a range when that is fewer and both ends are integers or constants by name, not other names or sums; its size counts a loop inside it as that loop compiles, its body once if the VM repeats it and once a copy if it unrolls, so loops nested deep unroll only as far as their copies stay few: a range of two constants costs no test and gives each copy its name as a constant, so `a[i]` in it is proved and folds; one that ends at a value is tested once a copy. Any other is compiled once, where it stands, between a `LOOP` and a `NEXT` that the VM runs up to `max` times (`DESIGN.md` §4b): its name is then a value, a pass takes about 3 ns on one machine that a copy does not, and an index by it is checked when it runs. Either way it means the same, `break`, `continue`, `return` and `else` included. A loop of either kind counts toward what a run may take: a program whose longest run passes `moth_lang_limits`' `cost`, 2²⁰ steps unless the host says, is refused, and so is an unrolled loop whose copies pass the instructions a program may have |
 | a walk | `for x in a` walks the elements of `a` in order, `a`'s count its bound: `x` is `a[i]` as it is when pass `i` starts, read and not assigned. A write to `a[i]` in that pass leaves `x` as it was; one to a later element is what `x` is when that element's pass comes. Nothing copies the array. `a` is a `let`'s array, an array of the state, a field of the context that takes an index, `e.v`, or a list, and it has no `max`. A list, `for x in [a, b, c]`, is worked out once, its values in order, before the first pass, and `x` is each in turn, an `s64` when every value is one and a `u64` if not: unrolled, a value that is a constant is one in its copy, so `h[x]` there is proved and folds; repeated by the VM, the values are kept on the stack, 8 bytes each, as an array is. It compiles as `for i in 0..N max N` would, with `x = a[i]` at the start of each pass: unrolled, each copy reads at a constant offset; repeated by the VM, its index is never past the count, so the read is not tested. Its `else`, which the count and not a bound ends, never runs. Two names, `for i, x in a`, are not built |
 | made shorter | a function a host function takes, once it is laid out: each `let` that fits is in a register and not on the stack, a constant is in the instruction that uses it, and what then does nothing is left out. A call keeps four, `r6` to `r9`, and `r6` is the context while it is read again, so three or four values live over one in a register; what finds none stays on the stack. It ends as it did, faults where it did, writes what it wrote in the same order, and takes no more steps (L20). It is that program the VM is given and whose cost a host reads; the instructions, the registers and the stack a chunk may take are counted before. It takes about 45 bytes an instruction from the host's allocator, and most of the time of a compile: 6 µs of 8 for a callback of 28 instructions on one machine, 15 ms of 17 for one of 32,000. The top level runs once, and is left as it is |
 | a loop's `else` | runs when the loop used up its `max` with its test still true: that is the loss a bound can cause, and the `else` is where a chunk counts it. A loop its range or its condition ended, or that left by `break`, steps over it. It is compiled either way |
@@ -750,6 +764,7 @@ advance that this table should exist.
 | L18 | A run reads no field of its context that `moth_fn_reads` leaves out | `make fuzz-lang`, which runs each function on each context again from the state it started from, with every byte no field of the mask covers changed, and fails unless it ends the same way, in as many steps, and leaves every table of the state the same; `test_reads` in `test/lang.c`, each mask compared with the one expected |
 | L19 | A function packed, and unpacked on a state over the same memory, is the same function: each run ends as the one it was packed from, in as many steps where the host functions cost the same, the place of a fault included, leaves the state the same, and hands the host the same functions, each of which is again the same function. Bytes that are no such function are refused, or are one that keeps §2 of `DESIGN.md` | `make fuzz-lang`, which packs each function the host keeps, unpacks it on a state whose provider holds only what a function calls, in another order, and compares each run, and the functions a run hands on with those of its twin; `make fuzz-image`, which changes any byte of a packed one; `test_pack` and `test_pack_nested`, over one memory at two addresses, and `test_unpack_refusals` and `test_nested_refusals` in `test/lang.c` |
 | L20 | A function made shorter (§11) is the function as it was laid out: each run ends the same, the place of a fault included, leaves the state the same, calls the host with the same values in the same order, and takes no more steps | `make fuzz-lang`, which compiles each chunk a fifth way, every program as it was laid out, and compares every run's end, steps and every name's value; `test_opt` in `test/lang.c`, which compares the two over the shapes that make registers scarce, and that the load proves as much of the shorter one |
+| L21 | A constant's name is its value written again: a chunk compiles to the same code with each replaced by the other, however its loops compile | `test_const` in `test/lang.c`, which compares the instructions of the two |
 
 ## 14. Open
 

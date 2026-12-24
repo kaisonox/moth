@@ -272,7 +272,7 @@ The language:
 | | |
 |---|---|
 | values | `s64` `u64` `bool` `handle`; `u8()`…`s64()`, `log2()`; `let a: w[N]` of any width, zeroed or from a list, `= [1, x, 3]`, read with `a[i]` and written with `a[i] = e`, `+=` and the rest |
-| storage | `let`; `global` with `=` `+=` `-=` `\|=` `&=` `^=`, `swap(g, v)` and `cas(g, old, new)`; `percpu` with `+=` `-=` in a function, read summed at top level and as this lane's copy with `lane(x)` in a function; `global a: u64[N]` and `percpu h: u64[N]`, an element at a time |
+| storage | `let`; `const N = 16`, a value the compiler knows, which a `when`, a loop's `max` and an array's `N` take by name; `global` with `=` `+=` `-=` `\|=` `&=` `^=`, `swap(g, v)` and `cas(g, old, new)`; `percpu` with `+=` `-=` in a function, read summed at top level and as this lane's copy with `lane(x)` in a function; `global a: u64[N]` and `percpu h: u64[N]`, an element at a time |
 | spaces | a state cut into spaces: a later chunk in one sees its names, a name declared again keeps its value, and a slot whose names are forgotten and chunks freed goes to a new name |
 | control | `if`/`else`, `&&` `\|\|`, `e in [a, b, c]`; `for i in a..b max N`, `for x in a` over an array or a list, `while e max N`, unrolled when small and repeated by the VM when not, with `break`, `continue` and an `else` the bound falls into; `return`; a chunk that is one expression |
 | functions | `fn` with a name at top level, typed, inlined when small with no loop, otherwise compiled once per program and called |

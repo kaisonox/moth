@@ -79,14 +79,15 @@ enum {
     GEN_NAME_LOCAL,         /* a let of this code */
     GEN_NAME_OUTER,         /* a let of the code around a literal: a capture */
     GEN_NAME_SYM,           /* a name of the state */
-    GEN_NAME_CONST,         /* the provider's constant */
+    GEN_NAME_CONST,         /* a constant, the chunk's or the provider's */
     GEN_NAME_HIDDEN         /* the context of the function a named one is called inside */
 };
 
 typedef struct gen_meaning {
     gen_local *l;
     gen_sym *sym;
-    const moth_const *k;
+    int64_t k;                  /* a constant's value, and its type */
+    uint8_t type;
 } gen_meaning;
 
 /* The language's own functions, which a call by the name reaches before any
@@ -134,9 +135,10 @@ gen_local *gen_local_find(gen_code *c, const char *s, uint32_t n);
 gen_sym *gen_sym_find(gen_comp *g, const char *s, uint32_t n);
 gen_sym *gen_sym_of(gen_comp *g, const char *s, uint32_t n, uint8_t kind);
 gen_fn *gen_fn_find(gen_comp *g, const char *s, uint32_t n);
-const moth_const *gen_const_find(gen_comp *g, const char *s, uint32_t n);
+int gen_const_find(gen_comp *g, const char *s, uint32_t n, gen_meaning *m);
 int gen_is_ctx(const gen_code *c, const lang_node *n);
 int gen_name_of(gen_comp *g, gen_code *c, const lang_node *n, gen_meaning *m);
+int gen_count_of(gen_comp *g, gen_code *c, const lang_node *n, uint32_t *count);
 const moth_hostfn *gen_hostfn_find(gen_comp *g, const lang_node *callee);
 uint32_t gen_array_width(uint8_t t);
 int gen_is_int(uint8_t t);

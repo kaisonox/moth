@@ -42,7 +42,7 @@ typedef enum lang_tok {
     T_BANG, T_TILDE, T_ANDAND, T_OROR,
     /* keywords */
     T_FN, T_LET, T_GLOBAL, T_PERCPU, T_IF, T_ELSE, T_RETURN, T_TRUE, T_FALSE,
-    T_FOR, T_IN, T_WHILE, T_MAX, T_BREAK, T_CONTINUE, T_WHEN,
+    T_FOR, T_IN, T_WHILE, T_MAX, T_BREAK, T_CONTINUE, T_WHEN, T_CONST,
     /* keywords of the language that this compiler does not build */
     T_DROP,
     T_BAD,
@@ -83,11 +83,13 @@ typedef enum lang_kind {
     N_LET, N_GLOBAL, N_PERCPU, N_ASSIGN, N_IF, N_RETURN, N_EXPR, N_BLOCK,
     N_FOR, N_WHILE, N_BREAK, N_CONTINUE, N_INDEX,
     N_LIST,                     /* [a, b, c]: its values from a, each the next of one before; ival the count */
+    N_CONST,
 } lang_kind;
 
 typedef struct lang_node {
     uint8_t kind;
-    uint8_t op;                 /* the token, for an operator or an assignment */
+    uint8_t op;                 /* the token, for an operator or an assignment; T_NAME for a loop
+                                   or an array whose count is `count` and not `ival` */
     uint8_t type;               /* a declared type, moth_type */
     uint8_t depth;              /* how deep code generation recurses into it: an operator one
                                    more than its operands, or than its second in a chain */
@@ -97,6 +99,7 @@ typedef struct lang_node {
     union {
         uint64_t ival;
         const struct lang_node *up;     /* an operator's: the one it is the first operand of, in a chain */
+        const struct lang_node *count;  /* a loop's max or an array's N, by a constant's name */
     };
     const char *name;
     uint32_t nlen;
@@ -123,6 +126,15 @@ static inline const lang_node *lang_link(const lang_node *n)
 {
     return n->kind == N_BINARY && n->a->kind == N_BINARY && n->a->up == n ? n->a : 0;
 }
+
+/* What a loop's max and an array's N may be, written as an integer, which the
+   parser holds to it, or as a constant's name, which gen_count_of does. */
+#define LANG_MAX_TRIPS  32767
+#define LANG_WHAT_TRIPS "max takes a number, or the name of a constant"
+#define LANG_WHAT_ARRAY "the N of w[N] is a number, or the name of a constant"
+#define LANG_WHY_TRIPS  "max is from 1 to 32767"
+#define LANG_WHY_STATE  "w[N], N from 1 to 65535"
+#define LANG_WHY_LET    "w[N], N at least 1 and no more than 256 bytes of them"
 
 /* The chunk as a block; 0 with e set. */
 lang_node *parse_chunk(lang_parser *ps);

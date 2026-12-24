@@ -250,14 +250,33 @@ gen_fn *gen_fn_find(gen_comp *g, const char *s, uint32_t n)
     return 0;
 }
 
-const moth_const *gen_const_find(gen_comp *g, const char *s, uint32_t n)
+/* A constant by name, one the chunk declared before this point or the
+   provider's: 1, and its value and type in `m` where that is not 0. */
+int gen_const_find(gen_comp *g, const char *s, uint32_t n, gen_meaning *m)
 {
+    const gen_const *k;
+    int64_t v = 0;
+    uint8_t type = MOTH_V_S64;
     uint32_t i;
 
-    for (i = 0; i < g->pv->nconsts; i++)
-        if (lang_eq(s, n, g->pv->consts[i].name))
-            return &g->pv->consts[i];
-    return 0;
+    for (k = g->consts; k != 0; k = k->next)
+        if (k->nlen == n && lang_same(k->name, s, n))
+            break;
+    if (k != 0) {
+        v = k->k;
+        type = k->type;
+    } else {
+        for (i = 0; i < g->pv->nconsts && !lang_eq(s, n, g->pv->consts[i].name); i++)
+            ;
+        if (i == g->pv->nconsts)
+            return 0;
+        v = g->pv->consts[i].value;
+    }
+    if (m != 0) {
+        m->k = v;
+        m->type = type;
+    }
+    return 1;
 }
 
 int gen_is_ctx(const gen_code *c, const lang_node *n)
@@ -284,7 +303,6 @@ int gen_name_of(gen_comp *g, gen_code *c, const lang_node *n, gen_meaning *m)
         m = &none;
     m->l = 0;
     m->sym = 0;
-    m->k = 0;
     if (n->kind != N_NAME)
         return GEN_NAME_NONE;
     if (gen_is_ctx(c, n))
@@ -295,11 +313,32 @@ int gen_name_of(gen_comp *g, gen_code *c, const lang_node *n, gen_meaning *m)
         return GEN_NAME_OUTER;
     if ((m->sym = gen_sym_find(g, n->name, n->nlen)) != 0)
         return GEN_NAME_SYM;
-    if ((m->k = gen_const_find(g, n->name, n->nlen)) != 0)
+    if (gen_const_find(g, n->name, n->nlen, m))
         return GEN_NAME_CONST;
     if (gen_is_hidden(c, n))
         return GEN_NAME_HIDDEN;
     return GEN_NAME_NONE;
+}
+
+/* The count of `n` into *count, a loop's max or an array's N: the integer it
+   was written as, or the value of the constant it names, held to the same
+   bounds. */
+__attribute__((__noinline__)) int gen_count_of(gen_comp *g, gen_code *c, const lang_node *n, uint32_t *count)
+{
+    int loop = n->kind == N_FOR || n->kind == N_WHILE;
+    uint32_t most = loop ? LANG_MAX_TRIPS : n->kind == N_LET ? LANG_MAX_BYTES / n->elem : LANG_MAX_SLOTS - 1;
+    gen_meaning m;
+
+    if (n->op != T_NAME) {
+        *count = (uint32_t)n->ival;
+        return 0;
+    }
+    if (gen_name_of(g, c, n->count, &m) != GEN_NAME_CONST || !gen_is_int(m.type))
+        return gen_fail(g, n->count, loop ? LANG_WHAT_TRIPS : LANG_WHAT_ARRAY);
+    if (m.k == 0 || (uint64_t)m.k > most)
+        return gen_fail(g, n->count, loop ? LANG_WHY_TRIPS : n->kind == N_LET ? LANG_WHY_LET : LANG_WHY_STATE);
+    *count = (uint32_t)m.k;
+    return 0;
 }
 
 /* `a.b.c` as the text of a dotted path, or 0 when it is not one. The path

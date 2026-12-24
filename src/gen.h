@@ -69,6 +69,16 @@ typedef struct gen_fn {
     struct gen_fn *next;
 } gen_fn;
 
+/* A constant the chunk declares: its value, worked out where it is declared,
+   which its name is from there to the end of the chunk. */
+typedef struct gen_const {
+    const char *name;
+    uint32_t nlen;
+    uint8_t type;
+    int64_t k;
+    struct gen_const *next;
+} gen_const;
+
 struct gen_ool;
 
 struct gen_label;
@@ -178,6 +188,7 @@ typedef struct gen_comp {
     uint32_t nfresh[GEN_NKINDS];    /* of those, the slots past the state's used */
     uint32_t reuse[GEN_NKINDS];     /* where to look for a slot free again, past those taken */
     gen_fn *fns;                /* the chunk's own functions, latest first */
+    gen_const *consts;          /* and its constants */
     gen_ool *ools;              /* every one compiled for a program, to free */
     gen_fault *faults;          /* every program's, from the host's allocator, not the
                                    arena, so the copies of an unrolled loop take no more of it */

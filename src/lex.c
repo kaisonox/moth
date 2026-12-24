@@ -5,6 +5,7 @@
 
 static const struct { const char *s; lang_tok t; } lex_keywords[] = {
     { "fn", T_FN }, { "let", T_LET }, { "global", T_GLOBAL }, { "percpu", T_PERCPU }, { "if", T_IF },
+    { "const", T_CONST },
     { "else", T_ELSE }, { "return", T_RETURN }, { "true", T_TRUE }, { "false", T_FALSE },
     { "for", T_FOR }, { "in", T_IN }, { "while", T_WHILE }, { "max", T_MAX },
     { "break", T_BREAK }, { "continue", T_CONTINUE }, { "drop", T_DROP }, { "when", T_WHEN },
