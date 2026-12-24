@@ -5178,6 +5178,18 @@ static void test_const(void)
     EVAL("const TOP = 0xffffffffffffffff\nreturn TOP > 5", 1);
     EVAL("const ON = true\nconst OFF: bool = false\nif OFF || !ON { return 1 }\nreturn 2", 2);
     EVAL("const X = log2(K) * 2 + u8(300)\nreturn X", 54);          /* K is the provider's, 56 */
+    /* a condition, decided as a branch decides it */
+    EVAL("const L = 3\nconst D = L > 2 && !(L == 4)\nif D { return 1 }\nreturn 2", 1);
+    EVAL("const D = 1 > 2 || 2 > 3 || 3 >= 4\nreturn D", 0);
+    EVAL("const D = 1 > 2 || 3 > 2 || 3 >= 4\nreturn D", 1);
+    EVAL("const D = 1 > 2 || 2 > 3 || 4 >= 4\nreturn D", 1);
+    EVAL("const D = 1 < 2 && 3 < 2 && 3 <= 4\nreturn D", 0);
+    EVAL("const D = 1 < 2 && 2 < 3 && 4 < 4\nreturn D", 0);
+    EVAL("const D = K in [1, 56, 2] && !(K in [1, 2])\nreturn D", 1);
+    EVAL("const D = true in [2 < 1, 1 < 2] && (2 < 1) == false && true != false\nreturn D", 1);
+    EVAL("const LOW = -1\nconst D = LOW < 5\nreturn D", 1);        /* signed, */
+    EVAL("const TOP: u64 = -1\nconst D = TOP < 5\nreturn D", 0);   /* or not, as its sides are */
+    EVAL("const D = -1 < 0xffffffffffffffff\nreturn D", 0);
     EVAL("let t = 0\nfor i in 0..100 max K { t += 1 }\nreturn t", 56);
     /* from where it is declared, and in a function called after */
     EVAL("fn f(a: u64) -> u64 { return a * N }\nconst N = 6\nreturn f(7)", 42);
@@ -5191,6 +5203,11 @@ static void test_const(void)
               "global h: u64[4]\npercpu q: s64[4]\nlet a: u16[4] = [4, 7]\n"
               "for i in 0..4 max 4 { a[i] += h[i] }\nlet t = 0\nfor x in a { t += x }\n"
               "while t > 4 max 300 { t -= 4 }\nhost.later(4, fn(e) { q[3] += e.v(4) + 1 })\nreturn t / 4");
+    SAME_CODE("const N = 4\nconst LOUD = N > 9 || N in [5, 6]\nlet z = 0\n"
+              "host.later(1, fn(e) { if LOUD && e.x > 2 { return 1 }\n"
+              "let q = LOUD\nif q == !LOUD { return 2 }\nreturn e.x })",
+              "let z = 0\nhost.later(1, fn(e) { if false && e.x > 2 { return 1 }\n"
+              "let q = false\nif q == !false { return 2 }\nreturn e.x })");
     /* a loop that holds one weighs it by the constant, unless a let before
        it, or a loop around, has the name: then as it does by any other */
     snprintf(a, sizeof(a), "const N = 2\nlet z = 0\n"
@@ -5260,9 +5277,22 @@ static void test_const(void)
     /* its value is one the compile knows, however the loops around compile */
     REFUSE("let x = 3\nconst N = x", 2, 7, "worked out as the chunk compiles");
     REFUSE("const N = host.add3(1, 2, 3)", 1, 7, "worked out as the chunk compiles");
-    REFUSE("const N = 3 > 2", 1, 7, "worked out as the chunk compiles");
+    REFUSE("const N = host.add3(1, 2, 3) > 2", 1, 7, "worked out as the chunk compiles");
+    REFUSE("let x = 3\nconst N = 1 in [2, x]", 2, 7, "worked out as the chunk compiles");
+    REFUSE("let x = 3\nconst N = true || x > 2", 2, 7, "worked out as the chunk compiles");
+    REFUSE("let a: u8[4]\nconst N = starts(a, \"ab\")", 2, 7, "worked out as the chunk compiles");
     REFUSE("const N = 1 / 0", 1, 13, "a division by a constant 0");
     REFUSE("const N: bool = 1", 1, 7, "another type than the constant says");
+    REFUSE("const N: u64 = 3 > 2", 1, 7, "another type than the constant says");
+    /* a condition is refused where a branch refuses it, a part another
+       decides included */
+    REFUSE("const N = false && 1 / 0 == 1", 1, 22, "a division by a constant 0");
+    REFUSE("const N = 3 && true", 1, 11, "a condition is a bool");
+    REFUSE("const N = true || 3", 1, 19, "a condition is a bool");
+    REFUSE("const N = !3", 1, 12, "a condition is a bool");
+    REFUSE("const N = true > false", 1, 16, "do not compare");
+    REFUSE("const N = 1 in [1, true]", 1, 20, "do not compare");
+    REFUSE("const N = 1 < 2\nlet a: u8[N]", 2, 11, "the name of a constant");
     REFUSE("const N: u64[2] = 1", 1, 17, "one value, not an array");
     REFUSE("const N: u64", 1, 13, "= after const's name");
     REFUSE("const = 3", 1, 7, "a name after const");

@@ -704,7 +704,7 @@ __attribute__((__noinline__)) static int gen_const_decl(gen_comp *g, gen_code *c
         return gen_fail(g, n, "a function by this name is already in the chunk");
     if (gen_sym_find(g, n->name, n->nlen) != 0)
         return gen_fail(g, n, "a declaration by the name of a value in the state");
-    if (g->e->what != 0 || gen_expr(g, c, n->a, &v) != 0)
+    if (g->e->what != 0 || gen_const_value(g, c, n->a, &v) != 0)
         return -1;
     if (v.known != GEN_AT_COMPILE)
         return gen_fail(g, n, "a constant is worked out as the chunk compiles: an integer, true or false, "
