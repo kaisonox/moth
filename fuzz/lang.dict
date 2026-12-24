@@ -52,6 +52,7 @@
 "u8["
 "starts("
 "host.cstr("
+"host.on(fn(c) "
 "\"/data/\""
 "== \""
 "fn f("

@@ -7,7 +7,8 @@
    or not; and an index of its functions by their `when` finds what testing
    each one does; and a function reads no field of its context that
    moth_fn_reads leaves out; and a function packed and unpacked over the same
-   memory, on a side whose provider holds only what it calls, is the same function. */
+   memory, on a side whose provider holds only what it calls, is the same function,
+   and hands the host the same functions as it runs. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -29,9 +30,10 @@ typedef struct fz_take {
     moth_fn *fn;
 } fz_take;
 
-/* The functions the host took as the top level ran, in that order: every
-   one counted, the first FZ_TAKES kept. A program none of them is, as one
-   whose call the top level never reached, runs with a block of zeros. */
+/* The functions the host took as the top level ran, or one of its own, in
+   that order: every one counted, the first FZ_TAKES kept. A program none of
+   them is, as one whose call the top level never reached, runs with a block
+   of zeros. `c` is 0 for a run of one unpacked, whose chunk is no host's. */
 typedef struct fz_keeps {
     const moth_chunk *c;
     uint32_t n;
@@ -41,7 +43,7 @@ typedef struct fz_keeps {
 
 /* A function the host takes: its program a function's, and its block there
    exactly when the program has one, which moth_fn_keep then keeps. Its
-   handle is the order it was taken. */
+   handle is the order it was taken; in a run that keeps none, its program. */
 static uint64_t fz_keep(moth_exec *x, uint64_t prog, uint64_t cap)
 {
     fz_keeps *k = x->user;
@@ -50,9 +52,10 @@ static uint64_t fz_keep(moth_exec *x, uint64_t prog, uint64_t cap)
 
     if (k == 0)
         return prog + 1;
-    if (prog == 0 || prog >= moth_chunk_nprogs(k->c) || x->prog->env->owner != k->c)
+    if (prog == 0 || prog >= moth_chunk_nprogs(x->prog->env->owner) ||
+        (k->c != 0 && x->prog->env->owner != k->c))
         abort();
-    size = moth_chunk_cap_size(k->c, (uint32_t)prog);
+    size = moth_chunk_cap_size(x->prog->env->owner, (uint32_t)prog);
     if ((cap != 0) != (size != 0) || size > 8 * GEN_MAX_CAPS)
         abort();
     if (k->n < FZ_TAKES) {
@@ -222,8 +225,7 @@ static moth_state *fz_state(int there)
     return s;
 }
 
-/* `f` packed, and unpacked on the other side, `t`: every one is, as no host
-   function a callback calls here takes a function. */
+/* `f` packed, and unpacked on the other side, `t`. */
 static moth_fn *fz_twin(const moth_fn *f, const moth_state *t)
 {
     uint32_t n = moth_fn_pack(f, 0, 0);
@@ -283,6 +285,32 @@ static void fz_unread(const uint64_t *ctx, uint64_t reads, uint64_t *out, uint32
             b[j] ^= (uint8_t)((0xa5 + j + seed) | 1);
 }
 
+/* The same functions, handed to the host in the same order by two runs that
+   are to be the same, each with the same block. */
+static void fz_same_takes(const fz_keeps *a, const fz_keeps *b)
+{
+    uint32_t i, na, nb;
+
+    if (a->n != b->n)
+        abort();
+    for (i = 0; i < fz_nkept(a); i++) {
+        const moth_fn *f = a->take[i].fn, *g = b->take[i].fn;
+        const moth_test *t = moth_fn_when(f, &na), *u = moth_fn_when(g, &nb);
+
+        if (a->take[i].prog != b->take[i].prog || f->p->env.cap_size != g->p->env.cap_size ||
+            memcmp(f->cap, g->cap, f->p->env.cap_size) != 0 || na != nb ||
+            moth_fn_reads(f) != moth_fn_reads(g) || moth_fn_result(f) != moth_fn_result(g))
+            abort();
+        while (na-- > 0)
+            if (t[na].off != u[na].off || t[na].type != u[na].type || t[na].conv != u[na].conv ||
+                t[na].cmp != u[na].cmp || t[na].mask != u[na].mask || t[na].k != u[na].k)
+                abort();
+    }
+}
+
+/* How many of the functions a run of a function hands the host run in turn. */
+#define FZ_NESTED   3
+
 /* Runs program `idx` of `c` on two contexts that differ by CPU and on one
    of zeros, `seed` in each: as the function `fn` the host kept, or, for 0,
    with a block of zeros. Where its `when`, as the function holds it, would
@@ -291,10 +319,14 @@ static void fz_unread(const uint64_t *ctx, uint64_t reads, uint64_t *out, uint32
    runs again from the state it started from, on its context with every
    byte no field moth_fn_reads names changed, and ends the same way and
    leaves the state the same (L18), and so does a function kept, packed
-   and unpacked on `t` (L19). */
+   and unpacked on `t` (L19): `twin`, or for 0 made here. Each run of one
+   kept hands the host the same functions, and the first few that its run and
+   its twin's handed on are run here too, as a function and its twin. */
 static void fz_skips(moth_state *s, const moth_state *t2, const moth_chunk *c, uint32_t idx, const moth_fn *fn,
-                     uint32_t seed, const char *src, size_t size)
+                     const moth_fn *twin, uint32_t seed, const char *src, size_t size)
 {
+    fz_keeps took, again[2];
+    moth_fn *made = 0;
     static const uint8_t zero[8 * GEN_MAX_CAPS];
     static uint8_t others[2][4096], st[3][4096];
     uint64_t ctx[8], unread[8], before[32], after[32], reads;
@@ -306,12 +338,14 @@ static void fz_skips(moth_state *s, const moth_state *t2, const moth_chunk *c, u
     moth_input in;
     moth_result r;
     uint32_t k, i, cpu, n, n2, nb = 0;
-    moth_fn *twin = 0;
     int rc, skip, way;
 
     if (fn != 0) {
         t = moth_fn_when(fn, &n);
-        twin = fz_twin(fn, t2);
+        if (twin == 0)
+            twin = made = fz_twin(fn, t2);
+        else if (moth_fn_pack(twin, 0, 0) != moth_fn_pack(fn, 0, 0))
+            abort();
         (void)moth_fn_when(twin, &n2);
         if (n2 != n)
             abort();
@@ -333,7 +367,10 @@ static void fz_skips(moth_state *s, const moth_state *t2, const moth_chunk *c, u
             nb = fz_values(s, before, 32);
         in.ctx = ctx;
         in.lane = cpu;
-        in.user = 0;
+        memset(&took, 0, sizeof(took));
+        memset(again, 0, sizeof(again));
+        took.c = again[0].c = c;
+        in.user = &took;
         no = fz_others(s, cpu, others[0], sizeof(others[0]));
         ns = fz_state_bytes(s, st[0], sizeof(st[0]), 0);
         rc = fn != 0 ? moth_fn_run(fn, &in, &r) : fz_raw_run(c, idx, ctx, cpu, &r);
@@ -348,17 +385,28 @@ static void fz_skips(moth_state *s, const moth_state *t2, const moth_chunk *c, u
         for (way = 0; way < (twin != 0 ? 2 : 1); way++) {
             fz_state_bytes(s, st[0], sizeof(st[0]), 1);
             in.ctx = way == 0 ? unread : ctx;
+            in.user = &again[way];
             rc2 = fn != 0 ? moth_fn_run(way == 0 ? fn : twin, &in, &r2) : fz_raw_run(c, idx, unread, cpu, &r2);
             fz_state_bytes(s, st[2], sizeof(st[2]), 0);
             if (rc2 != rc || r2.answer != r.answer || r2.steps != r.steps || r2.fault != r.fault ||
                 r2.lang != r.lang || r2.line != r.line || r2.col != r.col || r2.fault_pc != r.fault_pc ||
                 memcmp(st[1], st[2], ns) != 0)
                 abort();
+            fz_same_takes(&took, &again[way]);
         }
         if (twin != 0 && moth_when_pass(moth_fn_when(twin, &n2), n2, ctx) != moth_when_pass(t, n, ctx))
             abort();
+        /* what both handed on, which needs neither of the two that did */
+        if (made != 0 && k == 2) {
+            moth_fn_free(made, &A);
+            made = 0;
+        }
+        for (i = 0; twin != 0 && i < fz_nkept(&took) && i < FZ_NESTED; i++)
+            fz_skips(s, t2, c, took.take[i].prog, took.take[i].fn, again[1].take[i].fn, seed + i + 1, src, size);
+        fz_drop(&took);
+        fz_drop(&again[0]);
+        fz_drop(&again[1]);
     }
-    moth_fn_free(twin, &A);
 }
 
 /* Compiles and runs `src` against `s`: 0 if it compiled. Each function the
@@ -390,10 +438,10 @@ static int fz_one(moth_state *s, const moth_state *t, uint32_t space, const char
         seen->answer = rc == 0 ? r.answer : 0;
     }
     for (i = 0; i < fz_nkept(&keep); i++)
-        fz_skips(s, t, c, keep.take[i].prog, keep.take[i].fn, i + 1, src, size);
+        fz_skips(s, t, c, keep.take[i].prog, keep.take[i].fn, 0, i + 1, src, size);
     for (i = 1; i < moth_chunk_nprogs(c); i++)
         if (!keep.kept[i])
-            fz_skips(s, t, c, i, 0, i, src, size);
+            fz_skips(s, t, c, i, 0, 0, i, src, size);
     if (seen != 0)
         seen->n = fz_values(s, seen->v, 32);
     fz_drop(&keep);
@@ -447,7 +495,8 @@ static fz_end fz_end_of(const moth_chunk *c, uint32_t idx, int rc, const moth_re
 
 /* Compiles `src` in a state of its own, its loops weighed against `unroll`,
    and runs the top level and then each function the host took, in the order
-   it took them, with its block. */
+   it took them, with its block: those the functions run here hand on after
+   those the top level did. */
 static void fz_way_run(fz_way *w, const char *src, size_t size, uint32_t unroll, uint32_t flags)
 {
     static const moth_lang_limits lim = { 16 << 10, 0, 0, 0 };
@@ -474,7 +523,6 @@ static void fz_way_run(fz_way *w, const char *src, size_t size, uint32_t unroll,
     keep.c = c;
     rc = moth_chunk_run(c, &keep, &r);
     w->runs[w->nruns++] = fz_end_of(c, 0, rc, &r, src, size);
-    w->ntakes = keep.n;
     for (i = 0; i < fz_nkept(&keep) && w->nruns + 2 <= FZ_RUNS; i++)
         for (cpu = 0; cpu < 2; cpu++) {
             t = &keep.take[i];
@@ -482,10 +530,11 @@ static void fz_way_run(fz_way *w, const char *src, size_t size, uint32_t unroll,
                 ctx[j] = j * 0x9e3779b97f4a7c15ull ^ (cpu + i + 1);
             in.ctx = ctx;
             in.lane = cpu;
-            in.user = 0;
+            in.user = &keep;
             rc = moth_fn_run(t->fn, &in, &r);
             w->runs[w->nruns++] = fz_end_of(c, t->prog, rc, &r, src, size);
         }
+    w->ntakes = keep.n;
     fz_drop(&keep);
     while (w->nnames < FZ_NAMES && moth_state_name(w->s, w->nnames, &w->names[w->nnames]) == 0)
         w->nnames++;

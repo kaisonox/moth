@@ -66,6 +66,12 @@ static uint64_t fz_idle(moth_exec *x, uint64_t prog, uint64_t cap, uint64_t a3, 
     return fz_keep(x, prog, cap);
 }
 
+/* The one a callback calls: a function that hands a function on. */
+static uint64_t fz_on(moth_exec *x, uint64_t prog, uint64_t cap, uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    return fz_keep(x, prog, cap);
+}
+
 static uint64_t fz_add3(moth_exec *x, uint64_t a, uint64_t b, uint64_t c, uint64_t a4, uint64_t a5)
 {
     return a + b + c;
@@ -130,8 +136,10 @@ static const moth_hostfn fns[] = {
       .result = MOTH_V_U64, .flags = MOTH_AT_TOP | MOTH_AT_FN | MOTH_FAILS },
     { .name = "host.cstr", .fn = fz_cstr, .cost = 4, .params = { MOTH_V_U64, MOTH_P_U8_ARRAY },
       .result = MOTH_V_U64, .flags = MOTH_AT_TOP | MOTH_AT_FN | MOTH_FAILS },
+    { .name = "host.on", .fn = fz_on, .cost = 10, .params = { MOTH_P_FN },
+      .result = MOTH_V_HANDLE, .flags = MOTH_AT_FN, .ctx = &ctx_type },
 };
-static const moth_provider pv = { fns, 5, consts, 1 };
+static const moth_provider pv = { fns, 6, consts, 1 };
 #else
 static const moth_libfn fns[] = {
     { "host.later", 1, 2, 0, { MOTH_V_U64, MOTH_P_FN }, MOTH_V_HANDLE, MOTH_AT_TOP, &ctx_type, 0 },
@@ -140,6 +148,7 @@ static const moth_libfn fns[] = {
       MOTH_AT_TOP | MOTH_AT_FN, 0, 0 },
     { "host.read", 4, 1, 0, { MOTH_V_U64 }, MOTH_V_U64, MOTH_AT_TOP | MOTH_AT_FN, 0, 1 },
     { "host.cstr", 5, 2, 0, { MOTH_V_U64, MOTH_P_U8_ARRAY }, MOTH_V_U64, MOTH_AT_TOP | MOTH_AT_FN, 0, 1 },
+    { "host.on", 6, 1, 0, { MOTH_P_FN }, MOTH_V_HANDLE, MOTH_AT_FN, &ctx_type, 0 },
 };
 static const moth_helper helpers[] = {
     { 1, 10, fz_later, "host.later" },
@@ -147,8 +156,9 @@ static const moth_helper helpers[] = {
     { 3, 10, fz_idle, "host.idle" },
     { 4, 2, fz_read, "host.read" },
     { 5, 4, fz_cstr, "host.cstr" },
+    { 6, 10, fz_on, "host.on" },
 };
-static const moth_provider pv = { fns, 5, helpers, 5, consts, 1 };
+static const moth_provider pv = { fns, 6, helpers, 6, consts, 1 };
 #endif
 
 #endif
