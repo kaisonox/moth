@@ -99,7 +99,8 @@ typedef struct moth_hostfn {
     uint32_t cost;              /* steps a call counts as, for the worst case */
     uint32_t flags;             /* MOTH_AT_TOP, MOTH_AT_FN, MOTH_FAILS */
     uint8_t params[5];          /* moth_type, up to the first MOTH_V_VOID */
-    uint8_t nopt;               /* how many trailing parameters may be left out */
+    uint8_t nopt;               /* how many trailing parameters may be left out: one that
+                                   is, is 0 in each register it takes */
     uint8_t result;             /* moth_type: a MOTH_V_ */
     const moth_ctx_type *ctx;
 } moth_hostfn;

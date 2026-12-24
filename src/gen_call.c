@@ -254,13 +254,6 @@ __attribute__((__noinline__)) static int gen_fallible(gen_comp *g, gen_code *c, 
         return gen_fail_start(g, alt, "a call that answers nothing takes else return or else { … }");
     if (alt->kind == N_BLOCK && !gen_leaves(alt))
         return gen_fail_plain(g, alt, "this else must leave: its every path ends in return");
-    while (nargs < gen_fn_regs(fn)) {
-        args[nargs].known = GEN_AT_COMPILE;
-        args[nargs].k = 0;
-        args[nargs].type = MOTH_V_U64;
-        args[nargs].reg = GEN_NOREG;
-        nargs++;
-    }
     if ((slot = gen_slot(g, c, n)) == 0 ||
         gen_emit(g, c, GEN_INSN(ISA_ST | ISA_MEM | ISA_DW, GEN_FP, 0, slot, 0)) != 0 ||
         (r = gen_reg(g, c, n)) < 0 ||
@@ -831,6 +824,13 @@ static int gen_call_host(gen_comp *g, gen_code *c, const lang_node *n,
     for (p = 0; p < nparams && arg != 0; p++, arg = arg->next)
         if (gen_host_arg(g, c, fn, fn->params[p], arg, args, &nargs) != 0)
             return -1;
+    /* one left out is 0, in each register it takes */
+    for (; nargs < gen_fn_regs(fn); nargs++) {
+        args[nargs].known = GEN_AT_COMPILE;
+        args[nargs].k = 0;
+        args[nargs].type = MOTH_V_U64;
+        args[nargs].reg = GEN_NOREG;
+    }
     if ((fn->flags & MOTH_FAILS) && n->c == 0)
         return gen_fail_start(g, callee, "this call can fail: say what then with else");
     if (fn->flags & MOTH_FAILS)
