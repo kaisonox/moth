@@ -306,6 +306,36 @@ static void test_no_stack(void)
     moth_unload(&named, &A);
 }
 
+/* A run starts with 0 in every register but the three it is given, whatever
+   the run before it left where they are kept. */
+static void test_registers(void)
+{
+    enum { RUNS = 2048 };       /* as test_no_stack's */
+    static const uint8_t reg[] = { 0, 3, 4, 5, 6, 7, 8, 9 };
+    const moth_insn fill[] = {
+        MOV64_K(0, -1), MOV64_K(1, -1), MOV64_K(2, -1), MOV64_K(3, -1), MOV64_K(4, -1), MOV64_K(5, -1),
+        MOV64_K(6, -1), MOV64_K(7, -1), MOV64_K(8, -1), MOV64_K(9, -1), EXIT(),
+    };
+    moth_prog full, p;
+    moth_error e;
+    uint64_t r0;
+    uint32_t i, k, left;
+
+    CHECK_EQ(moth_load(&full, fill, sizeof(fill) / sizeof(fill[0]), &env, &A, &e), MOTH_OK);
+    for (k = 0; k < sizeof(reg); k++) {
+        const moth_insn c[] = { MOV64_X(0, reg[k]), EXIT() };
+
+        CHECK_EQ(moth_load(&p, c, 2, &env, &A, &e), MOTH_OK);
+        for (i = 0; i < RUNS; i++)
+            (void)run_here(&full, &r0);
+        for (i = left = 0; i < RUNS; i++)
+            left += run_here(&p, &r0) != 0 || r0 != 0;
+        CHECK_EQ(left, 0);
+        moth_unload(&p, &A);
+    }
+    moth_unload(&full, &A);
+}
+
 static void test_maps(void)
 {
     static const moth_insn count[] = {
@@ -1140,6 +1170,7 @@ int main(void)
     test_jmp();
     test_mem();
     test_no_stack();
+    test_registers();
     test_maps();
     test_map_lines();
     test_atomic();

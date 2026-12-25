@@ -259,6 +259,11 @@ from them all: against a `switch`, a run of `make bench` takes a tenth to
 two fifths less time, about a quarter on registers and three tenths in
 loops, unrolled or repeated.
 
+What a run pays before its first instruction is a few words written one by
+one. Clearing the registers, the exec and the result whole cost 22 ns more
+in the kernel, where gcc clears each with a `rep stos`; in userspace it
+changed nothing that a change of the code's alignment did not.
+
 The handlers lie one after another in one function, so a change to any of
 them moves where the rest fall, and that alone moves a case of `make bench`
 by as much as a tenth, one the change does not touch included. Giving a run
