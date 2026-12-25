@@ -313,6 +313,33 @@ At top level the same holds against every function running meanwhile:
 store. A top level that sets a global functions add to is a reset, and the
 adds around it land on either side.
 
+The largest value seen, a longest wait or a largest packet, is a global and
+a `cas` tried again while another CPU comes between:
+
+```
+global slowest: u64
+
+fn keep_max(v: u64) {
+    let t = slowest
+    while t < v max 8 {
+        if cas(slowest, t, v) { return }
+        t = slowest
+    }
+}
+
+sys.on_exit(fn(e) { keep_max(e.ns) })
+```
+
+A later chunk takes it and starts again with `return swap(slowest, 0)`: a
+value given meanwhile counts before the swap or after it. A value that is
+not the largest only reads the global, whose line then stays in every CPU's
+cache, so it costs about what a copy for each lane would: four threads took
+10 ns a run either way, with values in no order. One is given up only after 8
+tries that each lost to a larger value or to a swap, and an `else` on the
+loop counts it: with four threads and nearly every value the largest yet,
+none of 4 million was, and 60 to 207 were at 4 tries. The 8 are what the
+function's cost counts, about 90 steps here, where most runs take 10.
+
 **A percpu value is a copy per lane, each on a line of its own.** A
 *lane* is an index the host names in `moth_input.lane` as it starts a run, and a
 lane past the copies the host asked for ends the run before its first
@@ -779,5 +806,5 @@ advance that this table should exist.
 | an array past 256 bytes, built from others, or narrower than `u64` in the state | a chunk that needs it, against the 512-byte stack. Every width is built in a `let`, and `u64` and `s64` in the state, and indexing: a constant index is an offset and costs nothing, while one that is not costs 8 instructions — the test, the fault it jumps over, and working the address out — unless it is the name of a loop the VM repeats from a constant start of 0 or more, every pass's name inside the array, which needs no test — and 256 bytes is half of what one path of a program may hold |
 | whether `x / 0` is worth an instruction on every division | the count of divisions by something not a constant in real chunks |
 | a section that changes several globals as one, `atomic { … }` | an invariant over two globals a chunk cannot keep with `cas`. It would be a try-lock, a few instructions long, with no call inside, and a CPU that does not get it counted |
-| a percpu value merged by max or min | a chunk that needs a largest value; a `cas` loop cannot be written without a backward jump |
+| a percpu value merged by max or min | a chunk whose values nearly all rise, such as the time of the last event. Four threads each giving the largest value yet took 74 to 100 ns a run to keep it in a global (§7, `keep_max`), and would take 15 in a copy for each lane; with values in no order both take 10, and a global does |
 | a pair of values read consistent | a percpu record whose writer bumps a sequence count, read again by the host until it holds still |
