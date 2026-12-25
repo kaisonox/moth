@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# The module moth_net, of net.c and the library's sources, which make linux links
-# into moth/ under the build directory, beside this file. MOTH is the top of
-# the tree, and MOTH_OBJS the library's objects; make linux passes both.
-obj-m := moth_net.o
+# The modules moth_net, of net.c, and moth_probe, of probe.c, each with the
+# library's sources, which make linux links into moth/ under the build
+# directory, beside this file. MOTH is the top of the tree, and MOTH_OBJS the
+# library's objects; make linux passes both.
+obj-m := moth_net.o moth_probe.o
 moth_net-y := net.o $(addprefix moth/,$(MOTH_OBJS))
+moth_probe-y := probe.o $(addprefix moth/,$(MOTH_OBJS))
 
 # include/ first, for <stdint.h> and <stddef.h>; then moth's own headers.
 ccflags-y := -I$(src)/include -I$(MOTH)/include -I$(MOTH)/src
