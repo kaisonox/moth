@@ -3612,6 +3612,111 @@ static void test_keep_max(void)
     moth_state_free(s, &A);
 }
 
+/* A thread that writes 0 and then every bit, or one that reads, and counts
+   what it reads that is neither. */
+typedef struct whole_job {
+    const moth_fn *fn;
+    uint32_t writes, bad, torn;
+} whole_job;
+
+static void *whole_runs(void *arg)
+{
+    whole_job *j = arg;
+    moth_result r;
+    trec ctx;
+    moth_input in = { &ctx, 0, 0 };
+    uint32_t i;
+
+    memset(&ctx, 0, sizeof(ctx));
+    for (i = 0; i < 100000; i++) {
+        ctx.x = j->writes && (i & 1) ? UINT64_MAX : 0;
+        if (moth_fn_run(j->fn, &in, &r) != 0)
+            j->bad++;
+        j->torn += !j->writes && r.answer != 0;
+    }
+    return 0;
+}
+
+/* A write of a global is whole, and a read of one: a thread sees another's
+   value or the one before it, never a part of each. By name, whose access
+   the load proves, and by an index it does not know. */
+static void test_whole(void)
+{
+    static const char *const src[][2] = {
+        { "global wh: u64\nhost.later(1, fn(e) { wh = e.x })",
+          "host.later(1, fn(e) { let t = wh; if t != 0 && t + 1 != 0 { return 1 }\nreturn 0 })" },
+        { "global wa: u64[4]\nhost.later(1, fn(e) { wa[e.x & 1] = e.x; wa[~e.x & 1] = e.x })",
+          "host.later(1, fn(e) { let t = wa[(e.x + 1) & 3]; if t != 0 && t + 1 != 0 { return 1 }\nreturn 0 })" },
+    };
+    whole_job job[2];
+    pthread_t th[2];
+    moth_chunk *c[2];
+    moth_state *s;
+    uint32_t i, k;
+
+    for (k = 0; k < sizeof(src) / sizeof(src[0]); k++) {
+        CHECK(new_state(&s, 4, 0, NCPU, 0) == 0);
+        for (i = 0; i < 2; i++)
+            job[i] = (whole_job){ .fn = kept_of(s, src[k][i], &c[i], __LINE__), .writes = i == 0 };
+        for (i = 0; i < 2; i++)
+            CHECK(pthread_create(&th[i], 0, whole_runs, &job[i]) == 0);
+        for (i = 0; i < 2; i++) {
+            CHECK(pthread_join(th[i], 0) == 0);
+            CHECK_EQ(job[i].bad, 0);
+            CHECK_EQ(job[i].torn, 0);
+        }
+        chunk_done(c[0]);
+        chunk_done(c[1]);
+        moth_state_free(s, &A);
+    }
+}
+
+/* Two writes reach another thread in the order they were made where the
+   second is a swap and a swap takes it (LANGUAGE.md §7): `n` is never more
+   than what is then read of `sent`, which was written first and only rises. */
+static void *sent_runs(void *arg)
+{
+    whole_job *j = arg;
+    moth_result r;
+    trec ctx;
+    moth_input in = { &ctx, 0, 0 };
+    uint32_t i;
+
+    memset(&ctx, 0, sizeof(ctx));
+    for (i = 1; i <= 300000; i++) {
+        ctx.x = i;
+        if (moth_fn_run(j->fn, &in, &r) != 0)
+            j->bad++;
+        j->torn += !j->writes && r.answer != 0;
+    }
+    return 0;
+}
+
+static void test_sent(void)
+{
+    whole_job job[2];
+    pthread_t th[2];
+    moth_chunk *c[2];
+    moth_state *s;
+    uint32_t i;
+
+    CHECK(new_state(&s, 4, 0, NCPU, 0) == 0);
+    job[0] = (whole_job){ .writes = 1, .fn = kept_of(s, "global sent: u64\nglobal ready: u64\n"
+        "host.later(1, fn(e) { sent = e.x; swap(ready, e.x) })", &c[0], __LINE__) };
+    job[1] = (whole_job){ .fn = kept_of(s,
+        "host.later(1, fn(e) { let n = swap(ready, 0); if sent < n { return 1 }\nreturn 0 })", &c[1], __LINE__) };
+    for (i = 0; i < 2; i++)
+        CHECK(pthread_create(&th[i], 0, sent_runs, &job[i]) == 0);
+    for (i = 0; i < 2; i++) {
+        CHECK(pthread_join(th[i], 0) == 0);
+        CHECK_EQ(job[i].bad, 0);
+        CHECK_EQ(job[i].torn, 0);
+    }
+    chunk_done(c[0]);
+    chunk_done(c[1]);
+    moth_state_free(s, &A);
+}
+
 /* A thread adding on one lane, counting the runs it starts and those it ends. */
 typedef struct sum_job {
     const moth_prog *prog;
@@ -5789,6 +5894,8 @@ int main(void)
     test_state_arrays();
     test_lanes();
     test_keep_max();
+    test_whole();
+    test_sent();
     test_lane_sum();
     test_lane_read();
     test_refusals();

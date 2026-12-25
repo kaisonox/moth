@@ -306,6 +306,40 @@ static void test_no_stack(void)
     moth_unload(&named, &A);
 }
 
+/* A load and a store at every address of a map, those their size does not
+   divide too, by each width: proved, and at an offset the run works out. */
+static void test_unaligned(void)
+{
+    static const uint8_t sizes[] = { ISA_B, ISA_H, ISA_W, ISA_DW }, bytes[] = { 1, 2, 4, 8 };
+    const uint64_t v = 0x8191a1b1c1d1e1f1ull;
+    uint8_t *m = moth_map_value(&arr, 0, 0), want[32], was[32];
+    uint32_t w, off, known;
+
+    memcpy(was, m, sizeof(was));
+    for (w = 0; w < 4; w++)
+        for (off = 0; off <= 16; off++)
+            for (known = 0; known < 2; known++) {
+                uint32_t sz = sizes[w], up = 64 - 8 * bytes[w];
+                /* r2 is the map's value, and with `off` in a register a sum the load cannot follow */
+                const moth_insn add = known ? ALU64_K(ISA_ADD, 2, off) : ALU64_X(ISA_ADD, 2, 4);
+
+                memset(m, 0x5a, sizeof(want));
+                memset(want, 0x5a, sizeof(want));
+                memcpy(want + off, &v, bytes[w]);
+                CHECK_EQ(EV(LDMAP(2, 0, 0), LD64(3, v), MOV64_K(4, off), add, STX(sz, 2, 3, 0), LDX(sz, 0, 2, 0)),
+                         v << up >> up);
+                CHECK(memcmp(m, want, sizeof(want)) == 0);
+                if (sz != ISA_DW)
+                    CHECK_EQ(EV(LDMAP(2, 0, 0), MOV64_K(4, off), add, LDXSX(sz, 0, 2, 0)),
+                             (uint64_t)((int64_t)(v << up) >> up));
+                (void)EV(LDMAP(2, 0, 0), MOV64_K(4, off), add, ST(sz, 2, 0, -2), MOV64_K(0, 0));
+                memset(want + off, 0xff, bytes[w]);
+                want[off] = 0xfe;
+                CHECK(memcmp(m, want, sizeof(want)) == 0);
+            }
+    memcpy(m, was, sizeof(was));
+}
+
 /* A run starts with 0 in every register but the three it is given, whatever
    the run before it left where they are kept. */
 static void test_registers(void)
@@ -1171,6 +1205,7 @@ int main(void)
     test_mem();
     test_no_stack();
     test_registers();
+    test_unaligned();
     test_maps();
     test_map_lines();
     test_atomic();
