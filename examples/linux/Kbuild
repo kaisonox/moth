@@ -10,6 +10,9 @@ moth_probe-y := probe.o $(addprefix moth/,$(MOTH_OBJS))
 
 # include/ first, for <stdint.h> and <stddef.h>; then moth's own headers.
 ccflags-y := -I$(src)/include -I$(MOTH)/include -I$(MOTH)/src
+# A compiler for arm64 may make an atomic a call of libgcc's, which a kernel
+# does not have.
+ccflags-$(CONFIG_ARM64) += -mno-outline-atomics
 
 # How moth_run finds each instruction's handler (DESIGN.md §7). On x86 it
 # compares the opcode, with no indirect jump: what the kernel does there
