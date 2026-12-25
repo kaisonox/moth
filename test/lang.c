@@ -4526,6 +4526,64 @@ static moth_fn *kept_of(moth_state *s, const char *src, moth_chunk **c, int line
     return u.fn[0];
 }
 
+/* The most steps a run of a function may take, told before it runs: no run
+   passes it, one down the longest path reaches it, and a host function
+   called counts at its declared cost. */
+static void test_fn_cost(void)
+{
+    static const struct { const char *src; int reached; } fn[] = {
+        { "host.later(1, fn(e) { if e.x == 1 { return e.s * 3 + 1 }\nreturn 0 })", 1 },
+        { "host.later(1, fn(e) when e.x != 0 { return 1 })", 1 },
+        /* its longest path finds the range empty and yet makes 300 passes, which no run does */
+        { "host.later(1, fn(e) { let t = 0\nfor i in 0..e.x max 300 { t += i }\nreturn t })", 0 },
+    };
+    static const uint64_t xs[] = { 0, 1, 7, 300, 1000 };
+    moth_hostfn dear[sizeof(fns) / sizeof(fns[0])];
+    const moth_provider dear_pv = { dear, pv.nfns, consts, 2 };
+    moth_input in = { 0, 0, 0 };
+    moth_result r;
+    moth_state *s;
+    moth_chunk *c;
+    moth_fn *f;
+    uint32_t i, k;
+    uint64_t most, cost[2];
+    trec ctx;
+
+    for (i = 0; i < sizeof(fn) / sizeof(fn[0]); i++) {
+        CHECK(new_state(&s, 4, 4, NCPU, 0) == 0);
+        f = kept_of(s, fn[i].src, &c, __LINE__);
+        CHECK_EQ(moth_fn_cost(f), moth_chunk_prog(c, 1)->cost);
+        memset(&ctx, 0, sizeof(ctx));
+        in.ctx = &ctx;
+        for (k = 0, most = 0; k < sizeof(xs) / sizeof(xs[0]); k++) {
+            ctx.x = xs[k];
+            CHECK_EQ(moth_fn_run(f, &in, &r), 0);
+            most = r.steps > most ? r.steps : most;
+        }
+        CHECK(fn[i].reached ? most == moth_fn_cost(f) : most < moth_fn_cost(f));
+        moth_fn_free(f, &A);
+        moth_chunk_free(c, &A);
+        moth_state_free(s, &A);
+    }
+
+    /* the same chunk against a provider that declares host.add3 50 dearer */
+    memcpy(dear, fns, sizeof(fns));
+    for (k = 0; k < sizeof(fns) / sizeof(fns[0]); k++)
+        if (strcmp(dear[k].name, "host.add3") == 0)
+            dear[k].cost += 50;
+    for (i = 0; i < 2; i++) {
+        moth_state_config cfg = { .provider = i == 0 ? &pv : &dear_pv, .globals = 4 };
+
+        CHECK_EQ(moth_state_new(&s, &cfg, &A), 0);
+        f = kept_of(s, "host.later(1, fn(e) { return host.add3(e.x, 1, 2) })", &c, __LINE__);
+        cost[i] = moth_fn_cost(f);
+        moth_fn_free(f, &A);
+        moth_chunk_free(c, &A);
+        moth_state_free(s, &A);
+    }
+    CHECK_EQ(cost[1], cost[0] + 50);
+}
+
 static const char pack_src[] =
     "global n: u64\npercpu bytes: u64\nglobal a: u64[4]\n"
     "fn total(k: u64) -> u64 {\n"
@@ -4604,6 +4662,7 @@ static void test_pack(void)
     memset(raw, 0, 2 * len + 2);                    /* it keeps nothing of the bytes */
     CHECK_EQ(moth_fn_result(g), moth_fn_result(f));
     CHECK_EQ(moth_fn_reads(g), moth_fn_reads(f));
+    CHECK_EQ(moth_fn_cost(g), moth_fn_cost(f));     /* its host functions cost the same there */
     ft = moth_fn_when(f, &nf);
     gt = moth_fn_when(g, &ng);
     CHECK(nf == 1 && ng == 1 && gt[0].k == 11 && ft[0].k == 11 && gt[0].off == 0 && gt[0].cmp == MOTH_NE);
@@ -5610,6 +5669,7 @@ int main(void)
     test_chain();
     test_limits();
     test_tables();
+    test_fn_cost();
     test_pack();
     test_pack_nested();
     test_unpack_refusals();
