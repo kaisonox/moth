@@ -346,6 +346,13 @@ int moth_fn_run(const moth_fn *f, const moth_input *in, moth_result *r);
 
 moth_type moth_fn_result(const moth_fn *f);             /* VOID when it answers nothing */
 
+/* The most steps a run of it may take: those on its longest path, each host
+   function called counted at its declared cost, whether or not a context
+   leads a run down all of it. Known before it runs, and no run's `steps`
+   passes it, so a host that can spare fewer refuses the function where it is
+   handed it. One unpacked is counted at the costs of the side it runs on. */
+uint64_t moth_fn_cost(const moth_fn *f);
+
 /* Its `when`, *n tests, or 0 and *n 0 for a function with none: see above. */
 const moth_test *moth_fn_when(const moth_fn *f, uint32_t *n);
 

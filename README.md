@@ -170,6 +170,7 @@ moth_state_new(&s, &cfg, &alloc);
 if (moth_compile(&c, s, 0, src, len, 0, &alloc, &err) != 0)
     printf("%u:%u: %s\n", err.line, err.col, err.what);  /* and nothing has run */
 moth_chunk_run(c, host, &r);                            /* the top level, once */
+uint64_t most = moth_fn_cost(hook);                     /* 33: no run takes more steps */
 
 /* on each packet, on lane `cpu` */
 moth_input in = { pkt, cpu, 0 };

@@ -142,6 +142,11 @@ moth_type moth_fn_result(const moth_fn *f)
     return (moth_type)f->p->result;
 }
 
+uint64_t moth_fn_cost(const moth_fn *f)
+{
+    return f->p->prog.cost;
+}
+
 const moth_test *moth_fn_when(const moth_fn *f, uint32_t *n)
 {
     *n = f->nwhen;

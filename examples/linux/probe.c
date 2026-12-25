@@ -37,6 +37,7 @@
 #define PROBE_FNS   16          /* the functions one chunk may hand each event */
 #define PROBE_TEXT  8192        /* and the bytes of its text */
 #define PROBE_TASKS 16384       /* the tasks timed at once, a power of two */
+#define PROBE_COST  1000        /* the steps a function may take: one runs under a run queue's lock */
 
 static void *k_alloc(void *ud, size_t n) { return kvmalloc(n, GFP_KERNEL); }
 static void k_free(void *ud, void *p) { kvfree(p); }
@@ -106,11 +107,19 @@ static void unit_free(struct unit *u)
 static uint64_t keep(moth_exec *x, u32 e, uint64_t prog, uint64_t cap)
 {
     struct unit *u = x->user;
+    moth_fn *f;
 
-    if (u->n[e] == PROBE_FNS || moth_fn_keep(&u->fn[e][u->n[e]], x, prog, cap, &alloc) != 0) {
+    if (u->n[e] == PROBE_FNS || moth_fn_keep(&f, x, prog, cap, &alloc) != 0) {
         x->fault = MOTH_FAULT_HELPER;
         return 0;
     }
+    if (moth_fn_cost(f) > PROBE_COST) {
+        pr_err("moth_probe: a function may take %llu steps, past %u\n", moth_fn_cost(f), PROBE_COST);
+        moth_fn_free(f, &alloc);
+        x->fault = MOTH_FAULT_HELPER;
+        return 0;
+    }
+    u->fn[e][u->n[e]] = f;
     return ++u->n[e];
 }
 
