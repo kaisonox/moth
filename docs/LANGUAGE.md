@@ -306,6 +306,7 @@ global in two steps, another CPU can come between:
 | `if g < N { g += 1 }` | CPUs that test at once all pass, and `g` ends past `N`: a soft bound | `let t = g; if t < N && cas(g, t, t + 1) { … }`: exact, and a CPU that loses the race does nothing |
 | `sum += v` and `n += 1` | top level reads one changed and the other not yet | read the pair as close, not exact |
 | `g = v` in two functions | the store that lands last wins | — |
+| `data = v; ready = 1` | a CPU that reads `ready` as 1 may still read `data` as it was: writes to two globals, and reads of two, are seen in either order | `data = v; swap(ready, 1)`, and `if swap(ready, 0) == 1 { … data … }`: who takes the 1 reads what was written before it |
 | `let t = g` | the value at that instant; the next instruction may see another | — |
 
 At top level the same holds against every function running meanwhile:
@@ -795,6 +796,7 @@ advance that this table should exist.
 | L19 | A function packed, and unpacked on a state over the same memory, is the same function: each run ends as the one it was packed from, in as many steps where the host functions cost the same, the place of a fault included, leaves the state the same, and hands the host the same functions, each of which is again the same function. Bytes that are no such function are refused, or are one that keeps §2 of `DESIGN.md` | `make fuzz-lang`, which packs each function the host keeps, unpacks it on a state whose provider holds only what a function calls, in another order, and compares each run, and the functions a run hands on with those of its twin; `make fuzz-image`, which changes any byte of a packed one; `test_pack` and `test_pack_nested`, over one memory at two addresses, and `test_unpack_refusals` and `test_nested_refusals` in `test/lang.c` |
 | L20 | A function made shorter (§11) is the function as it was laid out: each run ends the same, the place of a fault included, leaves the state the same, calls the host with the same values in the same order, and takes no more steps | `make fuzz-lang`, which compiles each chunk a fifth way, every program as it was laid out, and compares every run's end, steps and every name's value; `test_opt` in `test/lang.c`, which compares the two over the shapes that make registers scarce, and that the load proves as much of the shorter one |
 | L21 | A constant's name is its value written again: a chunk compiles to the same code with each replaced by the other, however its loops compile | `test_const` in `test/lang.c`, which compares the instructions of the two |
+| L22 | A read or a write of a global by one CPU is whole to every other, and what is written before a `swap` or a `cas` is read after the one that takes its value | `test_whole` and `test_sent` in `test/lang.c`, on x86-64 and arm64, there also with `-mstrict-align`; `make tsan`, which finds no race in the threads of `make test` |
 
 ## 14. Open
 

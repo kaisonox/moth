@@ -48,11 +48,14 @@ A run reaches four kinds of memory, and nothing else:
 An access is checked against each, in that order. One that fits none ends the
 run with `MOTH_FAULT_ADDR`, at the instruction and with the address. An atomic
 also needs its address aligned to its size, or the run ends with
-`MOTH_FAULT_ALIGN`. One without `FETCH` answers nothing and is only whole:
-nothing after it in the run waits for it, and two of them, to two
-addresses, may reach another CPU in either order. One with `FETCH`, `XCHG`
-or `CMPXCHG` answers what it found and is sequentially consistent with
-every other CPU's. On arm64 the first is an `ldadd`, where an ordered one is
+`MOTH_FAULT_ALIGN`. A load or a store may be at any address: where its size
+divides the address it is one relaxed access, so another CPU sees the value
+or the one before it and never a part of each, and elsewhere it may be made
+in parts. An atomic without `FETCH` answers nothing and is only whole:
+nothing after it in the run waits for it, and two of them, or two stores, to
+two addresses, may reach another CPU in either order. One with `FETCH`,
+`XCHG` or `CMPXCHG` answers what it found and is sequentially consistent
+with every other CPU's. On arm64 the first is an `ldadd`, where an ordered one is
 an `ldaddal` that holds back the loads after it: four adds to one place took
 about 280 ns ordered and 220 relaxed on a Cortex-A715, and four threads
 adding to one global 710 and 440.
