@@ -305,12 +305,12 @@ Both:
 clang and the LLVM tools (`ld.lld`, `llvm-nm`, libFuzzer):
 
 ```sh
-make test       # host tests, ASan and UBSan
+make test       # host tests, ASan and UBSan, by the jump table and without it
 make cross      # aarch64, kernel-module flags, no libc; fails on any symbol but memset and memcpy
 make fuzz       # libFuzzer on programs, FUZZ_SECONDS=60
 make fuzz-lang  # libFuzzer on text
 make fuzz-image # libFuzzer on packed callbacks
-make bench      # time per run and per step, -O2, no sanitizer
+make bench      # time per run and per step, -O2, no sanitizer; bench-tree, without the jump table
 make examples   # README's host, which checks its answers
 make linux      # examples/linux, two kernel modules, by Kbuild against KDIR
 make win        # moth.lib and a DLL with no C runtime, by clang-cl; also win-kernel, win-test
@@ -319,9 +319,13 @@ make spdx       # every source names its license
 
 Each kernel module is the library's sources, unchanged, built by the
 kernel's own Kbuild; `make linux KBUILD_FLAGS=LLVM=1` for a kernel clang
-built. Windows builds with clang-cl, not cl.exe: `vm.c` dispatches through
-a computed goto that MSVC cannot compile, and clang-cl's objects link into
-a host that cl.exe builds. The header of
+built. On x86 they run with no indirect jump for each instruction, which the
+kernel's mitigations make slow: a module of your own defines
+`MOTH_DISPATCH_TREE` as theirs does (`docs/DESIGN.md` §7).
+
+Windows builds with clang-cl, not cl.exe: `vm.c` dispatches through a
+computed goto that MSVC cannot compile, and clang-cl's objects link into a
+host that cl.exe builds. The header of
 [`platform/windows/build.ps1`](platform/windows/build.ps1) has the rest.
 
 Freestanding C99. GPL-2.0-only.
