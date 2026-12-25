@@ -36,7 +36,7 @@ none of them — §10.
 
 ## 2. A chunk
 
-```
+```rust
 global seen: u64                                    // shared: written with one atomic
 percpu big: u64                                     // one copy per lane, on a line no other lane writes
 
@@ -56,11 +56,11 @@ global odd = host.later(SIZES, fn(e) { return e.x & 1 == 1 })  // one that answe
 
 A later chunk in the same space works on what this one left, by name:
 
-```
+```rust
 return big                                          // summed over every lane
 ```
 
-```
+```rust
 global sizes = host.later(SIZES, fn(e) {            // the same name, assigned again
     seen += 2
 })
@@ -71,7 +71,7 @@ what it left: §11 says what each kind of name does when it meets itself.
 What the host does with the handle a name held before — keep both, replace
 one with the other — is the host's.
 
-```
+```rust
 6 * 7                                               // a chunk that is an expression answers it
 ```
 
@@ -98,7 +98,7 @@ error naming the call.
 
 ## 4. Functions
 
-```
+```rust
 fn add(a: u64, b: u64) -> u64 { return a + b }
 let twice = fn(x: u64) { return x * 2 }
 host.later(1, fn(e) { … })
@@ -129,7 +129,7 @@ taken reads a global.
 
 ### A literal's `when`
 
-```
+```rust
 sys.hook.enter(56, fn(c) when (c.tgid == 1234 || c.tgid == 5678) && s32(c.arg(0)) == -100 {
     let b: u8[32]
     mem.str(c.arg(1), b) else return -13            // the costly part: the body's
@@ -184,7 +184,7 @@ nesting: the compiler walks it in a loop, so it may be as long as the compile
 arena holds, and each operand nests on its own. Comparisons do not chain:
 `a == b == c` is two levels.
 
-```
+```ebnf
 chunk     = expr | { stmt }
 
 stmt      = "let" NAME [ ":" type ] "=" expr
@@ -317,7 +317,7 @@ adds around it land on either side.
 The largest value seen, a longest wait or a largest packet, is a global and
 a `cas` tried again while another CPU comes between:
 
-```
+```rust
 global slowest: u64
 
 fn keep_max(v: u64) {
@@ -466,7 +466,7 @@ Two kinds, and which one is not the host's taste.
 | **a fallible call** | the question was well formed and the answer is a fact about what it asked of: an address not mapped | `f(…) else …`, required | the `else` runs | the `else` runs |
 | **a refusal** | the call cannot be made here: something already taken, a file that will not open | nothing | cannot happen: what a function calls is checked at compile time | the chunk ends, and its answer is the refusal |
 
-```
+```rust
 let p = host.read(e.v(1)) else return
 let n = host.read(base + 8) else 0
 let s = host.read(u) else { lost += 1; return }
