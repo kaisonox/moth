@@ -2,7 +2,8 @@
 /* libFuzzer: any bytes as a program. What the load accepts must run to EXIT or
    to a fault, inside its regions, under ASan and UBSan: an access the load
    proved is made with no check at all, so ASan is what sees one it got wrong.
-   And what it made of a program reads back as the program. */
+   And what it made of a program reads back as the program. Each program runs
+   by the table and by the tree, which do the same to it. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -20,6 +21,53 @@ static uint64_t fz_helper(moth_exec *x, uint64_t a, uint64_t b, uint64_t c, uint
     return a ^ b ^ c ^ d ^ e;
 }
 
+int moth_run_tree(moth_exec *x, uint64_t *ret);     /* fuzz/tree.c */
+
+/* One run of `p`, by `run`, as the first byte of the input says. */
+static int fz_run(int (*run)(moth_exec *, uint64_t *), const moth_prog *p, uint8_t how,
+                  const uint8_t *ctx, const uint8_t *cap, moth_exec *x, uint64_t *r0)
+{
+    int rc;
+
+    memset(x, 0, sizeof(*x));
+    x->prog = p;
+    x->ctx = ctx;
+    x->cap = how & 0x80 ? 0 : cap;      /* a program that reads it ends at once without */
+    x->lane = how % 5;       /* 4 is past the per-CPU map's copies */
+    *r0 = 0;
+    rc = run(x, r0);
+    if (x->steps > p->cost)     /* the cost is a bound on every run */
+        abort();
+    if (x->fault == MOTH_FAULT_ADDR && x->steps != 0) {     /* and an access the load proved never misses */
+        uint32_t mode = ISA_MODE(p->insns[x->fault_pc].op);
+
+        if (mode == ISA_PROVEN || mode == ISA_PROVEN_X)
+            abort();
+    }
+    return rc;
+}
+
+/* What the maps hold, to or from `b`. */
+static size_t fz_maps(moth_map *const *maps, uint32_t n, uint8_t *b, size_t size, int back)
+{
+    size_t at = 0;
+    uint32_t i;
+
+    for (i = 0; i < n; i++) {
+        size_t len = maps[i]->type == MOTH_MAP_PERCPU_ARRAY ? (size_t)maps[i]->stride * maps[i]->nlanes
+                                                            : maps[i]->len;
+
+        if (len > size - at)
+            abort();
+        if (back)
+            memcpy(maps[i]->data, b + at, len);
+        else
+            memcpy(b + at, maps[i]->data, len);
+        at += len;
+    }
+    return at;
+}
+
 static const moth_helper helpers[] = { { 1, 3, fz_helper, "h" } };
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
@@ -32,8 +80,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     moth_insn *code;
     moth_prog p;
     moth_error e;
-    moth_exec x;
-    uint64_t r0;
+    moth_exec x, y;
+    uint64_t r0, r1;
+    uint8_t was[4096], table[4096], tree[4096];
+    size_t len;
+    int rc;
     uint32_t n;
 
     if (!ready) {
@@ -68,20 +119,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
            its instructions as many times as its LOOP says */
         if (!calls && p.cost > n + 3 * n)
             abort();
-        memset(&x, 0, sizeof(x));
-        x.prog = &p;
-        x.ctx = ctx;
-        x.cap = data[0] & 0x80 ? 0 : cap;     /* a program that reads it ends at once without */
-        x.lane = data[0] % 5;    /* 4 is past the per-CPU map's copies */
-        (void)moth_run(&x, &r0);
-        if (x.steps > p.cost)   /* the cost is a bound on every run */
+        (void)fz_maps(maps, 2, was, sizeof(was), 0);
+        rc = fz_run(moth_run, &p, data[0], ctx, cap, &x, &r0);
+        len = fz_maps(maps, 2, table, sizeof(table), 0);
+        (void)fz_maps(maps, 2, was, sizeof(was), 1);
+        /* the same from the tree, but where a program can tell one stack's
+           address from another's: it names r10 */
+        if (fz_run(moth_run_tree, &p, data[0], ctx, cap, &y, &r1) != rc && !p.uses_stack)
             abort();
-        if (x.fault == MOTH_FAULT_ADDR && x.steps != 0) {   /* and an access the load proved never misses */
-            uint32_t mode = ISA_MODE(p.insns[x.fault_pc].op);
-
-            if (mode == ISA_PROVEN || mode == ISA_PROVEN_X)
-                abort();
-        }
+        (void)fz_maps(maps, 2, tree, sizeof(tree), 0);
+        if (!p.uses_stack && (r1 != r0 || y.steps != x.steps || y.fault != x.fault || y.fault_pc != x.fault_pc ||
+                              y.fault_addr != x.fault_addr || memcmp(tree, table, len) != 0))
+            abort();
         moth_unload(&p, &A);
     }
     free(code);

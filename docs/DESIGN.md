@@ -259,6 +259,32 @@ from them all: against a `switch`, a run of `make bench` takes a tenth to
 two fifths less time, about a quarter on registers and three tenths in
 loops, unrolled or repeated.
 
+That holds where a processor may predict such a jump. A Linux kernel on x86
+keeps it from doing so, against Spectre: by a mode of the processor's
+(`BHI_DIS_S`), or by making each jump a retpoline. So an embedder may define
+`MOTH_DISPATCH_TREE`, and build `vm.c` with `-fno-jump-tables`, to have
+`moth_run` find each handler by comparing the opcode, in conditional jumps
+alone, which are still predicted. The 16 opcodes that five chunks written
+for `moth_probe` ran most are compared first, and the rest by a `switch`; the
+table and the tree are made from one list, `VM_OPS`. `examples/linux` takes
+the tree on x86 and the table elsewhere, and `make linux DISPATCH=table`
+the table. A `getppid` with `moth_probe` loaded, in ns, in a virtual machine
+on an i7-14700K, about 125 of them the system call and the module's own:
+
+| | table | tree |
+|---|---|---|
+| a function that does nothing | 143 | 143 |
+| a callback like README's | 231 | 168 |
+| a count, a sum, a histogram and the largest seen | 368 | 211 |
+| the same, retpolines | 569 | 223 |
+| the same, no mitigation of branch history | 196 | 210 |
+| 120 statements in a row, no branch | 398 | 614 |
+
+So the tree is the slower for a long run of statements, whose jumps the
+processor predicted even so, and wherever nothing keeps it from predicting:
+in userspace README's callback takes 31 ns by the tree and 23 by the table,
+and a loop of `make bench` twice as long (`make bench-tree`).
+
 What a run pays before its first instruction is a few words written one by
 one. Clearing the registers, the exec and the result whole cost 22 ns more
 in the kernel, where gcc clears each with a `rep stos`; in userspace it
@@ -288,3 +314,4 @@ and one case moving alone is read as where the code fell, not what it does.
 | 9 | A call returns to the instruction after it, with `r6` to `r10` as they were; a `NEXT` goes back to its loop's first instruction only while passes remain, of as many as its `LOOP` allowed | `make test`; `make fuzz`, seeded with calls and loops (`fuzz/seed-vm`) |
 | 10 | A program the load accepts costs no more than the env's `max_cost` | the load; `make test` at its edge |
 | 11 | What the load made of a program reads back as the program it was given, whatever the load writes in its copy | `moth_prog_insn` on every instruction of every program `make test` and `make fuzz` load |
+| 12 | A program runs the same by the table and by the tree (§7): to the same end, in as many steps, leaving the maps the same | `make test`, whose tests run by each; `make fuzz`, which runs each program by both and compares, but for one that names `r10`, as it can tell the two stacks apart; `make fuzz-lang`, which compares each chunk's runs, those with a stack too |

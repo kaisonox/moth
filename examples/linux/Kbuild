@@ -2,7 +2,8 @@
 # The modules moth_net, of net.c, and moth_probe, of probe.c, each with the
 # library's sources, which make linux links into moth/ under the build
 # directory, beside this file. MOTH is the top of the tree, and MOTH_OBJS the
-# library's objects; make linux passes both.
+# library's objects; make linux passes both,
+# and MOTH_DISPATCH.
 obj-m := moth_net.o moth_probe.o
 moth_net-y := net.o $(addprefix moth/,$(MOTH_OBJS))
 moth_probe-y := probe.o $(addprefix moth/,$(MOTH_OBJS))
@@ -10,7 +11,13 @@ moth_probe-y := probe.o $(addprefix moth/,$(MOTH_OBJS))
 # include/ first, for <stdint.h> and <stddef.h>; then moth's own headers.
 ccflags-y := -I$(src)/include -I$(MOTH)/include -I$(MOTH)/src
 
-# The table moth_run dispatches through, marked as the kernel's own BPF
-# interpreter marks its: where objtool reads a jump table, so that it can
-# follow moth_run's computed gotos.
-CFLAGS_moth/vm.o := -include linux/compiler.h -DMOTH_JUMP_TABLE=__annotate_jump_table
+# How moth_run finds each instruction's handler (DESIGN.md §7). On x86 it
+# compares the opcode, with no indirect jump: what the kernel does there
+# against Spectre keeps the processor from predicting one, or makes each a
+# retpoline. Elsewhere, or with DISPATCH=table given to make linux, it goes
+# through a table, marked as the kernel's own BPF interpreter marks its: where
+# objtool reads a jump table, so that it can follow the computed gotos.
+dispatch := $(or $(MOTH_DISPATCH),$(if $(CONFIG_X86),tree,table))
+CFLAGS_vm_tree := -DMOTH_DISPATCH_TREE -fno-jump-tables
+CFLAGS_vm_table := -include linux/compiler.h -DMOTH_JUMP_TABLE=__annotate_jump_table
+CFLAGS_moth/vm.o := $(CFLAGS_vm_$(dispatch))

@@ -2,12 +2,12 @@
 # moth: the library, its host tests, a cross build an embedder would make, and
 # a fuzzer.
 #
-#   make test       host tests under ASan and UBSan
+#   make test       host tests under ASan and UBSan, moth_run going by its table and by its tree
 #   make cross      aarch64, freestanding, with the flags of a kernel module
 #   make fuzz       libFuzzer on programs for FUZZ_SECONDS (default 60)
 #   make fuzz-lang  libFuzzer on text
 #   make fuzz-image libFuzzer on packed functions
-#   make bench      time per run and per step, -O2, no sanitizer
+#   make bench      time per run and per step, -O2, no sanitizer; bench-tree, by the tree
 #   make same-code  whether the compiler makes the same code as at BASE (HEAD) for every
 #                   chunk of the fuzz corpus: what a refactor must keep
 #   make win        the library and a DLL for Windows, built here (platform/windows/windows.mk)
@@ -37,6 +37,9 @@ CROSS_CFLAGS := --target=aarch64-linux-gnu -std=gnu99 -O2 -Iinclude $(WARN) \
                 -mgeneral-regs-only -ffixed-x18 -mno-outline-atomics \
                 -Wframe-larger-than=1024
 
+# moth_run without its jump table, as a Linux module on x86 builds it.
+TREE         := -DMOTH_DISPATCH_TREE -fno-jump-tables
+
 all: test cross
 
 $(BUILD)/test: $(SRCS) $(HDRS) test/test.c test/asm.h
@@ -47,20 +50,31 @@ $(BUILD)/lang-test: $(SRCS) $(HDRS) test/lang.c
 	@mkdir -p $(BUILD)
 	$(CC) $(HOST_CFLAGS) -o $@ $(SRCS) test/lang.c
 
-test: $(BUILD)/test $(BUILD)/lang-test
+$(BUILD)/test-tree: $(SRCS) $(HDRS) test/test.c test/asm.h
+	@mkdir -p $(BUILD)
+	$(CC) $(HOST_CFLAGS) $(TREE) -o $@ $(SRCS) test/test.c
+
+$(BUILD)/lang-test-tree: $(SRCS) $(HDRS) test/lang.c
+	@mkdir -p $(BUILD)
+	$(CC) $(HOST_CFLAGS) $(TREE) -o $@ $(SRCS) test/lang.c
+
+test: $(BUILD)/test $(BUILD)/lang-test $(BUILD)/test-tree $(BUILD)/lang-test-tree
 	$(BUILD)/test
 	$(BUILD)/lang-test
+	$(BUILD)/test-tree
+	$(BUILD)/lang-test-tree
 
 $(BUILD)/cross/moth.o: $(SRCS) $(HDRS)
 	@mkdir -p $(BUILD)/cross
 	for s in $(SRCS); do \
 	    $(CC) $(CROSS_CFLAGS) -c $$s -o $(BUILD)/cross/$$(basename $$s .c).o || exit 1; \
 	done
+	$(CC) $(CROSS_CFLAGS) $(TREE) -c src/vm.c -o $(BUILD)/cross/vm-tree.o
 	ld.lld -r -o $@ $(addprefix $(BUILD)/cross/,$(notdir $(SRCS:.c=.o)))
 
 # The embedder supplies memset and memcpy, and nothing else.
 cross: $(BUILD)/cross/moth.o
-	@undef=$$(llvm-nm -u $< | awk '{print $$2}' | grep -vxE 'memset|memcpy' || true); \
+	@undef=$$(llvm-nm -u $< $(BUILD)/cross/vm-tree.o | awk 'NF == 2 {print $$2}' | grep -vxE 'memset|memcpy' || true); \
 	if [ -n "$$undef" ]; then echo "cross: undefined beyond memset/memcpy: $$undef"; exit 1; fi
 	@echo "cross: $< needs only memset and memcpy"
 	@ld.lld -r -o $(BUILD)/cross/run.o $(addprefix $(BUILD)/cross/,$(notdir $(RUN_SRCS:.c=.o)))
@@ -69,19 +83,20 @@ cross: $(BUILD)/cross/moth.o
 	@echo "cross: $(BUILD)/cross/run.o, to run functions, needs no compiler"
 	@llvm-size $(addprefix $(BUILD)/cross/,$(notdir $(SRCS:.c=.o)))
 
-$(BUILD)/fuzz: $(SRCS) $(HDRS) fuzz/fuzz.c
+$(BUILD)/fuzz: $(SRCS) $(HDRS) fuzz/fuzz.c fuzz/tree.c
 	@mkdir -p $(BUILD)
 	$(CC) -std=gnu99 -O1 -g -Iinclude $(WARN) -fsanitize=fuzzer,address,undefined \
-	    -fno-sanitize-recover=all -o $@ $(SRCS) fuzz/fuzz.c
+	    -fno-sanitize-recover=all -o $@ $(SRCS) fuzz/fuzz.c fuzz/tree.c
 
 fuzz: $(BUILD)/fuzz
 	@mkdir -p $(BUILD)/corpus
 	$(BUILD)/fuzz -max_total_time=$(FUZZ_SECONDS) -max_len=2048 $(BUILD)/corpus fuzz/seed-vm
 
-$(BUILD)/fuzz-lang: $(SRCS) $(HDRS) fuzz/lang.c fuzz/host.h
+# --wrap sends the library's calls of moth_run to fuzz/lang.c, which picks one.
+$(BUILD)/fuzz-lang: $(SRCS) $(HDRS) fuzz/lang.c fuzz/host.h fuzz/tree.c
 	@mkdir -p $(BUILD)
 	$(CC) -std=gnu99 -O1 -g -Iinclude $(WARN) -fsanitize=fuzzer,address,undefined \
-	    -fno-sanitize-recover=all -o $@ $(SRCS) fuzz/lang.c
+	    -fno-sanitize-recover=all -Wl,--wrap=moth_run -o $@ $(SRCS) fuzz/lang.c fuzz/tree.c
 
 fuzz-lang: $(BUILD)/fuzz-lang
 	@mkdir -p $(BUILD)/corpus-lang
@@ -105,6 +120,13 @@ $(BUILD)/bench: $(SRCS) $(HDRS) bench/bench.c test/asm.h
 bench: $(BUILD)/bench
 	$(BUILD)/bench
 
+$(BUILD)/bench-tree: $(SRCS) $(HDRS) bench/bench.c test/asm.h
+	@mkdir -p $(BUILD)
+	$(CC) -std=gnu99 -O2 -pthread -Iinclude $(WARN) $(TREE) -o $@ $(SRCS) bench/bench.c
+
+bench-tree: $(BUILD)/bench-tree
+	$(BUILD)/bench-tree
+
 # examples/host: README's host, whole. It exits 0 when every answer is right.
 $(BUILD)/examples/net: $(SRCS) $(HDRS) examples/host/net.c
 	@mkdir -p $(BUILD)/examples
@@ -123,6 +145,9 @@ examples: $(BUILD)/examples/net
 KDIR         ?= /lib/modules/$(shell uname -r)/build
 KBUILD_FLAGS ?=
 LINUX_DIR    := $(abspath $(BUILD)/linux)
+# How the modules' moth_run finds a handler: `table` or `tree`; empty for what
+# examples/linux/Kbuild takes for the kernel's architecture.
+DISPATCH     ?=
 
 linux: MAKEOVERRIDES =
 linux: $(SRCS) $(HDRS) examples/linux/Kbuild $(wildcard examples/linux/*.c) $(wildcard examples/linux/include/*.h)
@@ -131,7 +156,7 @@ linux: $(SRCS) $(HDRS) examples/linux/Kbuild $(wildcard examples/linux/*.c) $(wi
 	    $(abspath examples/linux/include) $(LINUX_DIR)/
 	ln -sf $(abspath $(SRCS)) $(LINUX_DIR)/moth/
 	env -u LLVM $(MAKE) -C $(KDIR) M=$(LINUX_DIR) $(KBUILD_FLAGS) \
-	    MOTH=$(abspath .) MOTH_OBJS="$(notdir $(SRCS:.c=.o))" modules
+	    MOTH=$(abspath .) MOTH_DISPATCH=$(DISPATCH) MOTH_OBJS="$(notdir $(SRCS:.c=.o))" modules
 
 # The files that name their license: every one of C, the build's and CI's.
 SPDX_FILES := Makefile $(wildcard src/*.[ch] include/*.h test/*.[ch] fuzz/*.[ch] fuzz/*.sh \
@@ -153,4 +178,4 @@ same-code:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test cross fuzz fuzz-lang fuzz-image bench same-code examples linux spdx clean
+.PHONY: all test cross fuzz fuzz-lang fuzz-image bench bench-tree same-code examples linux spdx clean

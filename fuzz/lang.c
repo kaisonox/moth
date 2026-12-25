@@ -450,10 +450,11 @@ static int fz_one(moth_state *s, const moth_state *t, uint32_t space, const char
     return 0;
 }
 
-/* ---- one chunk, its loops compiled three ways, its lanes owned, and plain - */
+/* ---- one chunk, its loops compiled three ways, its lanes owned, plain, and by the tree - */
 
-#define FZ_WAYS     5
+#define FZ_WAYS     6
 #define FZ_PLAIN    4               /* the way whose programs are left as they are laid out */
+#define FZ_TREE     5               /* the way run by the tree (fuzz/tree.c) */
 #define FZ_RUNS     (1 + 2 * 16)    /* the top level, and up to 16 functions on 2 CPUs */
 #define FZ_NAMES    16
 
@@ -467,6 +468,16 @@ typedef struct fz_end {
     uint64_t answer;
     uint64_t steps;                 /* compared only with the same loops' */
 } fz_end;
+
+/* Every moth_run of the library's comes here (the Makefile's --wrap). */
+static int fz_by_tree;
+int moth_run_tree(moth_exec *x, uint64_t *ret);
+int __real_moth_run(moth_exec *x, uint64_t *ret);
+int __wrap_moth_run(moth_exec *x, uint64_t *ret);
+int __wrap_moth_run(moth_exec *x, uint64_t *ret)
+{
+    return fz_by_tree ? moth_run_tree(x, ret) : __real_moth_run(x, ret);
+}
 
 typedef struct fz_way {
     int compiled;
@@ -591,19 +602,23 @@ static int fz_same_name(const moth_name *a, const moth_name *b)
    with its block, and a handle is that order, not a program's index (L6).
    The fourth way is the
    first in a state whose host owns its lanes: its percpu adds are plain,
-   and on one thread mean what the atomics mean (L17). The last is the first
+   and on one thread mean what the atomics mean (L17). The fifth is the first
    without what gen_opt.c does to a program, which then takes as many steps
-   or more (L20). */
+   or more (L20). The last is the first, run by the tree and not the table, in
+   as many steps. */
 static void fz_ways(const char *src, size_t size)
 {
     static const uint32_t unroll[FZ_WAYS] = { GEN_UNROLL_NODES, 0, UINT32_MAX, GEN_UNROLL_NODES,
-                                              GEN_UNROLL_NODES };
-    static const uint32_t flags[FZ_WAYS] = { 0, 0, 0, MOTH_LANES_OWNED, 0 };
+                                              GEN_UNROLL_NODES, GEN_UNROLL_NODES };
+    static const uint32_t flags[FZ_WAYS] = { 0, 0, 0, MOTH_LANES_OWNED, 0, 0 };
     fz_way w[FZ_WAYS];
     uint32_t i, j;
 
-    for (i = 0; i < FZ_WAYS; i++)
+    for (i = 0; i < FZ_WAYS; i++) {
+        fz_by_tree = i == FZ_TREE;
         fz_way_run(&w[i], src, size, unroll[i], flags[i], i == FZ_PLAIN);
+    }
+    fz_by_tree = 0;
     for (i = 0; i < FZ_WAYS; i++)
         for (j = i + 1; j < FZ_WAYS; j++) {
             uint32_t k;
@@ -617,7 +632,8 @@ static void fz_ways(const char *src, size_t size)
                 abort();
             for (k = 0; k < w[i].nruns; k++)
                 if (!fz_same_end(&w[i].runs[k], &w[j].runs[k]) ||
-                    (i == 0 && j == FZ_PLAIN && w[i].runs[k].steps > w[j].runs[k].steps))
+                    (i == 0 && j == FZ_PLAIN && w[i].runs[k].steps > w[j].runs[k].steps) ||
+                    (i == 0 && j == FZ_TREE && w[i].runs[k].steps != w[j].runs[k].steps))
                     abort();
             for (k = 0; k < w[i].nnames; k++)
                 if (!fz_same_name(&w[i].names[k], &w[j].names[k]))
