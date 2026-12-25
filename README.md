@@ -13,7 +13,7 @@ text and compiles each callback in it into a program of its own. That
 program's worst-case cost is known before it runs. It allocates nothing,
 takes no lock and cannot hang.
 
-```
+```rust
 global seen: u64                          // one copy, shared: each write is one atomic
 percpu bytes: u64                         // one copy per lane, on a line no other lane writes
 global dropped: u64
@@ -39,7 +39,7 @@ declares them. The callback compiles to one program whose cost the host
 reads before running it: 33 steps, `net.quota` counted at the cost the host
 declared. A later chunk reads what this one left behind:
 
-```
+```rust
 return bytes                              // summed over every lane
 ```
 
@@ -183,7 +183,7 @@ else if (r.lang != MOTH_LANG_NONE)                      /* a / 0, or a[i] past i
 A callback may say which runs it is for, with a `when` the host reads as
 data:
 
-```
+```rust
 net.on_packet(fn(p) when p.proto == TCP && (p.port == 80 || p.port == 443) { … })
 ```
 
