@@ -3,6 +3,7 @@
 # a fuzzer.
 #
 #   make test       host tests under ASan and UBSan, moth_run going by its table and by its tree
+#   make tsan       the same tests under TSan: no two threads race on a state
 #   make cross      aarch64, freestanding, with the flags of a kernel module
 #   make fuzz       libFuzzer on programs for FUZZ_SECONDS (default 60)
 #   make fuzz-lang  libFuzzer on text
@@ -63,6 +64,21 @@ test: $(BUILD)/test $(BUILD)/lang-test $(BUILD)/test-tree $(BUILD)/lang-test-tre
 	$(BUILD)/lang-test
 	$(BUILD)/test-tree
 	$(BUILD)/lang-test-tree
+
+TSAN_CFLAGS  := -std=gnu99 -O1 -g -pthread -Iinclude $(WARN) -fsanitize=thread
+
+$(BUILD)/test-tsan: $(SRCS) $(HDRS) test/test.c test/asm.h
+	@mkdir -p $(BUILD)
+	$(CC) $(TSAN_CFLAGS) -o $@ $(SRCS) test/test.c
+
+$(BUILD)/lang-test-tsan: $(SRCS) $(HDRS) test/lang.c
+	@mkdir -p $(BUILD)
+	$(CC) $(TSAN_CFLAGS) -o $@ $(SRCS) test/lang.c
+
+# TSan ends a run that raced with an exit code of its own.
+tsan: $(BUILD)/test-tsan $(BUILD)/lang-test-tsan
+	$(BUILD)/test-tsan
+	$(BUILD)/lang-test-tsan
 
 $(BUILD)/cross/moth.o: $(SRCS) $(HDRS)
 	@mkdir -p $(BUILD)/cross
@@ -178,4 +194,4 @@ same-code:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test cross fuzz fuzz-lang fuzz-image bench bench-tree same-code examples linux spdx clean
+.PHONY: all test tsan cross fuzz fuzz-lang fuzz-image bench bench-tree same-code examples linux spdx clean
