@@ -80,6 +80,26 @@ static inline void *vm_at(const moth_exec *x, const uint8_t *stack, uint64_t a,
     return 0;
 }
 
+/* What a map holds, another thread may read or write as this one does. An
+   access at an address its size divides is one access, a relaxed atomic, so
+   that each sees the other's value or the one before it, whole: a memcpy is
+   one only where the compiler makes it so, and with -mstrict-align on arm64
+   it is a byte at a time. At any other address it is that memcpy. */
+#define VM_LOAD(T, v, at) do {                                                  \
+        typedef T __attribute__((__may_alias__)) W;                             \
+        if (((uintptr_t)(at) & (sizeof(T) - 1)) == 0)                           \
+            v = __atomic_load_n((const W *)(uintptr_t)(at), __ATOMIC_RELAXED);  \
+        else                                                                    \
+            __builtin_memcpy(&v, (const void *)(uintptr_t)(at), sizeof(T));     \
+    } while (0)
+#define VM_STORE(T, v, at) do {                                                 \
+        typedef T __attribute__((__may_alias__)) W;                             \
+        if (((uintptr_t)(at) & (sizeof(T) - 1)) == 0)                           \
+            __atomic_store_n((W *)(uintptr_t)(at), v, __ATOMIC_RELAXED);        \
+        else                                                                    \
+            __builtin_memcpy((void *)(uintptr_t)(at), &v, sizeof(T));           \
+    } while (0)
+
 static inline uint64_t vm_sdiv64(int64_t a, int64_t b)
 {
     if (b == 0)
@@ -224,17 +244,17 @@ int moth_run(moth_exec *x, uint64_t *ret)
     ldx_##size: {                                                               \
         uint64_t a = SRC + OFF; T v;                                            \
         if ((m = vm_at(x, stack, a, sizeof(T), 0)) == 0) VM_FAULT(MOTH_FAULT_ADDR, a); \
-        __builtin_memcpy(&v, m, sizeof(v)); DST = CAST v; } ON();
+        VM_LOAD(T, v, m); DST = CAST v; } ON();
 #define LOADSX(size, T)                                                         \
     ldsx_##size: {                                                              \
         uint64_t a = SRC + OFF; T v;                                            \
         if ((m = vm_at(x, stack, a, sizeof(T), 0)) == 0) VM_FAULT(MOTH_FAULT_ADDR, a); \
-        __builtin_memcpy(&v, m, sizeof(v)); DST = (uint64_t)(int64_t)v; } ON();
+        VM_LOAD(T, v, m); DST = (uint64_t)(int64_t)v; } ON();
 #define STORE(cls, size, T, VAL)                                                \
     st_##cls##_##size: {                                                        \
         uint64_t a = DST + OFF; T v = (T)(VAL);                                 \
         if ((m = vm_at(x, stack, a, sizeof(T), 1)) == 0) VM_FAULT(MOTH_FAULT_ADDR, a); \
-        __builtin_memcpy(m, &v, sizeof(v)); } ON();
+        VM_STORE(T, v, m); } ON();
 /* An atomic at `a`, which `m` points at and is in bounds. One that answers
    nothing only has to be whole, and is relaxed: nothing after it in the run
    waits for it, which on arm64 is an ldadd where it would be an ldaddal. One
@@ -272,11 +292,11 @@ int moth_run(moth_exec *x, uint64_t *ret)
    map: no region is looked for. */
 #define PLOAD(mode, size, T, CAST)                                              \
     pld_##mode##_##size: {                                                      \
-        T v; __builtin_memcpy(&v, (const void *)(uintptr_t)(SRC + OFF), sizeof(v)); \
+        uint64_t a = SRC + OFF; T v; VM_LOAD(T, v, a);                          \
         DST = CAST v; } ON();
 #define PSTORE(cls, size, T, VAL)                                               \
     pst_##cls##_##size: {                                                       \
-        T v = (T)(VAL); __builtin_memcpy((void *)(uintptr_t)(DST + OFF), &v, sizeof(v)); } ON();
+        uint64_t a = DST + OFF; T v = (T)(VAL); VM_STORE(T, v, a); } ON();
 #define PATOMIC(size, T)                                                        \
     pat_##size: {                                                               \
         uint64_t a = DST + OFF;                                                 \
