@@ -42,19 +42,16 @@ int moth_chunk_where(const moth_chunk *c, const moth_exec *x, uint32_t *line, ui
 
 /* ---- a run ---------------------------------------------------------------- */
 
-/* A run of `p`, given `in`, ended: how, into *r. */
+/* A run of `p`, given `in`, ended: how, into *r, each field of which is
+   written here: clearing it first, and `x`, takes longer than setting them. */
 static int fn_run(const chunk_prog *p, const void *cap, const moth_input *in, moth_result *r)
 {
-    moth_exec x;
+    moth_exec x = { .prog = &p->prog, .ctx = in->ctx, .cap = cap, .lane = in->lane, .user = in->user };
     int rc;
 
-    __builtin_memset(&x, 0, sizeof(x));
-    __builtin_memset(r, 0, sizeof(*r));
-    x.prog = &p->prog;
-    x.ctx = in->ctx;
-    x.cap = cap;
-    x.lane = in->lane;
-    x.user = in->user;
+    r->answer = 0;      /* moth_run's only where it reaches its end */
+    r->line = 0;
+    r->col = 0;
     rc = moth_run(&x, &r->answer);
     r->steps = x.steps;
     r->fault = x.fault;
