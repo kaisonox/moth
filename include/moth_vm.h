@@ -141,7 +141,7 @@ typedef struct moth_prog {
     uint32_t n;
     const moth_env *env;
     uint64_t cost;              /* steps on the longest path, helpers at their cost */
-    int uses_stack;
+    int uses_stack;             /* it names r10; one that does not has no stack to reach */
     int needs_ctx;              /* the load proved a read of the context: a run given none
                                    ends before its first instruction */
     int needs_cap;              /* the same, of the block */

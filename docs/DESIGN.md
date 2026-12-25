@@ -40,7 +40,7 @@ A run reaches four kinds of memory, and nothing else:
 
 | Region | Size | Writes |
 |---|---|---|
-| stack | `MOTH_STACK`, 512 bytes below `r10` | yes |
+| stack | `MOTH_STACK`, 512 bytes below `r10`, for a program that names it | yes |
 | context | `env->ctx_size` bytes at `r1` | no |
 | block | `env->cap_size` bytes at `r2` | no |
 | a map | its whole array, or this CPU's copy | yes |
@@ -91,8 +91,10 @@ The proof reads each map's size at load: a map keeps the size it had when a
 program was loaded against it, for as long as that program lives. An atomic's
 alignment is still checked at run time.
 
-The stack is zeroed when the program names `r10` at all. Registers start at 0,
-but for `r1`, `r2` and `r10`.
+The stack is zeroed when the program names `r10` at all. One that does not has
+no stack: the bytes are not cleared for it, and an access that lands there, at
+an address worked out from the context's, faults as one outside every region.
+Registers start at 0, but for `r1`, `r2` and `r10`.
 
 ## 4. Maps
 

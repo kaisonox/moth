@@ -253,6 +253,59 @@ static void test_mem(void)
     CHECK_EQ(x.fault_pc, 3);
 }
 
+/* Every run from one place, so that each has its frame where the last had it. */
+__attribute__((__noinline__)) static int run_here(const moth_prog *p, uint64_t *r0)
+{
+    static const uint8_t ctx[16];
+    moth_exec x;
+
+    memset(&x, 0, sizeof(x));
+    x.prog = p;
+    x.ctx = ctx;
+    return moth_run(&x, r0);
+}
+
+/* A program that names r10 nowhere has no stack: the bytes are not cleared
+   for it, so one that works out where they lie, as from a context on the
+   same stack, faults there. One that names r10 reads the same address. */
+static void test_no_stack(void)
+{
+    enum { RUNS = 2048 };       /* more than the frames ASan gives a function in turn */
+    const moth_insn top[] = { MOV64_X(0, 10), EXIT() };
+    moth_prog p, rd, wr, named;
+    moth_error e;
+    uint64_t at = 0, r0;
+    uint32_t i, read = 0, wrote = 0, found = 0, dirty = 0;
+
+    CHECK_EQ(moth_load(&p, top, 2, &env, &A, &e), MOTH_OK);
+    CHECK_EQ(run_here(&p, &at), 0);
+    {
+        const moth_insn a[] = { LD64(2, at - 8), LDX(ISA_DW, 0, 2, 0), EXIT() };
+        const moth_insn b[] = { LD64(2, at - 8), ST(ISA_DW, 2, 0, 1), EXIT() };
+        const moth_insn c[] = { MOV64_X(3, 10), LD64(2, at - 8), LDX(ISA_DW, 0, 2, 0), EXIT() };
+
+        CHECK_EQ(moth_load(&rd, a, 4, &env, &A, &e), MOTH_OK);
+        CHECK_EQ(moth_load(&wr, b, 4, &env, &A, &e), MOTH_OK);
+        CHECK_EQ(moth_load(&named, c, 5, &env, &A, &e), MOTH_OK);
+    }
+    for (i = 0; i < RUNS; i++) {
+        read += run_here(&rd, &r0) != -MOTH_FAULT_ADDR;
+        wrote += run_here(&wr, &r0) != -MOTH_FAULT_ADDR;
+        if (run_here(&named, &r0) == 0) {
+            found++;
+            dirty += r0 != 0;
+        }
+    }
+    CHECK_EQ(read, 0);
+    CHECK_EQ(wrote, 0);
+    CHECK(found != 0);
+    CHECK_EQ(dirty, 0);
+    moth_unload(&p, &A);
+    moth_unload(&rd, &A);
+    moth_unload(&wr, &A);
+    moth_unload(&named, &A);
+}
+
 static void test_maps(void)
 {
     static const moth_insn count[] = {
@@ -1086,6 +1139,7 @@ int main(void)
     test_alu32();
     test_jmp();
     test_mem();
+    test_no_stack();
     test_maps();
     test_map_lines();
     test_atomic();
