@@ -530,7 +530,6 @@ static void test_insns_limit(void)
     moth_state *s;
     moth_chunk *c;
     moth_lang_error e;
-    moth_exec x;
     uint64_t r = 0;
     int i;
 
@@ -548,7 +547,7 @@ static void test_insns_limit(void)
         CHECK(moth_chunk_insns(c) > MOTH_MAX_INSNS);
         CHECK_EQ(top_run(c, 0, &r), 0);
         CHECK_EQ(r, 1500);
-        CHECK(x.steps <= moth_chunk_prog(c, 0)->cost);
+        CHECK(last.steps != 0 && last.steps <= moth_chunk_prog(c, 0)->cost);
         moth_chunk_free(c, &A);
     } else {
         printf("  %s\n", e.what);
@@ -2284,7 +2283,6 @@ static uint32_t own_calls_of(const char *src, uint64_t *r, int line)
 {
     moth_lang_error e;
     moth_chunk *c = compile(src, &e);
-    moth_exec x;
     tuser u = { 0 };
     uint32_t k;
 
@@ -2296,7 +2294,7 @@ static uint32_t own_calls_of(const char *src, uint64_t *r, int line)
     }
     k = own_calls(c, 0);
     CHECK_EQ(top_run(c, &u, r), 0);
-    CHECK(x.steps <= moth_chunk_prog(c, 0)->cost);
+    CHECK(last.steps != 0 && last.steps <= moth_chunk_prog(c, 0)->cost);
     release(c);
     return k;
 }
@@ -2412,7 +2410,6 @@ static uint32_t repeats_of(const char *src, uint64_t *r, int line)
 {
     moth_lang_error e;
     moth_chunk *c = compile(src, &e);
-    moth_exec x;
     tuser u = { 0 };
     uint32_t k;
 
@@ -2424,7 +2421,7 @@ static uint32_t repeats_of(const char *src, uint64_t *r, int line)
     }
     k = repeats(c, 0);
     CHECK_EQ(top_run(c, &u, r), 0);
-    CHECK(x.steps <= moth_chunk_prog(c, 0)->cost);
+    CHECK(last.steps != 0 && last.steps <= moth_chunk_prog(c, 0)->cost);
     release(c);
     return k;
 }
