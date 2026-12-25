@@ -14,6 +14,17 @@
 #define MOTH_JUMP_TABLE
 #endif
 
+/* What moth_run keeps on its own stack and writes before it reads, or clears
+   itself: an embedder that has its compiler clear every local, as a Linux
+   kernel does with -ftrivial-auto-var-init, would clear it on every run. */
+#define VM_UNCLEARED
+#if defined(__has_attribute)
+#if __has_attribute(__uninitialized__)
+#undef VM_UNCLEARED
+#define VM_UNCLEARED __attribute__((__uninitialized__))
+#endif
+#endif
+
 #define VM_S64_MIN  (-0x7fffffffffffffffLL - 1)
 #define VM_S32_MIN  (-0x7fffffff - 1)
 
@@ -31,7 +42,8 @@ static inline uint8_t *vm_map_base(const moth_map *m, uint32_t lane)
 }
 
 /* `sz` bytes at `a`, inside the stack, the context or the block (each read
-   only) or this lane's view of a map; or 0. */
+   only) or this lane's view of a map; or 0. The stack of a program that
+   names r10 nowhere is not cleared, and is not its to reach. */
 static inline void *vm_at(const moth_exec *x, const uint8_t *stack, uint64_t a,
                           uint32_t sz, int write)
 {
@@ -41,7 +53,7 @@ static inline void *vm_at(const moth_exec *x, const uint8_t *stack, uint64_t a,
 
     o = a - (uint64_t)(uintptr_t)stack;
     if (o < MOTH_STACK && sz <= MOTH_STACK - o)
-        return (void *)(uintptr_t)a;
+        return x->prog->uses_stack ? (void *)(uintptr_t)a : 0;
     if (!write && x->ctx != 0) {
         o = a - (uint64_t)(uintptr_t)x->ctx;
         if (o < env->ctx_size && sz <= env->ctx_size - o)
@@ -104,7 +116,7 @@ int moth_run(moth_exec *x, uint64_t *ret)
     const moth_env *env = p->env;
     const moth_insn *in;
     uint64_t r[11];
-    uint8_t stack[MOTH_STACK] __attribute__((__aligned__(16)));
+    uint8_t stack[MOTH_STACK] __attribute__((__aligned__(16))) VM_UNCLEARED;
     /* What a call to the program's own function keeps for the caller, or a
        loop the VM runs counts. A function's loops and calls take entries from
        `lb` up: a loop of level l the entry lb + l - 1, and a call made inside
@@ -120,7 +132,7 @@ int moth_run(moth_exec *x, uint64_t *ret)
                 uint16_t i, n;  /* a loop: the pass running, of n */
             } loop;
         } u;
-    } calls[MOTH_MAX_CALLS];
+    } calls[MOTH_MAX_CALLS] VM_UNCLEARED;
     uint32_t lb = 0;
     uint64_t steps = 0;
     uint32_t pc = 0, i;
