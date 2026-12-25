@@ -306,6 +306,7 @@ clang and the LLVM tools (`ld.lld`, `llvm-nm`, libFuzzer):
 
 ```sh
 make test       # host tests, ASan and UBSan, by the jump table and without it
+make tsan       # the same tests under TSan
 make cross      # aarch64, kernel-module flags, no libc; fails on any symbol but memset and memcpy
 make fuzz       # libFuzzer on programs, FUZZ_SECONDS=60
 make fuzz-lang  # libFuzzer on text
