@@ -141,6 +141,10 @@ int main(void)
         return 1;
     }
 
+    /* Known before it runs: a host with less to spare refuses it here. */
+    printf("the callback: at most %llu steps\n", (unsigned long long)moth_fn_cost(hook));
+    bad += moth_fn_cost(hook) != 33;            /* as README says */
+
     for (i = 0; i < sizeof(in) / sizeof(in[0]); i++) {
         struct packet p = { in[i].len, in[i].proto, 64, be16(in[i].port) };
         moth_input run = { &p, i % cfg.lanes, 0 };     /* the lane: a CPU, in a kernel */
@@ -151,7 +155,7 @@ int main(void)
         }
         printf("packet %u: len %u port %u -> %s, %llu steps\n", i, in[i].len, in[i].port,
                res.answer == 1 ? "drop" : "pass", (unsigned long long)res.steps);
-        bad += (res.answer == 1) != in[i].drop;
+        bad += (res.answer == 1) != in[i].drop || res.steps > moth_fn_cost(hook);
         sum += in[i].len;
     }
 

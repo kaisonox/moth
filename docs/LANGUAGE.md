@@ -534,6 +534,7 @@ typedef struct moth_input {
 /* Runs it: 0, or -fault; how it ended in *r. */
 int moth_fn_run(const moth_fn *f, const moth_input *in, moth_result *r);
 moth_type moth_fn_result(const moth_fn *f);             /* VOID when it answers nothing */
+uint64_t moth_fn_cost(const moth_fn *f);                /* the most steps a run of it may take */
 void moth_fn_free(moth_fn *f, const moth_alloc *a);
 ```
 
@@ -656,7 +657,7 @@ takes, for the chunk to compile against, and never calls it.
 | a walk | `for x in a` walks the elements of `a` in order, `a`'s count its bound: `x` is `a[i]` as it is when pass `i` starts, read and not assigned. A write to `a[i]` in that pass leaves `x` as it was; one to a later element is what `x` is when that element's pass comes. Nothing copies the array. `a` is a `let`'s array, an array of the state, a field of the context that takes an index, `e.v`, or a list, and it has no `max`. A list, `for x in [a, b, c]`, is worked out once, its values in order, before the first pass, and `x` is each in turn, an `s64` when every value is one and a `u64` if not: unrolled, a value that is a constant is one in its copy, so `h[x]` there is proved and folds; repeated by the VM, the values are kept on the stack, 8 bytes each, as an array is. It compiles as `for i in 0..N max N` would, with `x = a[i]` at the start of each pass: unrolled, each copy reads at a constant offset; repeated by the VM, its index is never past the count, so the read is not tested. Its `else`, which the count and not a bound ends, never runs. Two names, `for i, x in a`, are not built |
 | made shorter | a function a host function takes, once it is laid out: each `let` that fits is in a register and not on the stack, a constant is in the instruction that uses it, and what then does nothing is left out. A call keeps four, `r6` to `r9`, and `r6` is the context while it is read again, so three or four values live over one in a register; what finds none stays on the stack. It ends as it did, faults where it did, writes what it wrote in the same order, and takes no more steps (L20). It is that program the VM is given and whose cost a host reads; the instructions, the registers and the stack a chunk may take are counted before. It takes about 45 bytes an instruction from the host's allocator, and most of the time of a compile: 6 µs of 8 for a callback of 28 instructions on one machine, 15 ms of 17 for one of 32,000. The top level runs once, and is left as it is |
 | a loop's `else` | runs when the loop used up its `max` with its test still true: that is the loss a bound can cause, and the `else` is where a chunk counts it. A loop its range or its condition ended, or that left by `break`, steps over it. It is compiled either way |
-| cost | the VM's, per program: the longest path, a call at its declared cost. A host may refuse a function above a ceiling |
+| cost | the VM's, per program: the longest path, a call at its declared cost. A host reads a function's with `moth_fn_cost`, before it runs, and may refuse one above a ceiling where it is handed it |
 | failure | `line:col: what`, and nothing run |
 
 The state is the symbol table later chunks compile against: each global's

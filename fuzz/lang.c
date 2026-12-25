@@ -234,7 +234,8 @@ static moth_fn *fz_twin(const moth_fn *f, const moth_state *t)
     moth_fn *g;
 
     if (n == 0 || moth_fn_pack(f, b, n) != n || moth_fn_unpack(&g, t, b, n, 0, &A, &e) != 0 ||
-        moth_fn_reads(g) != moth_fn_reads(f) || moth_fn_result(g) != moth_fn_result(f))
+        moth_fn_reads(g) != moth_fn_reads(f) || moth_fn_result(g) != moth_fn_result(f) ||
+        moth_fn_cost(g) != moth_fn_cost(f))
         abort();
     free(b);
     return g;
