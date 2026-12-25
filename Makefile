@@ -12,7 +12,7 @@
 #                   chunk of the fuzz corpus: what a refactor must keep
 #   make win        the library and a DLL for Windows, built here (platform/windows/windows.mk)
 #   make examples   examples/host, a host in userspace, built under ASan and UBSan and run
-#   make linux      examples/linux, a kernel module, built by Kbuild against KDIR
+#   make linux      examples/linux, two kernel modules, built by Kbuild against KDIR
 #   make spdx       every source, build and CI file names its license
 
 CC        ?= clang
@@ -113,7 +113,7 @@ $(BUILD)/examples/net: $(SRCS) $(HDRS) examples/host/net.c
 examples: $(BUILD)/examples/net
 	$(BUILD)/examples/net
 
-# examples/linux: a module, built by the kernel's own Kbuild, with the
+# examples/linux: its modules, built by the kernel's own Kbuild, with the
 # kernel's compiler and flags, from a directory of links to its sources and
 # the library's, so that no object lands in the tree. KBUILD_FLAGS goes to
 # Kbuild as it is: LLVM=1 for a kernel clang built. It alone chooses the
@@ -125,9 +125,9 @@ KBUILD_FLAGS ?=
 LINUX_DIR    := $(abspath $(BUILD)/linux)
 
 linux: MAKEOVERRIDES =
-linux: $(SRCS) $(HDRS) examples/linux/Kbuild examples/linux/net.c $(wildcard examples/linux/include/*.h)
+linux: $(SRCS) $(HDRS) examples/linux/Kbuild $(wildcard examples/linux/*.c) $(wildcard examples/linux/include/*.h)
 	@mkdir -p $(LINUX_DIR)/moth
-	ln -sfn $(abspath examples/linux/Kbuild) $(abspath examples/linux/net.c) \
+	ln -sfn $(abspath examples/linux/Kbuild $(wildcard examples/linux/*.c)) \
 	    $(abspath examples/linux/include) $(LINUX_DIR)/
 	ln -sf $(abspath $(SRCS)) $(LINUX_DIR)/moth/
 	env -u LLVM $(MAKE) -C $(KDIR) M=$(LINUX_DIR) $(KBUILD_FLAGS) \

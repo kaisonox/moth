@@ -230,7 +230,9 @@ those. The bytes are trusted as the compiler is (`LANGUAGE.md` §10).
 [`include/moth_vm.h`](include/moth_vm.h), the VM, which a host that loads
 BPF programs of its own includes alone. The host above is whole in
 [`examples/host/net.c`](examples/host/net.c), and as a Linux kernel module
-in [`examples/linux`](examples/linux).
+in [`examples/linux`](examples/linux). Beside it,
+[`probe.c`](examples/linux/probe.c) times syscalls and waits for a CPU, and
+counts them as a chunk written to `/proc/moth_probe` says.
 
 ## Embedding
 
@@ -309,12 +311,12 @@ make fuzz-lang  # libFuzzer on text
 make fuzz-image # libFuzzer on packed callbacks
 make bench      # time per run and per step, -O2, no sanitizer
 make examples   # README's host, which checks its answers
-make linux      # examples/linux, a kernel module, by Kbuild against KDIR
+make linux      # examples/linux, two kernel modules, by Kbuild against KDIR
 make win        # moth.lib and a DLL with no C runtime, by clang-cl; also win-kernel, win-test
 make spdx       # every source names its license
 ```
 
-The kernel module is the library's sources, unchanged, built by the
+Each kernel module is the library's sources, unchanged, built by the
 kernel's own Kbuild; `make linux KBUILD_FLAGS=LLVM=1` for a kernel clang
 built. Windows builds with clang-cl, not cl.exe: `vm.c` dispatches through
 a computed goto that MSVC cannot compile, and clang-cl's objects link into
