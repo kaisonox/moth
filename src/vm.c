@@ -14,6 +14,12 @@
 #define MOTH_JUMP_TABLE
 #endif
 
+/* An embedder defines MOTH_DISPATCH_TREE, and builds this file with
+   -fno-jump-tables, to have moth_run find each handler by comparing the
+   opcode, with no indirect jump: for a Linux kernel on x86, whose
+   mitigations keep a processor from predicting one. Anywhere else the table
+   is the faster (DESIGN.md §7). */
+
 /* What moth_run keeps on its own stack and writes before it reads, or clears
    itself: an embedder that has its compiler clear every local, as a Linux
    kernel does with -ftrivial-auto-var-init, would clear it on every run. */
@@ -166,12 +172,19 @@ int moth_run(moth_exec *x, uint64_t *ret)
    through the table: one indirect jump per instruction, at the end of its
    own handler, where a switch has one for them all. The empty asm, which
    makes no instruction, keeps the compiler from merging handlers' jumps
-   back into one: merged, the jump after a helper call costs a fifth more. */
+   back into one: merged, the jump after a helper call costs a fifth more.
+   The tree has no jump to predict but the comparisons', and is one for all
+   the handlers: a copy at the end of each is four times the code, and in a
+   kernel took longer. */
+#ifdef MOTH_DISPATCH_TREE
+#define DISPATCH() do { in = &p->insns[pc]; steps++; goto dispatch; } while (0)
+#else
 #define DISPATCH() do { __asm__ volatile(""); in = &p->insns[pc]; steps++; goto *ops[in->op]; } while (0)
+#endif
 #define ON()       do { pc++; DISPATCH(); } while (0)
 
 /* The ALU's operations, the jumps' conditions, and the widths of a memory
-   access, each listed once: for the table and for the handlers. D is dst
+   access, each listed once: for VM_OPS and for the handlers. D is dst
    and S the operand; a signed condition reads them as ST. */
 #define VM_ALU(X)                                                               \
     X(ISA_ADD, D += S)                                                          \
@@ -271,53 +284,90 @@ int moth_run(moth_exec *x, uint64_t *ret)
         { ATOMIC_AT(T) }                                                        \
     } ON();
 
-/* The table: an opcode the load accepted goes to its handler, and any other
-   to `bad`, which a program from moth_load never reaches. */
-#define T_ALU(code, expr)                                                       \
-    [ISA_ALU64 | ISA_K | code] = &&a64k_##code, [ISA_ALU64 | ISA_X | code] = &&a64x_##code, \
-    [ISA_ALU | ISA_K | code] = &&a32k_##code,   [ISA_ALU | ISA_X | code] = &&a32x_##code,
-#define T_JMP(code, cond)                                                       \
-    [ISA_JMP | ISA_K | code] = &&j64k_##code,   [ISA_JMP | ISA_X | code] = &&j64x_##code, \
-    [ISA_JMP32 | ISA_K | code] = &&j32k_##code, [ISA_JMP32 | ISA_X | code] = &&j32x_##code,
-#define T_MEM(size)                                                             \
-    [ISA_LDX | ISA_MEM | size] = &&ldx_##size,                                  \
-    [ISA_ST | ISA_MEM | size] = &&st_ISA_ST_##size,                             \
-    [ISA_STX | ISA_MEM | size] = &&st_ISA_STX_##size,                           \
-    [ISA_LDX | ISA_PROVEN | size] = &&pld_ISA_PROVEN_##size,                    \
-    [ISA_ST | ISA_PROVEN | size] = &&pst_ISA_ST_##size,                         \
-    [ISA_STX | ISA_PROVEN | size] = &&pst_ISA_STX_##size,
-#define T_MEMSX(size)                                                           \
-    [ISA_LDX | ISA_MEMSX | size] = &&ldsx_##size,                               \
-    [ISA_LDX | ISA_PROVEN_X | size] = &&pld_ISA_PROVEN_X_##size,
-#define T_ATOMIC(size)                                                          \
-    [ISA_STX | ISA_ATOMIC | size] = &&at_##size,                                \
-    [ISA_STX | ISA_PROVEN_X | size] = &&pat_##size,
+/* Every opcode and its handler, which the table and the tree are both made
+   from: an opcode the load accepted goes to its handler, and any other to
+   `bad`, which a program from moth_load never reaches. */
+#define OP_ALU(code, expr)                                                      \
+    OP(ISA_ALU64 | ISA_K | code, a64k_##code) OP(ISA_ALU64 | ISA_X | code, a64x_##code) \
+    OP(ISA_ALU | ISA_K | code, a32k_##code)   OP(ISA_ALU | ISA_X | code, a32x_##code)
+#define OP_JMP(code, cond)                                                      \
+    OP(ISA_JMP | ISA_K | code, j64k_##code)   OP(ISA_JMP | ISA_X | code, j64x_##code) \
+    OP(ISA_JMP32 | ISA_K | code, j32k_##code) OP(ISA_JMP32 | ISA_X | code, j32x_##code)
+#define OP_MEM(size)                                                            \
+    OP(ISA_LDX | ISA_MEM | size, ldx_##size)                                    \
+    OP(ISA_ST | ISA_MEM | size, st_ISA_ST_##size)                               \
+    OP(ISA_STX | ISA_MEM | size, st_ISA_STX_##size)                             \
+    OP(ISA_LDX | ISA_PROVEN | size, pld_ISA_PROVEN_##size)                      \
+    OP(ISA_ST | ISA_PROVEN | size, pst_ISA_ST_##size)                           \
+    OP(ISA_STX | ISA_PROVEN | size, pst_ISA_STX_##size)
+#define OP_MEMSX(size)                                                          \
+    OP(ISA_LDX | ISA_MEMSX | size, ldsx_##size)                                 \
+    OP(ISA_LDX | ISA_PROVEN_X | size, pld_ISA_PROVEN_X_##size)
+#define OP_ATOMIC(size)                                                         \
+    OP(ISA_STX | ISA_ATOMIC | size, at_##size)                                  \
+    OP(ISA_STX | ISA_PROVEN_X | size, pat_##size)
+#define VM_OPS                                                                  \
+    VM_ALU(OP_ALU)                                                              \
+    OP_ALU(ISA_DIV, 0) OP_ALU(ISA_MOD, 0)                                       \
+    OP_ALU(ISA_LSH, 0) OP_ALU(ISA_RSH, 0) OP_ALU(ISA_ARSH, 0)                   \
+    OP(ISA_ALU64 | ISA_K | ISA_MOV, mov64k) OP(ISA_ALU64 | ISA_X | ISA_MOV, mov64x) \
+    OP(ISA_ALU | ISA_K | ISA_MOV, mov32k)   OP(ISA_ALU | ISA_X | ISA_MOV, mov32x) \
+    OP(ISA_ALU64 | ISA_K | ISA_NEG, neg64)  OP(ISA_ALU | ISA_K | ISA_NEG, neg32) \
+    OP(ISA_ALU64 | ISA_K | ISA_END, bswap)  OP(ISA_ALU | ISA_K | ISA_END, tole) \
+    OP(ISA_ALU | ISA_X | ISA_END, tobe)                                         \
+    OP(ISA_JMP | ISA_K | ISA_JA, ja)        OP(ISA_JMP32 | ISA_K | ISA_JA, ja32) \
+    VM_JMP(OP_JMP)                                                              \
+    OP(ISA_JMP | ISA_K | ISA_CALL, call)    OP(ISA_JMP | ISA_K | ISA_EXIT, exit) \
+    OP(ISA_JMP | ISA_K | ISA_MOTH_LOOP, loop) OP(ISA_JMP | ISA_K | ISA_MOTH_NEXT, next) \
+    VM_SIZES(OP_MEM)                                                            \
+    OP_MEMSX(ISA_W) OP_MEMSX(ISA_H) OP_MEMSX(ISA_B)                             \
+    OP_ATOMIC(ISA_W) OP_ATOMIC(ISA_DW)                                          \
+    OP(ISA_LD_IMM64, imm64)
 
+#ifdef MOTH_DISPATCH_TREE
+#define OP(op, label) case op: goto label;
+#define GOTO_OP(op) switch (op) { VM_OPS default: goto bad; }
+/* An opcode found before the rest: the switch inside is on a constant, so it
+   is one jump, and the handler is the one VM_OPS names. */
+#define FIRST(is) if (op == (is)) GOTO_OP(is)
+
+    DISPATCH();
+
+dispatch: {
+        uint32_t op = in->op;
+
+        /* what functions a host keeps run most, the most first */
+        FIRST(ISA_ALU64 | ISA_K | ISA_MOV)
+        FIRST(ISA_LD_IMM64)
+        if (op >= (ISA_JMP | ISA_K | ISA_EXIT)) {
+            FIRST(ISA_JMP | ISA_K | ISA_EXIT)
+            FIRST(ISA_JMP | ISA_K | ISA_JLT)
+            FIRST(ISA_ALU64 | ISA_X | ISA_MOV)
+            FIRST(ISA_STX | ISA_PROVEN_X | ISA_DW)
+            FIRST(ISA_LDX | ISA_PROVEN | ISA_DW)
+            FIRST(ISA_LDX | ISA_PROVEN | ISA_W)
+            FIRST(ISA_STX | ISA_ATOMIC | ISA_DW)
+        } else {
+            FIRST(ISA_ALU64 | ISA_K | ISA_ADD)
+            FIRST(ISA_ALU64 | ISA_K | ISA_RSH)
+            FIRST(ISA_ALU64 | ISA_K | ISA_LSH)
+            FIRST(ISA_JMP | ISA_K | ISA_JNE)
+            FIRST(ISA_JMP | ISA_K | ISA_JEQ)
+            FIRST(ISA_ALU64 | ISA_X | ISA_ADD)
+            FIRST(ISA_JMP | ISA_X | ISA_JNE)
+        }
+        GOTO_OP(op)
+    }
+#else
+#define OP(op, label) [op] = &&label,
 /* -Woverride-init: gcc's name, and clang's for -Winitializer-overrides. */
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Woverride-init"
-    static const void *const ops[256] MOTH_JUMP_TABLE = {
-        [0 ... 255] = &&bad,
-        VM_ALU(T_ALU)
-        T_ALU(ISA_DIV, 0) T_ALU(ISA_MOD, 0)
-        T_ALU(ISA_LSH, 0) T_ALU(ISA_RSH, 0) T_ALU(ISA_ARSH, 0)
-        [ISA_ALU64 | ISA_K | ISA_MOV] = &&mov64k, [ISA_ALU64 | ISA_X | ISA_MOV] = &&mov64x,
-        [ISA_ALU | ISA_K | ISA_MOV] = &&mov32k,   [ISA_ALU | ISA_X | ISA_MOV] = &&mov32x,
-        [ISA_ALU64 | ISA_K | ISA_NEG] = &&neg64,  [ISA_ALU | ISA_K | ISA_NEG] = &&neg32,
-        [ISA_ALU64 | ISA_K | ISA_END] = &&bswap,  [ISA_ALU | ISA_K | ISA_END] = &&tole,
-        [ISA_ALU | ISA_X | ISA_END] = &&tobe,
-        [ISA_JMP | ISA_K | ISA_JA] = &&ja,        [ISA_JMP32 | ISA_K | ISA_JA] = &&ja32,
-        VM_JMP(T_JMP)
-        [ISA_JMP | ISA_K | ISA_CALL] = &&call,    [ISA_JMP | ISA_K | ISA_EXIT] = &&exit,
-        [ISA_JMP | ISA_K | ISA_MOTH_LOOP] = &&loop, [ISA_JMP | ISA_K | ISA_MOTH_NEXT] = &&next,
-        VM_SIZES(T_MEM)
-        T_MEMSX(ISA_W) T_MEMSX(ISA_H) T_MEMSX(ISA_B)
-        T_ATOMIC(ISA_W) T_ATOMIC(ISA_DW)
-        [ISA_LD_IMM64] = &&imm64,
-    };
+    static const void *const ops[256] MOTH_JUMP_TABLE = { [0 ... 255] = &&bad, VM_OPS };
 #pragma GCC diagnostic pop
 
     DISPATCH();
+#endif
 
     VM_ALU(ALU64)
     ALU64(ISA_DIV, D = in->off ? vm_sdiv64((int64_t)D, (int64_t)S) : (S ? D / S : 0))

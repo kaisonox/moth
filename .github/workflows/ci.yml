@@ -28,7 +28,7 @@ jobs:
       - name: the host of examples/host runs, and gets every answer right
         run: make examples
       - name: the bench builds; its times mean nothing on a shared runner
-        run: make build/bench
+        run: make build/bench build/bench-tree
       - name: every source, build and CI file names its license
         run: make spdx
 
@@ -45,6 +45,8 @@ jobs:
           sudo apt-get install -yq linux-headers-generic
           echo "KDIR=$(ls -d /usr/src/linux-headers-*-generic | sort -V | tail -1)" >> "$GITHUB_ENV"
       - run: make linux KDIR="$KDIR"
+      - name: and through the jump table, which objtool must follow
+        run: make linux KDIR="$KDIR" DISPATCH=table BUILD=build/table
 
   cross:
     runs-on: ubuntu-24.04
