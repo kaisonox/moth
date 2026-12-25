@@ -4612,6 +4612,45 @@ static moth_fn *kept_of(moth_state *s, const char *src, moth_chunk **c, int line
 /* The most steps a run of a function may take, told before it runs: no run
    passes it, one down the longest path reaches it, and a host function
    called counts at its declared cost. */
+/* A run writes every field of its result, whatever was there: an answer only
+   where it reached its end, and a place only where the language ended it. */
+static void test_result_whole(void)
+{
+    static const struct { uint64_t x; uint32_t lane; int rc; uint64_t answer; moth_lang_fault lang; } run[] = {
+        { 5, 0, 0, 20, MOTH_LANG_NONE },
+        { 0, 0, -MOTH_FAULT_HELPER, 0, MOTH_LANG_DIV0 },
+        { 5, NCPU, -MOTH_FAULT_LANE, 0, MOTH_LANG_NONE },
+    };
+    moth_input in = { 0, 0, 0 };
+    moth_result r;
+    moth_state *s;
+    moth_chunk *c;
+    moth_fn *f;
+    uint32_t i;
+    trec ctx;
+
+    CHECK(new_state(&s, 4, 4, NCPU, 0) == 0);
+    f = kept_of(s, "percpu n: u64\nhost.later(1, fn(e) { n += 1\nreturn 100 / e.x })", &c, __LINE__);
+    memset(&ctx, 0, sizeof(ctx));
+    in.ctx = &ctx;
+    for (i = 0; i < sizeof(run) / sizeof(run[0]); i++) {
+        ctx.x = run[i].x;
+        in.lane = run[i].lane;
+        memset(&r, 0xff, sizeof(r));
+        CHECK_EQ(moth_fn_run(f, &in, &r), run[i].rc);
+        CHECK_EQ(r.answer, run[i].answer);
+        CHECK_EQ(r.lang, run[i].lang);
+        CHECK_EQ(-(int)r.fault, run[i].rc);
+        CHECK_EQ(r.line, (run[i].lang != MOTH_LANG_NONE ? 3 : 0));
+        CHECK(run[i].lang != MOTH_LANG_NONE ? r.col != 0 && r.col < 100 : r.col == 0);
+        CHECK(r.steps <= moth_fn_cost(f));
+        CHECK(run[i].rc == 0 ? r.fault_pc == 0 && r.fault_addr == 0 : r.fault_pc < 100);
+    }
+    moth_fn_free(f, &A);
+    moth_chunk_free(c, &A);
+    moth_state_free(s, &A);
+}
+
 static void test_fn_cost(void)
 {
     static const struct { const char *src; int reached; } fn[] = {
@@ -5753,6 +5792,7 @@ int main(void)
     test_chain();
     test_limits();
     test_tables();
+    test_result_whole();
     test_fn_cost();
     test_pack();
     test_pack_nested();

@@ -115,7 +115,7 @@ int moth_run(moth_exec *x, uint64_t *ret)
     const moth_prog *p = x->prog;
     const moth_env *env = p->env;
     const moth_insn *in;
-    uint64_t r[11];
+    uint64_t r[11] VM_UNCLEARED;
     uint8_t stack[MOTH_STACK] __attribute__((__aligned__(16))) VM_UNCLEARED;
     /* What a call to the program's own function keeps for the caller, or a
        loop the VM runs counts. A function's loops and calls take entries from
@@ -150,7 +150,9 @@ int moth_run(moth_exec *x, uint64_t *ret)
         VM_FAULT(MOTH_FAULT_ADDR, 0);
     if (p->uses_stack)
         __builtin_memset(stack, 0, sizeof(stack));
-    __builtin_memset(r, 0, sizeof(r));
+    /* One by one: a compiler may clear 88 bytes with a `rep stos`, as gcc does
+       in a kernel, which takes longer than these. */
+    r[0] = r[3] = r[4] = r[5] = r[6] = r[7] = r[8] = r[9] = 0;
     r[1] = (uint64_t)(uintptr_t)x->ctx;
     r[2] = (uint64_t)(uintptr_t)x->cap;
     r[10] = (uint64_t)(uintptr_t)stack + MOTH_STACK;
