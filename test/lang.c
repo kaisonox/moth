@@ -3520,6 +3520,92 @@ static void test_lanes(void)
     moth_state_free(plain, &A);
 }
 
+static moth_fn *kept_of(moth_state *s, const char *src, moth_chunk **c, int line);
+
+/* A thread that gives a function values in no order, and is answered the
+   largest so far: `fell`, the answers less than the one before, and `below`,
+   those less than the value just given. */
+typedef struct max_job {
+    const moth_fn *fn;
+    uint32_t lane, bad, fell, below;
+    uint64_t most;
+} max_job;
+
+static void *max_runs(void *arg)
+{
+    max_job *j = arg;
+    uint64_t h = 88172645463325252ull + j->lane, was = 0;
+    moth_result r;
+    trec ctx;
+    moth_input in = { &ctx, j->lane, 0 };
+    uint32_t i;
+
+    memset(&ctx, 0, sizeof(ctx));
+    for (i = 0; i < 100000; i++) {
+        h ^= h << 13;
+        h ^= h >> 7;
+        h ^= h << 17;
+        /* every other one larger than those before it, so that threads meet */
+        ctx.x = i & 1 ? h % 1000 : 4ull * i + j->lane;
+        j->most = ctx.x > j->most ? ctx.x : j->most;
+        if (moth_fn_run(j->fn, &in, &r) != 0)
+            j->bad++;
+        j->fell += r.answer < was;
+        j->below += r.answer < ctx.x;
+        was = r.answer;
+    }
+    return 0;
+}
+
+/* The largest value seen, as LANGUAGE.md §7 writes it: it never falls as
+   threads give theirs, and is none less than one just given, nor at the end
+   than any, unless one was given up, which the else counts; and a swap takes
+   it and starts again. */
+static void test_keep_max(void)
+{
+    const char *src =
+        "global slowest: u64\n"
+        "global missed: u64\n"
+        "fn keep_max(v: u64) {\n"
+        "    let t = slowest\n"
+        "    while t < v max 8 {\n"
+        "        if cas(slowest, t, v) { return }\n"
+        "        t = slowest\n"
+        "    } else { missed += 1 }\n"
+        "}\n"
+        "host.later(1, fn(e) { keep_max(e.x); return slowest })\n";
+    max_job job[NCPU];
+    pthread_t th[NCPU];
+    uint64_t most = 0, left;
+    uint32_t below = 0;
+    moth_state *s;
+    moth_chunk *c;
+    moth_fn *f;
+    uint32_t i;
+
+    CHECK(new_state(&s, 4, 0, NCPU, 0) == 0);
+    f = kept_of(s, src, &c, __LINE__);
+    for (i = 0; i < NCPU; i++) {
+        job[i] = (max_job){ .fn = f, .lane = i };
+        CHECK(pthread_create(&th[i], 0, max_runs, &job[i]) == 0);
+    }
+    for (i = 0; i < NCPU; i++) {
+        CHECK(pthread_join(th[i], 0) == 0);
+        CHECK_EQ(job[i].bad, 0);
+        CHECK_EQ(job[i].fell, 0);
+        below += job[i].below;
+        most = job[i].most > most ? job[i].most : most;
+    }
+    left = RUN_IN(s, "return slowest");
+    CHECK(left <= most);
+    CHECK((left == most && below == 0) || RUN_IN(s, "return missed") != 0);
+    CHECK_EQ(RUN_IN(s, "return swap(slowest, 0)"), left);
+    CHECK_EQ(RUN_IN(s, "return slowest"), 0);
+    moth_fn_free(f, &A);
+    moth_chunk_free(c, &A);
+    moth_state_free(s, &A);
+}
+
 /* A thread adding on one lane, counting the runs it starts and those it ends. */
 typedef struct sum_job {
     const moth_prog *prog;
@@ -5660,6 +5746,7 @@ int main(void)
     test_slot_reuse();
     test_state_arrays();
     test_lanes();
+    test_keep_max();
     test_lane_sum();
     test_lane_read();
     test_refusals();
