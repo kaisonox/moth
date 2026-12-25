@@ -245,12 +245,11 @@ static moth_chunk *compile(const char *src, moth_lang_error *e)
     return c;
 }
 
-static void release(moth_chunk *c)
+/* Frees `c`, and the functions of it the host kept. */
+static void chunk_done(moth_chunk *c)
 {
     uint32_t i, n = 0;
 
-    if (c == 0)
-        return;
     for (i = 0; i < nevery; i++) {
         if (every[i].c == c)
             moth_fn_free(every[i].fn, &A);
@@ -259,6 +258,14 @@ static void release(moth_chunk *c)
     }
     nevery = n;
     moth_chunk_free(c, &A);
+}
+
+/* The same for one compiled against S, which goes with the last. */
+static void release(moth_chunk *c)
+{
+    if (c == 0)
+        return;
+    chunk_done(c);
     if (--live == 0) {
         moth_state_free(S, &A);
         S = 0;
@@ -3161,7 +3168,7 @@ static uint64_t run_in(moth_state *s, uint32_t space, const char *src, int line)
         fails++;
         printf("%s:%d: the top level faulted\n", __FILE__, line);
     }
-    moth_chunk_free(c, &A);
+    chunk_done(c);
     return r;
 }
 
@@ -3238,8 +3245,8 @@ static void test_state(void)
     CHECK_EQ(state_value(s, "n"), 3 + 20 + 1);
     CHECK_EQ(state_value(s, "p"), 6);
     CHECK_EQ(state_value(s, "h"), 2);       /* the second host.later */
-    moth_chunk_free(a, &A);
-    moth_chunk_free(b, &A);
+    chunk_done(a);
+    chunk_done(b);
 
     /* a later chunk names them without declaring them */
     CHECK_EQ(RUN_IN(s, "return n"), 24);
@@ -3281,7 +3288,7 @@ static void test_state(void)
 
         if (c != 0) {
             CHECK(top_run(c, 0, &r) < 0);
-            moth_chunk_free(c, &A);
+            chunk_done(c);
         }
     }
     CHECK_EQ(RUN_IN(s, "return f"), 3);
@@ -3295,7 +3302,7 @@ static void test_state(void)
         CHECK_EQ(top_run(a, &u, &r), 0);
         CHECK_EQ(run_fn(a, 1, &ctx, 1000, &r), 0);
         CHECK_EQ(state_value(s, "g"), 1);
-        moth_chunk_free(a, &A);
+        chunk_done(a);
     }
     moth_state_free(s, &A);
 
@@ -3347,7 +3354,7 @@ static void test_state_arrays(void)
         ctx.x = i;
         CHECK_EQ(run_fn(a, 1, &ctx, i % NCPU, &r), 0);
     }
-    moth_chunk_free(a, &A);
+    chunk_done(a);
     CHECK_EQ(RUN_IN(s, "return lat[3]"), 3);            /* 3, 11, 19 */
     CHECK_EQ(RUN_IN(s, "return lat[7]"), 2);
     CHECK_EQ(RUN_IN(s, "let t = 0\nfor i in 0..8 max 8 { t += lat[i] }\nreturn t"), 20);
@@ -3380,7 +3387,7 @@ static void test_state_arrays(void)
         CHECK_EQ(top_run(a, &u, &r), 0);
         ctx.x = 1;
         CHECK_EQ(run_fn(a, 1, &ctx, 0, &r), 0);
-        moth_chunk_free(a, &A);
+        chunk_done(a);
     }
     CHECK_EQ(RUN_IN(s, "return sa[0] + seen[1]"), 5 + 45 - 1);
 
@@ -3509,8 +3516,8 @@ static void test_lanes(void)
         CHECK(pthread_join(th[i], 0) == 0);
         CHECK_EQ(job[i].bad, 0);
     }
-    moth_chunk_free(a, &A);
-    moth_chunk_free(b, &A);
+    chunk_done(a);
+    chunk_done(b);
     CHECK_EQ(RUN_IN(s, "return lc"), THREADS * RUNS);
     CHECK_EQ(RUN_IN(s, "return ld"), (uint64_t)-(int64_t)(THREADS * RUNS));
     CHECK_EQ(RUN_IN(s, "return la[0] + la[1]"), 2 * THREADS * RUNS);
@@ -3601,8 +3608,7 @@ static void test_keep_max(void)
     CHECK((left == most && below == 0) || RUN_IN(s, "return missed") != 0);
     CHECK_EQ(RUN_IN(s, "return swap(slowest, 0)"), left);
     CHECK_EQ(RUN_IN(s, "return slowest"), 0);
-    moth_fn_free(f, &A);
-    moth_chunk_free(c, &A);
+    chunk_done(c);
     moth_state_free(s, &A);
 }
 
@@ -3697,8 +3703,8 @@ static void test_lane_sum(void)
         CHECK_EQ(RUN_IN(s, "return sc"), ended);
         CHECK_EQ(RUN_IN(s, "return sa[0] + sa[1]"), 2 * ended);
         CHECK_EQ(RUN_IN(s, "return sa[0]"), ended);
-        moth_chunk_free(rd, &A);
-        moth_chunk_free(c, &A);
+        chunk_done(rd);
+        chunk_done(c);
         moth_state_free(s, &A);
     }
 }
@@ -3758,7 +3764,7 @@ static void test_lane_read(void)
         REFUSE_IN(s, "host.later(1, fn(e) { lseen = lane() })", 1, 31, "takes one percpu value");
         REFUSE_IN(s, "host.later(1, fn(e) { lseen = lane(lr, lr) })", 1, 31, "takes one percpu value");
         REFUSE_IN(s, "fn lane(v: u64) -> u64 { return v }", 1, 1, "one of the language's own functions");
-        moth_chunk_free(c, &A);
+        chunk_done(c);
         moth_state_free(s, &A);
     }
 
@@ -3865,7 +3871,7 @@ static void test_spaces(void)
     CHECK_EQ(run_fn(a, 1, &ctx, 0, &r), 0);
     CHECK_EQ(space_value(s, 1, "n"), 0);
     CHECK_EQ(space_value(s, 2, "n"), (uint64_t)-1);
-    moth_chunk_free(a, &A);
+    chunk_done(a);
 
     /* the table has given every slot, and the old n's and p's, which no name
        and no chunk holds now, go to new names, starting at 0 */
@@ -3905,7 +3911,7 @@ static void test_slot_reuse(void)
         CHECK_EQ(space_value(s, 10 + cpu, "hits"), 8);
         CHECK_EQ(space_value(s, 10 + cpu, "seen"), 1);
         CHECK_EQ(space_value(s, 10 + cpu, "lane"), 1);
-        moth_chunk_free(a, &A);
+        chunk_done(a);
         moth_state_forget(s, 10 + cpu, &A);
     }
     CHECK_EQ(state_names(s), 0);
@@ -3930,12 +3936,12 @@ static void test_slot_reuse(void)
         return;
     CHECK_EQ(top_run(b, &u, &r), 0);
     moth_state_forget(s, 2, &A);
-    moth_chunk_free(a, &A);                         /* old's and op's slots are free */
+    chunk_done(a);                         /* old's and op's slots are free */
     CHECK_EQ(RUN_SP(s, 3, "global two: u64\npercpu tp: u64\nreturn two + tp"), 0);
     REFUSE_SP(s, 3, "global three: u64", 1, 8, "no more globals");
     CHECK_EQ(run_fn(b, 1, &ctx, 0, &r), 0);
     CHECK_EQ(space_value(s, 3, "two"), 0);          /* b writes one's slot, not two's */
-    moth_chunk_free(b, &A);
+    chunk_done(b);
     CHECK_EQ(RUN_SP(s, 3, "global three: u64\nreturn three"), 0);
 
     /* a refused chunk holds nothing: a slot it would have taken is still free */
@@ -4646,8 +4652,7 @@ static void test_result_whole(void)
         CHECK(r.steps <= moth_fn_cost(f));
         CHECK(run[i].rc == 0 ? r.fault_pc == 0 && r.fault_addr == 0 : r.fault_pc < 100);
     }
-    moth_fn_free(f, &A);
-    moth_chunk_free(c, &A);
+    chunk_done(c);
     moth_state_free(s, &A);
 }
 
@@ -4683,8 +4688,7 @@ static void test_fn_cost(void)
             most = r.steps > most ? r.steps : most;
         }
         CHECK(fn[i].reached ? most == moth_fn_cost(f) : most < moth_fn_cost(f));
-        moth_fn_free(f, &A);
-        moth_chunk_free(c, &A);
+        chunk_done(c);
         moth_state_free(s, &A);
     }
 
@@ -4699,8 +4703,7 @@ static void test_fn_cost(void)
         CHECK_EQ(moth_state_new(&s, &cfg, &A), 0);
         f = kept_of(s, "host.later(1, fn(e) { return host.add3(e.x, 1, 2) })", &c, __LINE__);
         cost[i] = moth_fn_cost(f);
-        moth_fn_free(f, &A);
-        moth_chunk_free(c, &A);
+        chunk_done(c);
         moth_state_free(s, &A);
     }
     CHECK_EQ(cost[1], cost[0] + 50);
@@ -5800,6 +5803,7 @@ int main(void)
     test_nested_refusals();
     test_const();
     test_opt();
+    CHECK_EQ(nevery, 0);        /* each test freed the functions its host kept */
     printf("lang: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }
