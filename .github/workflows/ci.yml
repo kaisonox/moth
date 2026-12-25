@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # The invariants of DESIGN.md §8 and LANGUAGE.md §13, on every push: the host
-# tests under ASan and UBSan, the freestanding aarch64 object, the library for
+# tests under ASan and UBSan and under TSan, on x86-64 and arm64, the freestanding aarch64 object, the library for
 # Windows, the examples, a Linux module among them, and a minute of each fuzzer.
 name: ci
 
@@ -25,6 +25,7 @@ jobs:
           sudo apt-get install -yq clang-$LLVM lld-$LLVM llvm-$LLVM libclang-rt-$LLVM-dev
           echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
       - run: make test
+      - run: make tsan
       - name: the host of examples/host runs, and gets every answer right
         run: make examples
       - name: the bench builds; its times mean nothing on a shared runner
@@ -47,6 +48,25 @@ jobs:
       - run: make linux KDIR="$KDIR"
       - name: and through the jump table, which objtool must follow
         run: make linux KDIR="$KDIR" DISPATCH=table BUILD=build/table
+
+  # The tests on an arm64 processor, which orders two threads' accesses less
+  # than x86 does, and again where an access the compiler does not know to be
+  # aligned is made a byte at a time; and the modules, for that kernel.
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - name: llvm and kernel headers
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq clang-$LLVM lld-$LLVM llvm-$LLVM libclang-rt-$LLVM-dev linux-headers-generic
+          echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
+          echo "KDIR=$(ls -d /usr/src/linux-headers-*-generic | sort -V | tail -1)" >> "$GITHUB_ENV"
+      - run: make test
+      - run: make test CC="clang -mstrict-align" BUILD=build/strict
+      - run: make tsan
+      - run: make examples
+      - run: make linux KDIR="$KDIR"
 
   cross:
     runs-on: ubuntu-24.04
