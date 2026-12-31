@@ -180,7 +180,35 @@ static uint64_t t_cstr(moth_exec *x, uint64_t i, uint64_t at, uint64_t n, uint64
     return len;
 }
 
+/* host.call(o, m [, a]): method m of an object o, with the numbers of `a`:
+   0 answers how many it was given; 1 their digits, the first the highest; 2
+   puts o, o + 1 and on in their place, and answers their sum. No answer for
+   any other, and the error m. */
+static uint64_t t_call(moth_exec *x, uint64_t o, uint64_t m, uint64_t at, uint64_t n, uint64_t err)
+{
+    int64_t *a = (int64_t *)(uintptr_t)at;
+    uint64_t t = 0, i;
+
+    CHECK(at % 8 == 0 && (at == 0) == (n == 0) && n <= 32);     /* left out, or an array */
+    if (m > 2) {
+        moth_fail(err, m);
+        return 0;
+    }
+    if (m == 0)
+        return n;
+    for (i = 0; i < n; i++) {
+        if (m == 2)
+            a[i] = (int64_t)(o + i);
+        t = (m == 1 ? t * 10 : t) + (uint64_t)a[i];
+    }
+    return t;
+}
+
 #define ANYWHERE (MOTH_AT_TOP | MOTH_AT_FN)
+#define CALL                                                                                    \
+    { .name = "host.call", .fn = t_call, .cost = 32, .nopt = 1,                                 \
+      .params = { MOTH_V_S64, MOTH_V_U64, MOTH_P_S64_ARRAY }, .result = MOTH_V_S64,             \
+      .flags = ANYWHERE | MOTH_FAILS }
 
 static const moth_hostfn fns[] = {
     { .name = "host.later", .fn = t_later, .cost = 10, .params = { MOTH_V_U64, MOTH_P_FN },
@@ -205,9 +233,10 @@ static const moth_hostfn fns[] = {
       .result = MOTH_V_HANDLE, .flags = MOTH_AT_TOP, .ctx = &net },
     { .name = "host.many", .fn = t_later, .cost = 10, .params = { MOTH_V_U64, MOTH_P_FN },
       .result = MOTH_V_HANDLE, .flags = MOTH_AT_TOP, .ctx = &many },
+    CALL,
 };
 static const moth_const consts[] = { { "K", 56 }, { "BIG", -5000000000LL } };
-static const moth_provider pv = { fns, 11, consts, 2 };
+static const moth_provider pv = { fns, 12, consts, 2 };
 static const moth_lang_limits lim = { 0, 0, 0, 0 };
 
 /* ---- harness -------------------------------------------------------------- */
@@ -4247,6 +4276,67 @@ static void test_u8_array(void)
     REFUSE("let b: u8[8]\nhost.idle(fn() { return starts(b, \"a\") })", 2, 32, "not an array");
 }
 
+/* A host function that takes an array of s64: its address and how many it
+   holds, of a u64 one too, as a list is one unless its every value is an
+   s64, and nothing of either where it is left out. */
+static void test_s64_array(void)
+{
+    static const trec ctx = { 5, { 1, 40 }, -3 };
+    moth_lang_fault lf;
+    uint64_t v;
+
+    EVAL("let a: s64[3] = [1, 2, 3]\nreturn host.call(0, 1, a) else -1", 123);
+    EVAL("let a = [1, 2, 3]\nreturn host.call(0, 1, a) else -1", 123);
+    EVAL("let a = [-1, -2]\nreturn host.call(0, 1, a) else -1", -12);
+    EVAL("let a: u64[2] = [4, 5]\nreturn host.call(0, 1, a) else -1", 45);
+    EVAL("let a = [host.add3(1, 2, 3), 7]\nreturn host.call(0, 1, a) else -1", 67);     /* a u64 list */
+    EVAL("let a = [0xffffffffffffffff]\nreturn host.call(0, 1, a) else 9", -1);
+    /* how many: its N, the zeros of it too */
+    EVAL("let a: s64[1]\nreturn host.call(0, 0, a) else -1", 1);
+    EVAL("let a: s64[32] = [1]\nreturn host.call(0, 0, a) else -1", 32);
+    EVAL("let a: s64[4] = [7]\nreturn host.call(0, 1, a) else -1", 7000);
+    /* left out, address 0 and count 0, after a call that had both */
+    EVAL("let a = [1, 2]\nlet n = host.call(0, 0, a) else -1\nreturn n * 10 + (host.call(0, 0) else -1)", 20);
+    EVAL("host.call(0, 7) else { return err }\nreturn 0", 7);
+    /* it has no answer: its error goes past the four registers before it */
+    EVAL("let a = [1, 2]\nhost.call(0, 9, a) else { return err }\nreturn 0", 9);
+    EVAL("let a = [1, 2]\nreturn (host.call(0, 9, a) else 30) + a[1]", 32);
+    /* what the host writes is read back, by an s64 array and by a u64 one */
+    EVAL("let a: s64[4]\nlet t = host.call(-5, 2, a) else 0\nreturn t * 100 + a[0] * 10 + a[3]", -1400 - 50 - 2);
+    EVAL("let b = 3\nlet a: u64[2]\nlet c = 4\nhost.call(8, 2, a) else return 0\n"
+         "return b * 1000 + a[0] * 100 + a[1] * 10 + c", 3000 + 800 + 90 + 4);
+    /* one for each pass, unrolled and repeated by the VM; one filled by a loop */
+    EVAL("let s = 0\nfor i in 0..3 max 3 { let a = [i, i + 1]\ns += host.call(0, 1, a) else 0 }\nreturn s", 36);
+    EVAL("let s = 0\nfor i in 0..3 max 300 { let a = [i, i + 1]\ns += host.call(0, 1, a) else 0 }\nreturn s", 36);
+    EVAL("let a: s64[8]\nfor i in 0..8 max 8 { a[i] = i }\nreturn host.call(0, 1, a) else -1", 1234567);
+    /* in a function with a name, inlined and called */
+    EVAL("fn f(n: u64) -> s64 { let a = [n, 2]\nreturn host.call(0, 1, a) else 0 }\nreturn f(4)", 42);
+    EVAL("fn f(n: u64) -> s64 { let a = [n, 2]\nfor i in 0..n max 300 { a[1] += 1 }\n"
+         "return host.call(0, 1, a) else 0 }\nlet b = [1, 1]\nlet r = f(4)\nreturn r * 100 + (host.call(0, 1, b) else 0)",
+         4611);
+
+    /* in a function the host runs, whose values are in registers where they
+       fit: the array is on the stack as the call reads it, and after */
+    CHECK_EQ(ctx_run("global g: s64\nhost.later(1, fn(e) {\nlet a: s64[3]\na[0] = e.x\na[e.v(0)] = 4\n"
+                     "a[2] = a[0] + 1\nlet r = host.call(0, 1, a) else -1\na[0] = 9\ng = r * 10 + a[0]\n})",
+                     &ctx, "g", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 5469);
+    CHECK_EQ(ctx_run("global g: s64\nhost.later(1, fn(e) {\nlet a = [e.s, e.x]\nlet k = e.v(1)\n"
+                     "host.call(k, 2, a) else return\ng = a[0] * 100 + a[1]\n})",
+                     &ctx, "g", &v, &lf, __LINE__), 0);
+    CHECK_EQ(v, 4041);
+
+    /* another width, whichever takes it, and what is no array of a let */
+    REFUSE("let a: s32[2]\nlet n = host.call(0, 1, a) else 0", 2, 25, "takes an array of s64 or u64");
+    REFUSE("let a: u8[8]\nlet n = host.call(0, 1, a) else 0", 2, 25, "takes an array of s64 or u64");
+    REFUSE("let a: s64[2]\nlet n = host.cstr(0, a) else 0", 2, 22, "takes an array of u8");
+    REFUSE("let n = host.call(0, 1, 5) else 0", 1, 25, "an s64 or u64 array by name goes here");
+    REFUSE("let n = host.call(0, 1, [1, 2]) else 0", 1, 25, "an s64 or u64 array by name goes here");
+    REFUSE("global g: s64[2]\nlet n = host.call(0, 1, g) else 0", 2, 25, "an s64 or u64 array by name goes here");
+    REFUSE("let a = [1, 2]\nhost.idle(fn() { return host.call(0, 1, a) else 0 })", 2, 41, "not an array");
+    REFUSE("let a = [1, 2]\nlet n = host.call(0, 1, a, a) else 0", 2, 9, "wrong number of arguments");
+}
+
 /* moth_chunk_where: a fault the language names is placed at the operation
    that made it, as a refusal there would be, however its loop compiles and
    wherever its function is called; a run that ends otherwise is not. */
@@ -4551,6 +4641,9 @@ static void test_hostfn_table(void)
         { .name = "h.e", .fn = t_add3, .params = { MOTH_V_U64, 0, MOTH_V_U64 }, .flags = 1 },
         { .name = "h.f", .fn = t_add3, .params = { MOTH_W_U8 }, .flags = 1 },
         { .name = "h.g", .fn = t_add3, .result = MOTH_P_FN, .flags = 1 },
+        { .name = "h.h", .fn = t_add3, .result = MOTH_P_S64_ARRAY, .flags = 1 },
+        { .name = "h.i", .fn = t_add3, .params = { MOTH_W_S32 }, .flags = 1 },
+        { .name = "h.j", .fn = t_add3, .params = { MOTH_P_S64_ARRAY + 1 }, .flags = 1 },
     };
     static const moth_hostfn good[] = {
         { .name = "h.ok", .fn = t_add3, .cost = 1, .params = { MOTH_V_U64, MOTH_V_U64, MOTH_V_U64 },
@@ -4985,6 +5078,52 @@ static void test_pack(void)
     munmap(here, tn);
     munmap(there, tn);
     free(raw);
+}
+
+/* A function that calls a host function with an array of s64, packed: the
+   same there, where the host function takes that array and no other. */
+static void test_pack_s64_array(void)
+{
+    static const char src[] =
+        "host.later(1, fn(e) {\nlet a = [e.x, 2, e.s]\nlet r = host.call(e.v(0), 2, a) else return 1\n"
+        "let l = host.call(0, 0) else return 2\nreturn r * 100 + a[2] * 10 + l })";
+    static const struct { moth_hostfn fn; const char *want; } there[] = {
+        { CALL, "nothing" },
+        { { .name = "host.call", .fn = t_call, .params = { MOTH_V_S64, MOTH_V_U64, MOTH_P_U8_ARRAY },
+            .result = MOTH_V_S64, .flags = MOTH_AT_FN | MOTH_FAILS }, "other parameters" },
+        { { .name = "host.call", .fn = t_call, .params = { MOTH_V_S64, MOTH_V_U64, MOTH_V_S64 },
+            .result = MOTH_V_S64, .flags = MOTH_AT_FN | MOTH_FAILS }, "other parameters" },
+    };
+    static const trec ctx = { 5, { 7 }, -3 };
+    moth_state_config cfg = { .provider = &pv, .globals = 1 };
+    moth_input in = { &ctx, 0, 0 };
+    uint8_t image[1024];
+    moth_state *s, *t;
+    moth_lang_error e;
+    moth_result r, q;
+    moth_chunk *c;
+    moth_fn *f, *g;
+    uint32_t i, len;
+
+    CHECK_EQ(moth_state_new(&s, &cfg, &A), 0);
+    f = kept_of(s, src, &c, __LINE__);
+    CHECK(moth_fn_run(f, &in, &r) == 0 && r.answer == (7 + 8 + 9) * 100 + 90);
+    len = moth_fn_pack(f, image, sizeof(image));
+    CHECK(len != 0 && len <= sizeof(image));
+    for (i = 0; i < sizeof(there) / sizeof(there[0]); i++) {
+        moth_provider p = { &there[i].fn, 1, 0, 0 };
+
+        cfg.provider = &p;
+        CHECK_EQ(moth_state_new(&t, &cfg, &A), 0);
+        UNPACK_WHY(t, image, len, 0, i != 0 ? "host.call" : 0, there[i].want);
+        if (i == 0 && moth_fn_unpack(&g, t, image, len, 0, &A, &e) == 0) {
+            CHECK(moth_fn_run(g, &in, &q) == 0 && q.answer == r.answer && q.steps == r.steps);
+            moth_fn_free(g, &A);
+        }
+        moth_state_free(t, &A);
+    }
+    chunk_done(c);
+    moth_state_free(s, &A);
 }
 
 /* What the side that runs a function has to have in common with the one
@@ -5808,6 +5947,13 @@ static void test_opt(void)
              "let r = host.read(q) else a\nreturn q * a + r })");
     OPT_SAME("host.later(1, fn(e) {\nlet b: u8[8]\nlet l = host.cstr(e.x, b) else { return err }\nlet k = l & 7\n"
              "return l * 256 + b[k] })");
+    /* an array of s64, each element a slot like a let's: the host reads what
+       was stored in it, and what it stored is read */
+    OPT_SAME("global g: u64\nhost.later(1, fn(e) {\nlet a: s64[3]\nlet k = e.x\na[0] = k\na[1] = e.s\na[k & 1] += 2\n"
+             "let r = host.call(k, 1, a) else { return err }\na[2] = r\ng = host.call(r, 2, a) else 0\n"
+             "return a[0] * 3 + a[2] - k })");
+    OPT_SAME("host.later(1, fn(e) {\nlet a = [e.x, 1, e.s]\nlet q = host.call(1, e.v(0), a) else { return err * 10 }\n"
+             "a = [q]\nreturn (host.call(2, 1, a) else 5) + (host.call(q, 0) else 6) })");
     OPT_SAME("let a = host.add3(1, 2, 3)\nlet b = host.add3(4, 5, 6)\nlet z = host.add3(7, 8, 9)\n"
              "host.later(1, fn(e) { if e.x > 1 { return a * b }\nreturn a + b + a * z })");
 
@@ -5866,6 +6012,7 @@ int main(void)
     test_swap_cas();
     test_else();
     test_u8_array();
+    test_s64_array();
     test_index();
     test_named_fn();
     test_own_calls();
@@ -5906,6 +6053,7 @@ int main(void)
     test_fn_cost();
     test_pack();
     test_pack_nested();
+    test_pack_s64_array();
     test_unpack_refusals();
     test_nested_refusals();
     test_const();

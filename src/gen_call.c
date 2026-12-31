@@ -744,17 +744,19 @@ __attribute__((__noinline__)) static int gen_cap_block(gen_comp *g, gen_code *c,
     return 0;
 }
 
-/* One argument to a host function, onto `args` at `*nargs`: a u8 array as
-   its address and its length, a function literal as the program it compiles
-   to and its block, and any other as its value. */
+/* One argument to a host function, onto `args` at `*nargs`: an array as its
+   address and its length, a function literal as the program it compiles to
+   and its block, and any other as its value. An array's element has the width
+   the host function takes, and either sign, as a value has. */
 static int gen_host_arg(gen_comp *g, gen_code *c, const moth_hostfn *fn, uint8_t want,
                         const lang_node *arg, gen_val *args, int *nargs)
 {
     gen_val *a = &args[*nargs];
 
     if (gen_array_width(want) != 0) {
-        const gen_local *bl = gen_array_arg(g, c, arg, "a u8 array by name goes here: a let b: u8[N]");
-        int r;
+        int bytes = want == MOTH_P_U8_ARRAY, r;
+        const gen_local *bl = gen_array_arg(g, c, arg, bytes ? "a u8 array by name goes here: a let b: u8[N]"
+                                            : "an s64 or u64 array by name goes here: a let a: s64[N]");
 
         if (bl == 0 || (r = gen_reg(g, c, arg)) < 0 ||
             gen_emit(g, c, GEN_INSN(ISA_ALU64 | ISA_X | ISA_MOV, r, GEN_FP, 0, 0)) != 0 ||
@@ -765,8 +767,9 @@ static int gen_host_arg(gen_comp *g, gen_code *c, const moth_hostfn *fn, uint8_t
         a[0].type = MOTH_V_U64;
         (*nargs)++;
         a[1].known = GEN_AT_COMPILE;
-        if (bl->elem != 1)
-            return gen_fail_start(g, arg, "a host function takes an array of u8");
+        if (bl->elem != gen_array_width(want))
+            return gen_fail_start(g, arg, bytes ? "this host function takes an array of u8"
+                                                : "this host function takes an array of s64 or u64");
         a[1].k = bl->count;
         a[1].type = MOTH_V_U64;
         a[1].reg = GEN_NOREG;
