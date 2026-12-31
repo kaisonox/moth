@@ -644,8 +644,13 @@ __attribute__((__noinline__)) int gen_compile_fn(gen_comp *g, gen_code *outer, c
     }
     if (lit->c != 0 && gen_when(g, &c, lit->c) != 0)
         goto fail;
-    if (gen_body(g, &c, lit->b) != 0 || (c.nblock != 0 && gen_cap_entry(g, &c) != 0) ||
-        gen_link(g, &c, g->nprogs) != 0)
+    if (gen_body(g, &c, lit->b) != 0)
+        goto fail;
+    if (g->nprogs == GEN_MAX_PROGS) {   /* the functions in its body took the last place */
+        gen_fail_plain(g, lit, "more functions than a chunk holds");
+        goto fail;
+    }
+    if ((c.nblock != 0 && gen_cap_entry(g, &c) != 0) || gen_link(g, &c, g->nprogs) != 0)
         goto fail;
     *idx = g->nprogs;
     g->reads[g->nprogs] = reads;
