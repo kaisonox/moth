@@ -114,7 +114,7 @@ static int chunk_hostfn_ok(const moth_hostfn *f)
         f->nopt > n || f->result > MOTH_V_HANDLE)
         return 0;
     for (p = 0; p < n; p++)
-        if (f->params[p] > MOTH_P_U8_ARRAY)
+        if (f->params[p] > MOTH_P_U8_ARRAY && f->params[p] != MOTH_P_S64_ARRAY)
             return 0;
     for (; p < 5; p++)
         if (f->params[p] != MOTH_V_VOID)

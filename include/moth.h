@@ -14,8 +14,8 @@
    provider is one table of moth_hostfn; 2, a state is made from a
    moth_state_config; 3, this header is moth.h, and the VM's moth_vm.h;
    4, a state's values may lie in the host's memory, and a function is packed
-   and unpacked. */
-#define MOTH_LANG_API   4
+   and unpacked; 5, a host function takes an array of s64, MOTH_P_S64_ARRAY. */
+#define MOTH_LANG_API   5
 
 /* ---- what the embedder provides ------------------------------------------ */
 
@@ -41,6 +41,11 @@ typedef enum moth_type {
     MOTH_W_S8,          /* so many bytes, its sign extended, read as an s64 */
     MOTH_W_S16,
     MOTH_W_S32,
+    MOTH_P_S64_ARRAY,   /* a `let a: s64[N]` or `u64[N]` by name, or one a list made, in two
+                           registers: its address, on 8 bytes, then N, at most 32. The helper
+                           reads and writes at most N elements there. A u64 one is taken as a
+                           MOTH_V_S64 takes a u64. After the types above, whose numbers a
+                           packed function holds */
 } moth_type;
 
 #define MOTH_W_U64      MOTH_V_U64
@@ -76,8 +81,9 @@ typedef struct moth_ctx_type {
 #define MOTH_FAILS      4u      /* may have no answer: a call says what happens then, with `else` */
 
 /* A host function: its C function, called with each parameter in a
-   register, as a helper is. A MOTH_P_FN or MOTH_P_U8_ARRAY parameter takes
-   two. moth numbers the helpers itself, so a provider is one table of these.
+   register, as a helper is. A MOTH_P_FN, MOTH_P_U8_ARRAY or MOTH_P_S64_ARRAY
+   parameter takes two. moth numbers the helpers itself, so a provider is one
+   table of these.
    Each is best written with designated initializers:
 
        { .name = "net.on_packet", .fn = on_packet, .cost = 10,

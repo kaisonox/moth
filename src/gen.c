@@ -372,10 +372,11 @@ __attribute__((__noinline__)) const moth_hostfn *gen_hostfn_find(gen_comp *g, co
 
 /* ---- types ---------------------------------------------------------------- */
 
-/* An array type's element width in bytes, or 0. */
+/* An array type's element width in bytes, or 0: what a host function takes.
+   A let's array is a MOTH_P_U8_ARRAY whatever its width, which its `elem` says. */
 uint32_t gen_array_width(uint8_t t)
 {
-    return t == MOTH_P_U8_ARRAY ? 1 : 0;
+    return t == MOTH_P_U8_ARRAY ? 1 : t == MOTH_P_S64_ARRAY ? 8 : 0;
 }
 
 int gen_is_int(uint8_t t)
