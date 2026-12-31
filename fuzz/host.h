@@ -104,6 +104,28 @@ static uint64_t fz_cstr(moth_exec *x, uint64_t i, uint64_t at, uint64_t n, uint6
     return len;
 }
 
+#if MOTH_LANG_API >= 5
+/* A number of every value of the array, in their order; its last is then that
+   number. Fails on odd i. An array left out has no address and no values. */
+static uint64_t fz_sum(moth_exec *x, uint64_t i, uint64_t at, uint64_t n, uint64_t err, uint64_t a5)
+{
+    int64_t *v = (int64_t *)(uintptr_t)at;
+    uint64_t s = i, k;
+
+    if (at % 8 != 0 || (at == 0) != (n == 0) || n > 32)
+        abort();
+    for (k = 0; k < n; k++)
+        s = s * 31 + (uint64_t)v[k];
+    if (i & 1) {
+        moth_fail(err, 3);
+        return 0;
+    }
+    if (n != 0)
+        v[n - 1] = (int64_t)s;
+    return s;
+}
+#endif
+
 static const moth_field fields[] = {
     { "x", 0, 0, MOTH_W_U64 },
     { "v", 8, 6, MOTH_W_U64 },
@@ -138,8 +160,12 @@ static const moth_hostfn fns[] = {
       .result = MOTH_V_U64, .flags = MOTH_AT_TOP | MOTH_AT_FN | MOTH_FAILS },
     { .name = "host.on", .fn = fz_on, .cost = 10, .params = { MOTH_P_FN },
       .result = MOTH_V_HANDLE, .flags = MOTH_AT_FN, .ctx = &ctx_type },
+#if MOTH_LANG_API >= 5      /* a BASE from before takes no array of s64 */
+    { .name = "host.sum", .fn = fz_sum, .cost = 32, .params = { MOTH_V_U64, MOTH_P_S64_ARRAY }, .nopt = 1,
+      .result = MOTH_V_U64, .flags = MOTH_AT_TOP | MOTH_AT_FN | MOTH_FAILS },
+#endif
 };
-static const moth_provider pv = { fns, 6, consts, 1 };
+static const moth_provider pv = { fns, sizeof(fns) / sizeof(fns[0]), consts, 1 };
 #else
 static const moth_libfn fns[] = {
     { "host.later", 1, 2, 0, { MOTH_V_U64, MOTH_P_FN }, MOTH_V_HANDLE, MOTH_AT_TOP, &ctx_type, 0 },

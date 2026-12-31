@@ -421,7 +421,7 @@ for each table.
 | `u8` … `s32` | a width at a store. A load widens, signed or not as declared |
 | `bool` | `true`, `false`. `if n` is refused; `if n != 0` is not |
 | `handle` | what a host function answers to name what it made. Compared with `==`; nothing else is done to it in the language |
-| `w[N]` | an array of N elements of width `w`, at most 256 bytes of them: `let a: u64[8]`, on one run's stack, zeros where it is declared. `a[i]` reads one and `a[i] = e` writes one, with `+=` and the rest; a store keeps the low bits of `w` and a load widens, signed as `w` is, so `s8[N]` holds −128 and reads it back. An index is an integer, and reading one the array does not hold ends the run. Its count is its length: `for x in a` walks it, the count the bound (§11). A `u8[N]` is the one a string and a host function take: `let b: u8[N] = "s"` and `b = "s"` fill it with `s` and a zero for every byte of it `s` leaves, so what it held is gone; `b == "s"` holds when `b` is `s` and then a 0, or `s` fills `b`; `starts(b, "s")` when `b` begins with `s`. A string longer than N is refused, and so is a value that is not a string, which only a host function writes |
+| `w[N]` | an array of N elements of width `w`, at most 256 bytes of them: `let a: u64[8]`, on one run's stack, zeros where it is declared. `a[i]` reads one and `a[i] = e` writes one, with `+=` and the rest; a store keeps the low bits of `w` and a load widens, signed as `w` is, so `s8[N]` holds −128 and reads it back. An index is an integer, and reading one the array does not hold ends the run. Its count is its length: `for x in a` walks it, the count the bound (§11). A host function takes one by name, a `u8[N]`, or an `s64[N]` or `u64[N]` (§9). A `u8[N]` is the one a string takes: `let b: u8[N] = "s"` and `b = "s"` fill it with `s` and a zero for every byte of it `s` leaves, so what it held is gone; `b == "s"` holds when `b` is `s` and then a 0, or `s` fills `b`; `starts(b, "s")` when `b` begins with `s`. A string longer than N is refused, and so is a value that is not a string, which only a host function writes |
 | `[a, b, c]` | a list: one value or more, at most 256, each evaluated in order. `let a: w[N] = [a, b]` and `a = [a, b]` fill an array with them, each kept to `w`, and a zero for every element past them, so nothing of what it held is left; a list longer than N is refused, and so is one assigned to an array it reads, which it changes as it runs. `let a = [a, b, c]` is an array of as many, at most 32, of `s64` when every value is one and of `u64` if not. Constants cost what zeros do, a store each 8 bytes or two of 4; any other value is a store of its own. `for x in [a, b]` walks one (§11); `e in [a, b, c]` is `e == a \|\| e == b \|\| e == c` with `e` worked out once, each value tested in order until one is `e`, so a `when` gives the host the tests the `\|\|` would; a list is indexed once it fills an array |
 
 `u8(e)` … `s64(e)` convert: keep the low bits of the width, then extend, with
@@ -486,10 +486,25 @@ A host function that takes `u8[N]` gets its address and N in two registers,
 and writes at most N elements. One that fills it with a string writes a 0
 after it when there is room, so `==` sees where it ends.
 
+One that takes `s64[N]` gets the same two, and reads and writes at most N
+elements, so a call carries as many numbers as the host's side of it takes,
+up to 32, in the registers of two:
+
+```rust
+let a = [e.x, 2, -3]
+let r = obj.call(o, m, a) else return
+```
+
+A `u64[N]` goes there too, as a `u64` goes where a host function takes an
+`s64`: a list is one unless its every value is an `s64`. A list goes by the
+name of the `let` it fills, and holds integers, not a `bool` or a `handle`.
+Where a call may leave the array out, one that does gives address 0 and
+count 0, which no array has.
+
 The host marks a function that can fail. Its helper takes, after its
 parameters, the address of 8 bytes that hold 0, and writes a nonzero error
 there when it has no answer; so its parameters take at most 4 registers,
-a `u8[N]` or a function two.
+an array or a function two.
 
 **A compile error runs nothing.** A top level that is refused part way has
 run what came before the refusal; what a host function did in that part,
@@ -504,7 +519,7 @@ provider when the chunk is compiled.
 
 | The provider declares | Each with | So the compiler can |
 |---|---|---|
-| **host functions** | one `moth_hostfn` each: name, which may hold dots; its C function; parameter types (`MOTH_V_` values, or `MOTH_P_FN` and `MOTH_P_U8_ARRAY`) and a result type; how many trailing parameters a call may leave out, `nopt`, each then 0 in every register it takes; cost; and flags: where it may be called, `MOTH_AT_TOP` and `MOTH_AT_FN`, and whether it may have no answer, `MOTH_FAILS`. moth numbers their helpers | type-check `host.later(1, fn(e) {…})`, demand `else`, refuse a call in the wrong place |
+| **host functions** | one `moth_hostfn` each: name, which may hold dots; its C function; parameter types (`MOTH_V_` values, or `MOTH_P_FN`, `MOTH_P_U8_ARRAY` and `MOTH_P_S64_ARRAY`) and a result type; how many trailing parameters a call may leave out, `nopt`, each then 0 in every register it takes; cost; and flags: where it may be called, `MOTH_AT_TOP` and `MOTH_AT_FN`, and whether it may have no answer, `MOTH_FAILS`. moth numbers their helpers | type-check `host.later(1, fn(e) {…})`, demand `else`, refuse a call in the wrong place |
 | **context types** | the fields of the record a function it takes is run with: name, offset, type, and a count for an indexed one. A field's type is its width and sign, `MOTH_W_U8` … `MOTH_W_U64` and `MOTH_W_S8` … `MOTH_W_S64`, and whether it is stored big-endian, `MOTH_BE` | compile `e.x`, `e.v(1)` and `e.v(i)`; refuse `e.z` |
 | **constants** | name, value | `SIZES`, `EFAULT` |
 
@@ -663,7 +678,7 @@ int moth_fn_unpack(moth_fn **out, const moth_state *s, const void *image, uint32
 | keep | the chunk, on the side that compiled it, until the other side has freed every function of it, those kept in a run there among them: the chunk holds their slots |
 | free | on the side that runs, a function and those kept in its runs in any order: what they share goes with the last |
 | agree on | the context's record, which nothing here checks but by its size; and the build of moth, which the bytes name a version of |
-| trust | the bytes, as they do the compiler. A run stays inside its regions whatever they are, but a program hands its host functions what it computes, and one that takes an address, a `u8[N]` or where to put an error, writes there, or, as `moth_fn_keep` does the block, reads there |
+| trust | the bytes, as they do the compiler. A run stays inside its regions whatever they are, but a program hands its host functions what it computes, and one that takes an address, an array's or where to put an error, writes there, or, as `moth_fn_keep` does the block, reads there |
 
 So the host function that hooks a callback may be one only the other side
 holds. The chunk's top level hands the host one function, which crosses; a
