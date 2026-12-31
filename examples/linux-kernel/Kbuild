@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The modules moth_net, of net.c, and moth_probe, of probe.c, each with
+# moth's library built in, from moth/ beside this file. make linux-kernel,
+# from the top of the tree, puts it there.
+obj-m := moth_net.o moth_probe.o
+
+include $(src)/moth/platform/linux/moth.kbuild
+
+moth_net-y := net.o $(MOTH_OBJS)
+moth_probe-y := probe.o $(MOTH_OBJS)

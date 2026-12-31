@@ -269,9 +269,9 @@ keeps it from doing so, against Spectre: by a mode of the processor's
 `moth_run` find each handler by comparing the opcode, in conditional jumps
 alone, which are still predicted. The 16 opcodes that five chunks written
 for `moth_probe` ran most are compared first, and the rest by a `switch`; the
-table and the tree are made from one list, `VM_OPS`. `examples/linux` takes
-the tree on x86 and the table elsewhere, and `make linux DISPATCH=table`
-the table. A `getppid` with `moth_probe` loaded, in ns, in a virtual machine
+table and the tree are made from one list, `VM_OPS`. A Linux module
+takes the tree on x86 and the table elsewhere (`platform/linux/moth.kbuild`),
+and `make linux-kernel DISPATCH=table` the table. A `getppid` with `moth_probe` loaded, in ns, in a virtual machine
 on an i7-14700K, about 125 of them the system call and the module's own:
 
 | | table | tree |

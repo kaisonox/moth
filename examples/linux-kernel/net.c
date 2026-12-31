@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* A Linux kernel module that embeds moth: the host of examples/host/net.c,
+/* A Linux kernel module that embeds moth: the host of examples/user/net.c,
    with the kernel's allocator, its errno and its CPUs as the lanes. On load
    it compiles the chunk, runs its top level, and runs the callback the chunk
    handed it on a few packets, each on the CPU it is on with preemption off,
@@ -7,9 +7,9 @@
    frees everything on unload.
 
    The library is built from its own sources, unchanged, by Kbuild: make
-   linux, from the top of the tree, against KDIR. The kernel builds with
-   -nostdinc, so include/ here gives the two headers moth asks for,
-   <stdint.h> and <stddef.h>, from the kernel's own. */
+   linux-kernel, from the top of the tree, against KDIR. The kernel builds
+   with -nostdinc, so platform/linux/include gives the two headers moth asks
+   for, <stdint.h> and <stddef.h>, from the kernel's own. */
 #include <linux/errno.h>
 #include <linux/module.h>
 #include <linux/preempt.h>
