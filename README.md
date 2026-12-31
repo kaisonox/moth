@@ -196,7 +196,7 @@ CPU, and counts them as a chunk written to `/proc/moth_probe` says.
 |---|---|
 | allocates | through `moth_alloc`, at map creation and at load. A run allocates nothing |
 | supplies | `memset` and `memcpy` |
-| holds the CPU | for the whole of a run that reaches a per-lane map. moth reads `lane` once |
+| holds a lane | for one run at a time only where its state is made with `MOTH_LANES_OWNED`, or a BPF program of its own writes a per-lane map with plain stores; an atomic add loses nothing either way. A run keeps the lane it was started on, whatever CPU it is moved to |
 | keeps the env | alive for as long as any program loaded against it |
 | shares the state | or not: its values lie in the allocator's memory, or in the host's `tables`, which another address space's state may lie over too |
 | keeps the state | made by `moth_state_new` and outliving every chunk compiled against it. Compiling, `moth_state_forget` and reading names are the host's to serialize; `moth_chunk_free` may run in any thread, even during a compile, once no run is inside the chunk |

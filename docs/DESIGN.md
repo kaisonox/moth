@@ -127,8 +127,8 @@ on either: a program names a value by its map and its offset, and the run
 adds them to where its own side has the data.
 
 A lane's copy is written plainly only if no other run holds the lane while
-this one holds a pointer into it, as a CPU with preemption off. That is the embedder's to guarantee. moth reads `lane`
-once, at entry.
+this one holds a pointer into it, as a CPU with preemption off. That is the
+embedder's to guarantee. A run keeps the `lane` it was started on to its end.
 
 `LD_IMM64` with `src_reg` 6 is `map_val(map_by_idx(imm)) + next_imm`, on this
 CPU's copy. No other way to name a map exists.
