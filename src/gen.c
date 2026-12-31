@@ -580,13 +580,13 @@ static int gen_link(gen_comp *g, gen_code *prog, uint32_t idx)
    starts: two instructions a value, put before its body, which every place
    kept in the body counts from (gen_origin), and below everything else on
    its stack, where each read of a value is given its slot. */
-static int gen_cap_entry(gen_comp *g, gen_code *c)
+static int gen_cap_entry(gen_comp *g, gen_code *c, const lang_node *lit)
 {
     uint32_t p = gen_origin(c, 0), base = gen_frame_of(c), i, b = 0;
     gen_capread *rd;
 
     if (base + 8u * c->nblock > MOTH_STACK)
-        return gen_fail_plain(g, 0, "a program's values past its 512-byte stack");
+        return gen_fail_plain(g, lit, "a program's values past its 512-byte stack");
     for (i = 0; i < p; i++)
         if (gen_emit(g, c, GEN_INSN(0, 0, 0, 0, 0)) != 0)
             return -1;
@@ -650,7 +650,7 @@ __attribute__((__noinline__)) int gen_compile_fn(gen_comp *g, gen_code *outer, c
         gen_fail_plain(g, lit, "more functions than a chunk holds");
         goto fail;
     }
-    if ((c.nblock != 0 && gen_cap_entry(g, &c) != 0) || gen_link(g, &c, g->nprogs) != 0)
+    if ((c.nblock != 0 && gen_cap_entry(g, &c, lit) != 0) || gen_link(g, &c, g->nprogs) != 0)
         goto fail;
     *idx = g->nprogs;
     g->reads[g->nprogs] = reads;
