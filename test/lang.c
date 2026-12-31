@@ -5439,6 +5439,72 @@ static void test_pack_nested(void)
     munmap(w, tn);
 }
 
+/* Writes a chunk of `n` functions to `buf`: `flat` beside one another, and in
+   the last of those the rest, all in it where `deep` is 1, or in one another
+   that many deep first. Each is on a line of its own, after OWN_LINES. Those
+   in another, and those that hold one, call a function laid after their body. */
+#define OWN_FN "fn own(q: u64) -> u64 { let s = 0\nfor i in 0..q max 300 { s += i }\nreturn s }\n"
+#define OWN_LINES 3
+
+static void fns_chunk(char *buf, int n, int flat, int deep)
+{
+    int i, at = sprintf(buf, "%s", OWN_FN);
+
+    for (i = 1; i <= flat; i++)
+        at += sprintf(buf + at, "host.later(%d, fn(e) {%s\n", i, i < flat ? " return 1 })" : "");
+    for (i = 1; i < deep; i++)
+        at += sprintf(buf + at, "host.none(%d, fn() {\n", i);
+    for (i = flat + deep; i <= n; i++)
+        at += sprintf(buf + at, "host.none(%d, fn() { return own(2) })\n", i);
+    for (i = 0; i < deep; i++)
+        at += sprintf(buf + at, "return own(3) })\n");
+}
+
+/* The functions a chunk holds: fifteen, however they stand in one another, and
+   one more is refused at the function that finds no place. A function takes its
+   place once those in its body have theirs, so that is the outer one where they
+   took the last. */
+static void test_fn_count(void)
+{
+    static const struct { int flat, deep, line; } at[] = {  /* and where 16 are refused */
+        { 16, 1, 16 },      /* none in another */
+        { 1, 1, 1 },        /* all the others in one */
+        { 15, 1, 15 },      /* one in the last */
+        { 8, 1, 8 },
+        { 1, 2, 1 },        /* and in one that is in another */
+        { 1, 5, 1 },
+        { 6, 4, 6 },
+    };
+    moth_state_config cfg = { .provider = &nest_pv, .globals = 1, .percpu = 1, .lanes = 1 };
+    char buf[4096];
+    moth_lang_error e;
+    moth_chunk *c;
+    moth_state *s;
+    uint32_t i;
+    int n;
+
+    CHECK_EQ(moth_state_new(&s, &cfg, &A), 0);
+    for (i = 0; i < sizeof(at) / sizeof(at[0]); i++)
+        for (n = 15; n <= 18; n++) {
+            int flat = at[i].flat == 16 ? n : at[i].flat, rc;
+
+            fns_chunk(buf, n, flat, at[i].deep);
+            c = 0;
+            rc = moth_compile(&c, s, 0, buf, strlen(buf), 0, &A, &e);
+            if (n == 15) {
+                CHECK_EQ(rc, 0);
+                CHECK(rc == 0 && moth_chunk_nprogs(c) == 16);
+            } else {
+                CHECK(rc != 0 && strcmp(e.what, "more functions than a chunk holds") == 0);
+                if (n == 16)
+                    CHECK_EQ(e.line, OWN_LINES + at[i].line);
+            }
+            if (rc == 0)
+                moth_chunk_free(c, &A);
+        }
+    moth_state_free(s, &A);
+}
+
 /* What a side that runs a function that hands others on lacks, or a byte of
    it that is no such function's: refused, as a function alone is. */
 static void test_nested_refusals(void)
@@ -6056,6 +6122,7 @@ int main(void)
     test_pack_s64_array();
     test_unpack_refusals();
     test_nested_refusals();
+    test_fn_count();
     test_const();
     test_opt();
     CHECK_EQ(nevery, 0);        /* each test freed the functions its host kept */
