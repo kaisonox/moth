@@ -1096,6 +1096,15 @@ static void test_capture(void)
                        &ctx, "cp12", &np, &cap, __LINE__), 2 * 28 + 1);
     CHECK_EQ(np, 3);
     CHECK_EQ(cap, 56);
+    /* the block is on the function's stack with its lets: one value fills the
+       512 bytes, and a second is past them, refused at the function */
+    CHECK_EQ(takes_run("global cp13: u64\nlet a = 5\n"
+                       "host.later(1, fn(e) { let s: u64[32]\nlet t: u64[31]\nt[30] = a\ncp13 = t[30] + s[0] })",
+                       &ctx, "cp13", &np, &cap, __LINE__), 5);
+    CHECK_EQ(cap, 8);
+    REFUSE("global cp14: u64\nlet a = 5\nlet b = 6\n"
+           "host.later(1, fn(e) { let s: u64[32]\nlet t: u64[31]\nt[30] = a\ncp14 = t[30] + b })",
+           4, 15, "512-byte stack");
 
     /* run with no block, a function that has one ends before its first
        step; kept, it runs with the copy moth_fn_keep made */
