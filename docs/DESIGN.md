@@ -17,6 +17,10 @@
 | **cost** | the steps on the longest path, a helper counted at its declared cost |
 | **fault** | how a run ends when it does not reach `EXIT` |
 
+The instructions are RFC 9669's conformance groups base32, base64, divmul32,
+divmul64, atomic32 and atomic64, and moth's `LOOP` and `NEXT`. Not the legacy
+packet loads, nor a 64-bit immediate but an integer and a map's value.
+
 ## 2. What a run may assume, and who made it true
 
 | A run assumes | Because the load |
