@@ -1,7 +1,8 @@
 # moth — the language
 
 The language compiled onto the VM of [`DESIGN.md`](DESIGN.md). The
-compiler builds part of it; [`README.md`](../README.md) says which.
+compiler builds all of it but what §14 lists, which it refuses at its line
+and column.
 
 A small language for a host that embeds it. A chunk is a program like any
 other: statements run top to bottom, and functions are defined and passed
@@ -100,7 +101,6 @@ error naming the call.
 
 ```rust
 fn add(a: u64, b: u64) -> u64 { return a + b }
-let twice = fn(x: u64) { return x * 2 }
 host.later(1, fn(e) { … })
 ```
 
@@ -115,7 +115,7 @@ host.later(1, fn(e) { … })
 | a call | to a small function, of no loop and a dozen nodes or fewer, inlined: its body compiled where it is called. To any other, a call: its body compiled once for each program that calls it, laid after that program's body, and entered with `CALL` as the VM's own (`DESIGN.md` §4a). Either way it means the same; the second keeps a function called in many places from being copied into each. A call graph with a cycle is refused, so there is no recursion |
 | calls inside calls | at most 8 open at once, a loop the VM runs counted as one while it is open (§11), and their frames share the 512-byte stack: a chunk that passes either is refused at the function or loop that would |
 | what a named function sees | its parameters, the chunk's constants, and the state's names and the provider's: not a `let` of the code around the call, and not the context of a function it is called inside — those are a capture, which is the literal's. So the same function called in two places reads the same names in both, and is checked against each place it is called |
-| a function as a value | held in a `let`, passed to a function or a host function. Not stored in a global or a table: it is a program, not data |
+| a function as a value | not built (§14): a literal is written where a host function takes it, and a function with a name is only called. It would be held in a `let` and passed to a function or a host function, and not stored in a global or a table: it is a program, not data |
 | why a later chunk does not see it | a function's code is copied into each program that calls it, when that program compiles, so a chunk kept in the state as a name to call would hand out versions, not a value: changing it would leave every program already compiled against it running the body it had, and the callbacks a host holds for one event, which come from the chunks its units loaded, would run two bodies under one name with nothing to say so. A global is data — one slot every program names — so it cannot skew that way, and it is how chunks share. What a host wants every chunk to call it writes as a provider function; what one chunk's callbacks share is that chunk's own `fn` |
 | a capture | a literal may read a `let` of the code around it, of `u64`, `s64`, `bool` or `handle`: not an array, which §14 leaves open. It reads the value **at the moment the host function took the function**, and may not write it. One literal captures at most eight names, counted the same however its loops compile, so its block fits in 64 bytes |
 | how a capture is kept | a value known as the code around it compiles, the name of a loop in a copy of it that is unrolled (§11), is a constant in the literal. Any other is written, as the host function is called, into a block that goes to it beside the program (§10); the program copies the block onto its stack as it starts, so a captured name is read as a `let` is, at an instruction a value each run, and a second for one that finds no register (§11) |
@@ -147,8 +147,9 @@ among many functions on one event, the ones a run is for: `moth_hook_build`
 indexes them by the field the most of them test with a clause of `==`, and
 `moth_hook_match` reads it once and tests only the functions its value
 lists and those with no such clause, in about the time of a few tests
-however many there are. Whether it does is
-the host's, and the function means the same either way (L14).
+however many there are: about 20 ns for 100 functions and 50 for 1000 on one
+machine. Whether it does is the host's, and the function means the same
+either way (L14).
 
 | | |
 |---|---|
@@ -245,6 +246,8 @@ concurrency model.
 | `global x: u64` | one copy, in the state | top level; a function **only** by `+= -= \|= &= ^=`, `swap`, `cas`, and by `=` where it does not also read `x` | one atomic | read `x` and set it with `=` in one function: refused, with `+=`, `swap` and `cas` as the hint |
 | `global a: u64[N]` | N slots, one after another | each element as a global is: `a[i] += e`, and `a[i] = e` where the function does not read `a` | the index's test and one atomic | be named but by an element; be given to `swap` or `cas` |
 | `global m: map[k] v max N` | one table, in the state | any CPU, the value as a global is | a lookup that may insert | delete in a function |
+
+The two of a `map` are not built (§14).
 
 **A function that writes no global writes no line another CPU writes.** The
 compiler knows which function writes which name, and reports it.
@@ -597,9 +600,9 @@ order they are written:
 
 typedef struct moth_test {
     uint16_t off;           /* where the field, or its element, lies in the context */
-    uint8_t type;           /* the field's: MOTH_W_U8 … MOTH_V_S64, | MOTH_BE */
-    uint8_t conv;           /* 0, or the conversion it is read through: MOTH_W_U8 … MOTH_V_S64 */
-    uint8_t cmp;            /* MOTH_EQ … MOTH_GE, | MOTH_SIGNED, | MOTH_OR */
+    uint8_t type;           /* the field's: MOTH_W_U8 … MOTH_W_S64, | MOTH_BE */
+    uint8_t conv;           /* 0, or the conversion it is read through: MOTH_W_U8 … MOTH_W_S64 */
+    uint8_t cmp;            /* MOTH_EQ … MOTH_GE, | MOTH_SIGNED, | MOTH_OR, | MOTH_CAP */
     uint64_t mask;          /* and'd with the value before it is compared; ~0 for none */
     uint64_t k;             /* what it is compared with */
 } moth_test;
@@ -648,8 +651,10 @@ function reads, nothing at all.
 
 **A function runs in another address space than the one that compiled it.**
 A host whose compiler is in one place, a kernel, and whose functions also run
-in another, a process, needs no compiler in the second. The unit that
-crosses is the function a host kept, not the chunk: the values it captured
+in another, a process, needs no compiler in the second: it links `vm.c`,
+`load.c`, `map.c`, `state.c`, `fn.c`, `image.c` and `when.c` there, about a
+third of the library. The unit that crosses is the function a host kept, not
+the chunk: the values it captured
 are known once the top level has run, and only the side that compiled the
 chunk runs that.
 
@@ -727,7 +732,7 @@ A chunk changes its space by meeting its own names again:
 | `percpu x: T`, the same `T` | keeps `x` and every lane's copy |
 | `fn f` again | replaces `f` for code compiled from then on. A program a host already holds runs what it was compiled with |
 | any name with another type | refused, naming it |
-| `drop x` | removes `x`. A table is freed once the host says no run is inside it |
+| `drop x`, not built (§14) | removes `x`. A table is freed once the host says no run is inside it |
 
 A name only the space has, which the chunk does not mention, is left alone.
 
@@ -813,7 +818,18 @@ advance that this table should exist.
 | L21 | A constant's name is its value written again: a chunk compiles to the same code with each replaced by the other, however its loops compile | `test_const` in `test/lang.c`, which compares the instructions of the two |
 | L22 | A read or a write of a global by one CPU is whole to every other, and what is written before a `swap` or a `cas` is read after the one that takes its value | `test_whole` and `test_sent` in `test/lang.c`, on x86-64 and arm64, there also with `-mstrict-align`; `make tsan`, which finds no race in the threads of `make test` |
 
-## 14. Open
+## 14. Not built, and open
+
+Specified above, and refused until built:
+
+| | Where |
+|---|---|
+| a table, `global m: map[k] v max N` and `percpu m: map[k] u64 max N`, with its keys and `return m` | §7; §12 says why it is not next |
+| two names in a `for`: `for k, v in m`, `for i, x in a` | §7, §11 |
+| `drop` | §11 |
+| a function as a value, in a `let` or passed to a function with a name | §4 |
+
+Open, and not specified:
 
 | | What would settle it |
 |---|---|
