@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# What a kernel module adds to its Kbuild to build moth's library in, from
+# moth's own sources, unchanged. With this repository in moth/ beside the
+# module's Kbuild, a Kbuild is:
+#
+#   obj-m := mine.o
+#   include $(src)/moth/platform/linux/moth.kbuild
+#   mine-y := main.o $(MOTH_OBJS)
+#
+# and main.c includes "moth.h". examples/linux-kernel is two such modules.
+
+MOTH_OBJS := $(patsubst $(src)/%.c,%.o,$(sort $(wildcard $(src)/moth/src/*.c)))
+
+# include/ here first, for <stdint.h> and <stddef.h>; then moth's own headers.
+ccflags-y += -I$(src)/moth/platform/linux/include -I$(src)/moth/include
+# A compiler for arm64 may make an atomic a call of libgcc's, which a kernel
+# does not have.
+ccflags-$(CONFIG_ARM64) += -mno-outline-atomics
+
+# How moth_run finds each instruction's handler (DESIGN.md §7). On x86 it
+# compares the opcode, with no indirect jump: what the kernel does there
+# against Spectre keeps the processor from predicting one, or makes each a
+# retpoline. Elsewhere, or with MOTH_DISPATCH=table given to make, it goes
+# through a table, marked as the kernel's own BPF interpreter marks its: where
+# objtool reads a jump table, so that it can follow the computed gotos.
+moth-dispatch := $(or $(MOTH_DISPATCH),$(if $(CONFIG_X86),tree,table))
+moth-vm-tree  := -DMOTH_DISPATCH_TREE -fno-jump-tables
+moth-vm-table := -include linux/compiler.h -DMOTH_JUMP_TABLE=__annotate_jump_table
+CFLAGS_moth/src/vm.o := $(moth-vm-$(moth-dispatch))
